@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import atexit
 import codecs
+import contextlib
 import errno
 import fnmatch
 import gzip
@@ -27,9 +28,18 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import zipfile
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
@@ -407,6 +417,83 @@ def _connect(temp_dir: Path):
     if threads is not None:
         conn.execute(f"SET threads = {threads}")
     return conn
+
+
+class _DuckSession:
+    """The DuckDB connection that the calls inside ``LakeWriter.session()`` share.
+
+    Opening a connection costs 10 to 35 ms, about as much as converting a small
+    group. A session opens it once and lends each call a *cursor* of it: the
+    cursor is a connection of its own to the same in-memory database, so the
+    tables, views and registered Arrow tables a call creates (``novo``, ``keep``,
+    anything a :class:`DuckSource` makes) die with it and the next call starts
+    clean. What a cursor cannot isolate is the settings, which DuckDB keeps per
+    database: the ones the writer changes are set again on every use (the temp
+    directory, which is per call) or put back after it
+    (``preserve_insertion_order``), and the environment ones (``threads``,
+    ``memory_limit``) are compared on every use and reopen the connection when
+    they changed.
+
+    A call that raises discards the connection and the next one opens another,
+    so a failure (an interrupted query, a fatal DuckDB error) never reaches the
+    following call. Uses are serialized by a lock (DuckDB runs one query per
+    cursor, and the dataset lock already serializes the writers of one
+    dataset). The session belongs to the process that opened it: in a child
+    (``fork``) it is ignored and every call opens its own connection, and the
+    child never closes the parent's handle.
+    """
+
+    def __init__(self) -> None:
+        self.pid = os.getpid()
+        self.lock = threading.Lock()
+        self.conn: Any = None
+        self.settings: tuple[str | None, int | None] | None = None
+        self.temp_dir: Path | None = None
+        self.opened = 0  # connections opened, for tests and diagnostics
+
+    def usable(self) -> bool:
+        return self.pid == os.getpid()
+
+    @contextlib.contextmanager
+    def use(self, temp_dir: Path) -> Iterator[Any]:
+        """Lend a clean cursor whose temporary files go to ``temp_dir``."""
+        with self.lock:
+            cursor = None
+            try:
+                self._prepare(temp_dir)
+                cursor = self.conn.cursor()
+                yield cursor
+                cursor.close()
+                cursor = None
+                # The only setting the writer changes (``_group_convert``).
+                self.conn.execute("SET preserve_insertion_order = true")
+            except BaseException:
+                self.discard()
+                raise
+
+    def _prepare(self, temp_dir: Path) -> None:
+        settings = duckdb_env_settings()  # validated before anything is opened
+        if self.conn is not None and settings != self.settings:
+            self.discard()
+        if self.conn is None:
+            self.conn = _connect(temp_dir)
+            self.settings = settings
+            self.temp_dir = temp_dir
+            self.opened += 1
+        elif self.temp_dir != temp_dir:
+            self.conn.execute(f"SET temp_directory = {_lit(str(temp_dir))}")
+            self.temp_dir = temp_dir
+
+    def discard(self) -> None:
+        conn, self.conn = self.conn, None
+        self.settings = self.temp_dir = None
+        if conn is not None and self.usable():
+            with contextlib.suppress(Exception):
+                conn.close()
+
+    def close(self) -> None:
+        with self.lock:
+            self.discard()
 
 
 def _normalize_name(raw: str) -> str:
@@ -1444,9 +1531,82 @@ class LakeWriter:
         # Directories that exist but could not be listed at the last sync.
         self._origin_unlisted: set[str] = set()
         self._origin_by_name: dict[str, dict[str, _OriginRecord]] = {}
+        # The shared DuckDB connection of ``session()``, and how many ``with``
+        # blocks hold it (they nest).
+        self._duck_session: _DuckSession | None = None
+        self._duck_depth = 0
+        self._duck_guard = threading.Lock()
         configure_scratch()
 
     # -- public API --
+
+    @contextlib.contextmanager
+    def session(self) -> Iterator[LakeWriter]:
+        """Share one DuckDB connection among the writes made inside the block.
+
+        Every call that uses DuckDB (:meth:`write_group`, :meth:`write_member`,
+        :meth:`write_duckdb`) opens a connection of its own, which costs 10 to
+        35 ms: about 40% of the time of a small group, and a conversion with a
+        hundred groups pays it a hundred times. Inside ``with writer.session():``
+        the connection is opened once, at the first call, and closed when the
+        block ends::
+
+            with writer.session():
+                for key, members in groups:
+                    writer.write_group(key, members, partitions=...)
+
+        Nothing else changes: each call still stages its Parquet, publishes it
+        with a flush and a rename under the dataset lock, and sees DuckDB as if
+        it were new (its own tables and views, the temporary directory and the
+        environment limits ``QUANTILICA_DUCKDB_MEMORY`` and
+        ``QUANTILICA_DUCKDB_THREADS`` read again on every call). A call that
+        raises discards the connection and the next one opens another. Calls
+        outside a ``session()`` keep opening one connection each. Blocks nest
+        (the inner one reuses the outer connection), calls from several
+        threads take turns, and a forked child does not use the parent's
+        connection.
+
+        The connection keeps DuckDB's buffer pool between calls, up to the
+        memory limit, so end the session when the conversion ends instead of
+        keeping it open while idle. A :class:`DuckSource` must not change DuckDB
+        settings (``SET``) while a session is open: they would outlive the call.
+        """
+        with self._duck_guard:
+            if self._duck_session is None:
+                self._duck_session = _DuckSession()
+            self._duck_depth += 1
+            session = self._duck_session
+        try:
+            yield self
+        finally:
+            with self._duck_guard:
+                self._duck_depth -= 1
+                last = self._duck_depth == 0
+                if last:
+                    self._duck_session = None
+            if last:
+                session.close()
+
+    def _duck(self, temp_dir: Path) -> AbstractContextManager[Any]:
+        """A DuckDB connection for one call: the session's, or a new one.
+
+        With a session open (in this process) the call gets a cursor of the
+        shared connection; otherwise it opens a connection and closes it at the
+        end, as before ``session()`` existed.
+        """
+        session = self._duck_session
+        if session is not None and session.usable():
+            return session.use(temp_dir)
+        return self._own_connection(temp_dir)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _own_connection(temp_dir: Path) -> Iterator[Any]:
+        conn = _connect(temp_dir)
+        try:
+            yield conn
+        finally:
+            conn.close()
 
     def write_duckdb(
         self,
@@ -2411,20 +2571,19 @@ class LakeWriter:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp_out = staging / f"{group_key}.parquet{TMP_SUFFIX}"
         scratch = _scratch_dir(staging)
-        conn = _connect(scratch)
         try:
-            conn.register("novo", frame.to_arrow())
-            conn.execute(
-                f"COPY ({query} ORDER BY {order}) TO {_lit(str(tmp_out))} "
-                f"({_kv_options(meta)})"
-            )
-            rows = pq.ParquetFile(tmp_out).metadata.num_rows
-            self._move(tmp_out, path)
+            with self._duck(scratch) as conn:
+                conn.register("novo", frame.to_arrow())
+                conn.execute(
+                    f"COPY ({query} ORDER BY {order}) TO {_lit(str(tmp_out))} "
+                    f"({_kv_options(meta)})"
+                )
+                rows = pq.ParquetFile(tmp_out).metadata.num_rows
+                self._move(tmp_out, path)
         except BaseException:
             tmp_out.unlink(missing_ok=True)
             raise
         finally:
-            conn.close()
             if scratch != staging:
                 shutil.rmtree(scratch, ignore_errors=True)
         return LakeWriteResult(src, [path], "converted", int(rows))
@@ -2864,139 +3023,145 @@ class LakeWriter:
         reserved = [*partitions, *self.descriptor.partition_keys]
         work = staging / "duck"
         work.mkdir()
-        conn = _connect(work)
         try:
-            if not sort_by:
-                conn.execute("SET preserve_insertion_order = false")
-            wanted = {
-                name: _canonical_type(conn, dtype)
-                for name, dtype in (schema or {}).items()
-            }
-            carried = [*plan.kept, *plan.carried]
-            entries: dict[str, dict[str, Any]] = {
-                k: plan.state.members[k] for k in carried
-            }
-            staged: dict[str, Path] = {}
-            for i, (member, key, digest) in enumerate(plan.changed):
-                data = member.data() if callable(member.data) else member.data
-                out = staging / f"member-{i:06d}.parquet{TMP_SUFFIX}"
-                rows = self._stage_member(
-                    conn,
-                    data,
-                    Path(member.src),
-                    key,
-                    dict(member.columns),
-                    reserved,
-                    out,
+            with self._duck(work) as conn:
+                # Explicit either way: a session's connection outlives the call.
+                conn.execute(
+                    f"SET preserve_insertion_order = {'true' if sort_by else 'false'}"
                 )
-                staged[key] = out
-                entries[key] = {
-                    "origin_file": Path(member.src).name,
-                    "origin_sha256": digest,
-                    "rows": rows,
-                    "converted_at": datetime.now(UTC).isoformat(timespec="seconds"),
-                    **member.columns,
-                    **_version_fields(contract_version, converter_version),
-                    **_outputs_field(member.origin_outputs),
-                    **(
-                        {
-                            "null_counts": _null_counts(
-                                conn, out, {*member.columns, ORIGIN_COLUMN}
-                            )
-                        }
-                        if member_stats
-                        else {}
-                    ),
+                wanted = {
+                    name: _canonical_type(conn, dtype)
+                    for name, dtype in (schema or {}).items()
                 }
-            existing = (
-                "[" + ", ".join(_lit(str(p)) for p in plan.state.parts) + "]"
-                if carried
-                else None
-            )
-            carried_select = "*"
-            # (label, member key or None for the existing file, description)
-            sources: list[tuple[str, str | None, dict[str, str]]] = []
-            staged_desc = {
-                key: _describe(conn, _lit(str(staged[key]))) for key in sorted(staged)
-            }
-            project: dict[str, str] | None = None
-            if existing is not None:
-                conn.register("keep", pa.table({"k": sorted(carried)}))
-                present = _describe(conn, existing)
-                if member_stats:
-                    project = self._projected_columns(
-                        plan, carried, staged_desc, schema, present
+                carried = [*plan.kept, *plan.carried]
+                entries: dict[str, dict[str, Any]] = {
+                    k: plan.state.members[k] for k in carried
+                }
+                staged: dict[str, Path] = {}
+                for i, (member, key, digest) in enumerate(plan.changed):
+                    data = member.data() if callable(member.data) else member.data
+                    out = staging / f"member-{i:06d}.parquet{TMP_SUFFIX}"
+                    rows = self._stage_member(
+                        conn,
+                        data,
+                        Path(member.src),
+                        key,
+                        dict(member.columns),
+                        reserved,
+                        out,
                     )
-                    if project is not None:
-                        present = project
-                        carried_select = ", ".join(_ident(c) for c in project)
-                sources.append(("the existing file", None, present))
-            for key, desc in staged_desc.items():
-                sources.append((f"member {key!r}", key, desc))
-            targets = _unify_types([(lb, d) for lb, _, d in sources], wanted)
-            normalized: list[tuple[str, dict[str, str]]] = []
-            for label, key, desc in sources:
-                if _needs_cast(desc, targets, wanted):
-                    if key is None:
-                        _check_roundtrip(
-                            conn,
-                            label,
-                            f"(SELECT * FROM read_parquet({existing}, "
-                            "hive_partitioning=false, union_by_name=true) WHERE "
-                            f"{_ident(ORIGIN_COLUMN)} IN (SELECT k FROM keep))",
-                            desc,
-                            targets,
+                    staged[key] = out
+                    entries[key] = {
+                        "origin_file": Path(member.src).name,
+                        "origin_sha256": digest,
+                        "rows": rows,
+                        "converted_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                        **member.columns,
+                        **_version_fields(contract_version, converter_version),
+                        **_outputs_field(member.origin_outputs),
+                        **(
+                            {
+                                "null_counts": _null_counts(
+                                    conn, out, {*member.columns, ORIGIN_COLUMN}
+                                )
+                            }
+                            if member_stats
+                            else {}
+                        ),
+                    }
+                existing = (
+                    "[" + ", ".join(_lit(str(p)) for p in plan.state.parts) + "]"
+                    if carried
+                    else None
+                )
+                carried_select = "*"
+                # (label, member key or None for the existing file, description)
+                sources: list[tuple[str, str | None, dict[str, str]]] = []
+                staged_desc = {
+                    key: _describe(conn, _lit(str(staged[key])))
+                    for key in sorted(staged)
+                }
+                project: dict[str, str] | None = None
+                if existing is not None:
+                    conn.register("keep", pa.table({"k": sorted(carried)}))
+                    present = _describe(conn, existing)
+                    if member_stats:
+                        project = self._projected_columns(
+                            plan, carried, staged_desc, schema, present
                         )
-                        carried_select = _schema_select(desc, targets, wanted)
-                    else:
-                        staged[key] = self._cast_staged(
-                            conn, label, staged[key], desc, targets, wanted
-                        )
-                    desc = _apply_targets(desc, targets, wanted)
-                normalized.append((label, desc))
-            for label, desc in normalized[1:]:
-                _check_same_schema(label, desc, normalized[0][1], normalized[0][0])
+                        if project is not None:
+                            present = project
+                            carried_select = ", ".join(_ident(c) for c in project)
+                    sources.append(("the existing file", None, present))
+                for key, desc in staged_desc.items():
+                    sources.append((f"member {key!r}", key, desc))
+                targets = _unify_types([(lb, d) for lb, _, d in sources], wanted)
+                normalized: list[tuple[str, dict[str, str]]] = []
+                for label, key, desc in sources:
+                    if _needs_cast(desc, targets, wanted):
+                        if key is None:
+                            _check_roundtrip(
+                                conn,
+                                label,
+                                f"(SELECT * FROM read_parquet({existing}, "
+                                "hive_partitioning=false, union_by_name=true) WHERE "
+                                f"{_ident(ORIGIN_COLUMN)} IN (SELECT k FROM keep))",
+                                desc,
+                                targets,
+                            )
+                            carried_select = _schema_select(desc, targets, wanted)
+                        else:
+                            staged[key] = self._cast_staged(
+                                conn, label, staged[key], desc, targets, wanted
+                            )
+                        desc = _apply_targets(desc, targets, wanted)
+                    normalized.append((label, desc))
+                for label, desc in normalized[1:]:
+                    _check_same_schema(label, desc, normalized[0][1], normalized[0][0])
 
-            def order_of(k: str) -> tuple:
-                return tuple(entries[k].get(c) for c in plan.columns), k
+                def order_of(k: str) -> tuple:
+                    return tuple(entries[k].get(c) for c in plan.columns), k
 
-            order_new = sorted(staged, key=order_of)
-            meta = self._metadata(group_key, None, None, None, converter)
-            meta[META_MEMBER_COLUMNS] = json.dumps(plan.columns)
-            meta[META_MEMBERS] = json.dumps(entries, sort_keys=True, ensure_ascii=False)
-            tmp_out = staging / f"{group_key}.parquet{TMP_SUFFIX}"
-            branches = []
-            if carried:
-                conn.register("keep", pa.table({"k": sorted(carried)}))
-                branches.append(
-                    f"SELECT {carried_select} FROM read_parquet({existing}, "
-                    "hive_partitioning=false, union_by_name=true) "
-                    f"WHERE {_ident(ORIGIN_COLUMN)} IN (SELECT k FROM keep)"
+                order_new = sorted(staged, key=order_of)
+                meta = self._metadata(group_key, None, None, None, converter)
+                meta[META_MEMBER_COLUMNS] = json.dumps(plan.columns)
+                meta[META_MEMBERS] = json.dumps(
+                    entries, sort_keys=True, ensure_ascii=False
                 )
-            if staged:
-                files = "[" + ", ".join(_lit(str(staged[k])) for k in order_new) + "]"
-                branches.append(
-                    f"SELECT * FROM read_parquet({files}, "
-                    "hive_partitioning=false, union_by_name=true)"
+                tmp_out = staging / f"{group_key}.parquet{TMP_SUFFIX}"
+                branches = []
+                if carried:
+                    conn.register("keep", pa.table({"k": sorted(carried)}))
+                    branches.append(
+                        f"SELECT {carried_select} FROM read_parquet({existing}, "
+                        "hive_partitioning=false, union_by_name=true) "
+                        f"WHERE {_ident(ORIGIN_COLUMN)} IN (SELECT k FROM keep)"
+                    )
+                if staged:
+                    files = (
+                        "[" + ", ".join(_lit(str(staged[k])) for k in order_new) + "]"
+                    )
+                    branches.append(
+                        f"SELECT * FROM read_parquet({files}, "
+                        "hive_partitioning=false, union_by_name=true)"
+                    )
+                query = " UNION ALL BY NAME ".join(branches)
+                if sort_by:
+                    order_by = ", ".join(_ident(c) for c in sort_by)
+                    query = f"SELECT * FROM ({query}) ORDER BY {order_by}"
+                conn.execute(
+                    f"COPY ({query}) TO {_lit(str(tmp_out))} ({_kv_options(meta)})"
                 )
-            query = " UNION ALL BY NAME ".join(branches)
-            if sort_by:
-                order_by = ", ".join(_ident(c) for c in sort_by)
-                query = f"SELECT * FROM ({query}) ORDER BY {order_by}"
-            conn.execute(
-                f"COPY ({query}) TO {_lit(str(tmp_out))} ({_kv_options(meta)})"
-            )
-            total = pq.ParquetFile(tmp_out).metadata.num_rows
-            expected = sum(int(e["rows"]) for e in entries.values())
-            if total != expected:
-                tmp_out.unlink(missing_ok=True)
-                raise LakeError(
-                    f"group {group_key!r}: the file has {total} rows but its "
-                    f"members add up to {expected}"
-                )
-            outputs = self._publish(plan.target, group_key, [tmp_out])
+                total = pq.ParquetFile(tmp_out).metadata.num_rows
+                expected = sum(int(e["rows"]) for e in entries.values())
+                if total != expected:
+                    tmp_out.unlink(missing_ok=True)
+                    raise LakeError(
+                        f"group {group_key!r}: the file has {total} rows but its "
+                        f"members add up to {expected}"
+                    )
+                outputs = self._publish(plan.target, group_key, [tmp_out])
         finally:
-            conn.close()
             shutil.rmtree(work, ignore_errors=True)
         return GroupWriteResult(
             None,
@@ -3318,104 +3483,103 @@ class LakeWriter:
         origin_outputs: Collection[str] | None = None,
     ) -> LakeWriteResult:
         scratch = _scratch_dir(staging)
-        conn = _connect(scratch)
         try:
-            if members:
-                files = _materialize(src, scratch / "raw", members)
-            else:
-                files = _materialize(src, scratch / "raw")
-            if encoding.lower() in _LATIN1 and any(map(_has_c1_bytes, files)):
-                files = _latin1_to_utf8(files, scratch / "utf8")
-                encoding = "utf-8"
-            read = _read_csv_sql(
-                files,
-                separator=separator,
-                encoding=encoding,
-                header=header,
-                names=names,
-                quote=quote,
-                escape=escape,
-                parallel=parallel,
-                skip=skip,
-            )
-            columns = self._columns(conn, read, header, names, rename, required)
-            partition_keys = set(self.descriptor.partition_keys) | set(
-                partitions.keys()
-            )
-            if partition_keys:
-                columns = [
-                    (src_col, out_col)
-                    for src_col, out_col in columns
-                    if out_col not in partition_keys
-                ]
-            if not columns:
-                raise LakeError(
-                    "No payload columns left to write after dropping partition "
-                    f"keys {partition_keys}"
+            with self._duck(scratch) as conn:
+                if members:
+                    files = _materialize(src, scratch / "raw", members)
+                else:
+                    files = _materialize(src, scratch / "raw")
+                if encoding.lower() in _LATIN1 and any(map(_has_c1_bytes, files)):
+                    files = _latin1_to_utf8(files, scratch / "utf8")
+                    encoding = "utf-8"
+                read = _read_csv_sql(
+                    files,
+                    separator=separator,
+                    encoding=encoding,
+                    header=header,
+                    names=names,
+                    quote=quote,
+                    escape=escape,
+                    parallel=parallel,
+                    skip=skip,
                 )
-            cast_nulls: dict[str, int] = {}
-            select = self._select_list(
-                columns,
-                contract,
-                partition_keys=partition_keys,
-                decimal_comma=decimal_comma,
-            )
-            if contract is not None:
-                cast_nulls = self._count_cast_nulls(
-                    conn,
-                    read,
+                columns = self._columns(conn, read, header, names, rename, required)
+                partition_keys = set(self.descriptor.partition_keys) | set(
+                    partitions.keys()
+                )
+                if partition_keys:
+                    columns = [
+                        (src_col, out_col)
+                        for src_col, out_col in columns
+                        if out_col not in partition_keys
+                    ]
+                if not columns:
+                    raise LakeError(
+                        "No payload columns left to write after dropping partition "
+                        f"keys {partition_keys}"
+                    )
+                cast_nulls: dict[str, int] = {}
+                select = self._select_list(
                     columns,
                     contract,
                     partition_keys=partition_keys,
                     decimal_comma=decimal_comma,
                 )
-            meta = self._metadata(
-                key, origin or src, digest, contract, converter, origin_outputs
-            )
-            if cast_nulls:
-                meta[META_CAST_NULLS] = json.dumps(cast_nulls, sort_keys=True)
-            kv = ", ".join(f"{_lit(k)}: {_lit(v)}" for k, v in meta.items())
-            options = f"FORMAT parquet, COMPRESSION zstd, KV_METADATA {{{kv}}}"
-            query = f"SELECT {select} FROM {read}"
-            target.mkdir(parents=True, exist_ok=True)
-            if self.max_part_bytes is None:
-                tmp_out = staging / f"{key}.parquet{TMP_SUFFIX}"
-                try:
-                    rows = _first_value(
-                        conn.execute(
-                            f"COPY ({query}) TO {_lit(str(tmp_out))} ({options})"
-                        )
+                if contract is not None:
+                    cast_nulls = self._count_cast_nulls(
+                        conn,
+                        read,
+                        columns,
+                        contract,
+                        partition_keys=partition_keys,
+                        decimal_comma=decimal_comma,
                     )
-                    outputs = self._publish(target, key, [tmp_out])
-                except BaseException:
-                    tmp_out.unlink(missing_ok=True)
-                    raise
-            else:
-                with tempfile.TemporaryDirectory() as duck_tmp:
-                    out_dir = Path(duck_tmp) / "parts"
-                    rows = _first_value(
-                        conn.execute(
-                            f"COPY ({query}) TO {_lit(str(out_dir))} "
-                            f"({options}, FILE_SIZE_BYTES {self.max_part_bytes})"
+                meta = self._metadata(
+                    key, origin or src, digest, contract, converter, origin_outputs
+                )
+                if cast_nulls:
+                    meta[META_CAST_NULLS] = json.dumps(cast_nulls, sort_keys=True)
+                kv = ", ".join(f"{_lit(k)}: {_lit(v)}" for k, v in meta.items())
+                options = f"FORMAT parquet, COMPRESSION zstd, KV_METADATA {{{kv}}}"
+                query = f"SELECT {select} FROM {read}"
+                target.mkdir(parents=True, exist_ok=True)
+                if self.max_part_bytes is None:
+                    tmp_out = staging / f"{key}.parquet{TMP_SUFFIX}"
+                    try:
+                        rows = _first_value(
+                            conn.execute(
+                                f"COPY ({query}) TO {_lit(str(tmp_out))} ({options})"
+                            )
                         )
-                    )
-                    raw_parts = sorted(
-                        out_dir.glob("*.parquet"), key=_duckdb_part_number
-                    )
-                    staged = []
-                    for idx, raw_part in enumerate(raw_parts, 1):
-                        part_tmp = staging / f"{key}-{idx:03d}.parquet{TMP_SUFFIX}"
-                        shutil.move(str(raw_part), str(part_tmp))
-                        staged.append(part_tmp)
-                    if not staged:  # empty input: still publish one (empty) file
-                        tmp_out = staging / f"{key}.parquet{TMP_SUFFIX}"
-                        conn.execute(
-                            f"COPY ({query}) TO {_lit(str(tmp_out))} ({options})"
+                        outputs = self._publish(target, key, [tmp_out])
+                    except BaseException:
+                        tmp_out.unlink(missing_ok=True)
+                        raise
+                else:
+                    with tempfile.TemporaryDirectory() as duck_tmp:
+                        out_dir = Path(duck_tmp) / "parts"
+                        rows = _first_value(
+                            conn.execute(
+                                f"COPY ({query}) TO {_lit(str(out_dir))} "
+                                f"({options}, FILE_SIZE_BYTES {self.max_part_bytes})"
+                            )
                         )
-                        staged = [tmp_out]
-                    outputs = self._publish(target, key, staged)
+                        raw_parts = sorted(
+                            out_dir.glob("*.parquet"), key=_duckdb_part_number
+                        )
+                        staged = []
+                        for idx, raw_part in enumerate(raw_parts, 1):
+                            part_tmp = staging / f"{key}-{idx:03d}.parquet{TMP_SUFFIX}"
+                            shutil.move(str(raw_part), str(part_tmp))
+                            staged.append(part_tmp)
+                        if not staged:  # empty input: still publish one (empty) file
+                            tmp_out = staging / f"{key}.parquet{TMP_SUFFIX}"
+                            conn.execute(
+                                f"COPY ({query}) TO {_lit(str(tmp_out))} ({options})"
+                            )
+                            staged = [tmp_out]
+                        outputs = self._publish(target, key, staged)
         finally:
-            conn.close()
             if scratch != staging:
                 shutil.rmtree(scratch, ignore_errors=True)
         return LakeWriteResult(
