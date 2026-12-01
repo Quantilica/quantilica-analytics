@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+## [0.16.0] - 2026-11-30
+
 ### Adicionado
 
 - `LakeWriter.session()`: dentro de `with writer.session():` as chamadas que usam DuckDB (`write_group`, `write_member`, `write_duckdb`) compartilham uma só conexão, aberta na primeira chamada e fechada ao fim do bloco. Abrir uma conexão leva de 10 a 35 ms, quase o tempo de converter um grupo pequeno, e uma conversão com uma centena de grupos pagava isso uma centena de vezes. Cada chamada recebe um cursor da conexão, então as tabelas e visões que cria somem com ela, o diretório temporário é o da chamada e `QUANTILICA_DUCKDB_MEMORY` e `QUANTILICA_DUCKDB_THREADS` são relidos a cada chamada (a conexão é reaberta se mudarem). Uma chamada que levanta exceção descarta a conexão e a próxima abre outra. A gravação e a publicação de cada grupo (Parquet em disco, `fsync`, troca atômica sob o lock do dataset) não mudam, e as chamadas fora de `session()` continuam abrindo uma conexão cada, como antes. Sessões aninhadas reaproveitam a externa, threads se revezam e um processo filho (`fork`) não usa a conexão do pai. Num teste com 100 grupos pequenos, de 20 ms para 5 ms por grupo.
