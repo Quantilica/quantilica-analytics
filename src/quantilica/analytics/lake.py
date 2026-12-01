@@ -3452,6 +3452,16 @@ class LakeWriter:
             descriptor.contract_id = contract.dataset_id
             descriptor.contract_version = contract.version
         descriptor.converter = converter
+        # An unchanged descriptor is not written again: the file already holds
+        # these bytes, flushed by the write that put them there, so another
+        # temporary file, flush and rename would only repeat it (it ran once per
+        # group, as long as the flush of the Parquet itself).
+        path = self.dataset_dir / DESCRIPTOR_FILENAME
+        try:
+            if path.read_text(encoding="utf-8") == descriptor.to_json():
+                return
+        except (OSError, ValueError):
+            pass
         descriptor.save(self.dataset_dir)
 
     # -- DuckDB engine --
