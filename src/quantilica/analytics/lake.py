@@ -2745,6 +2745,9 @@ class LakeWriter:
         same test (a rerun after a crash between the publish and the removal).
 
         The dataset lock is held while the members' ``data`` are evaluated.
+
+        Connection: each call opens a DuckDB connection (10 to 35 ms) unless it
+        runs inside :meth:`session`, which shares one among the calls of a block.
         """
         partitions = dict(partitions or {})
         if self.max_part_bytes is not None:

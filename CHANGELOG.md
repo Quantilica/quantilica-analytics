@@ -7,6 +7,16 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+### Adicionado
+
+- `LakeWriter.session()`: dentro de `with writer.session():` as chamadas que usam DuckDB (`write_group`, `write_member`, `write_duckdb`) compartilham uma só conexão, aberta na primeira chamada e fechada ao fim do bloco. Abrir uma conexão leva de 10 a 35 ms, quase o tempo de converter um grupo pequeno, e uma conversão com uma centena de grupos pagava isso uma centena de vezes. Cada chamada recebe um cursor da conexão, então as tabelas e visões que cria somem com ela, o diretório temporário é o da chamada e `QUANTILICA_DUCKDB_MEMORY` e `QUANTILICA_DUCKDB_THREADS` são relidos a cada chamada (a conexão é reaberta se mudarem). Uma chamada que levanta exceção descarta a conexão e a próxima abre outra. A gravação e a publicação de cada grupo (Parquet em disco, `fsync`, troca atômica sob o lock do dataset) não mudam, e as chamadas fora de `session()` continuam abrindo uma conexão cada, como antes. Sessões aninhadas reaproveitam a externa, threads se revezam e um processo filho (`fork`) não usa a conexão do pai. Num teste com 100 grupos pequenos, de 20 ms para 5 ms por grupo.
+- `benchmarks/write_group.py`: microbenchmark do custo fixo de `write_group` (`--mode call|session`, `--profile` mostra conexão, `fsync` e `_stage_member`). Fora da suíte de testes.
+
+### Alterado
+
+- `convert_with_specs` (e `SpecLakeConverter.convert`) abre uma sessão por dataset: todos os arquivos de um dataset passam por uma só conexão DuckDB.
+- O `_dataset.json` não é mais regravado quando o conteúdo é igual ao do disco. Antes, toda escrita (`write_polars`, `write_duckdb`, `write_member`, `write_group`) criava um temporário, fazia `fsync` e renomeava o mesmo texto; o `fsync` do Parquet, que dá a durabilidade, continua um por arquivo publicado.
+
 ### Corrigido
 
 - README: instalação pelo índice próprio (`uv add quantilica-analytics --index https://index.quantilica.com/simple/`; o pacote não está no PyPI), módulos conferidos contra o código (a menção à integração do leitor com `LocalStorage` não correspondia a nada no pacote; entram os módulos de lake, `dbf`, `fixed_width` e `geo`) e o exemplo de uso reescrito (`to_parquet` recebe o DataFrame, não o manifesto) e executado.
