@@ -4808,24 +4808,28 @@ def convert_with_specs(
             force=force,
         )
 
-        for path in selected_files:
-            try:
-                partitions = spec.partitions_from(path)
-            except Exception as exc:
-                result.errors.append(f"{path.name}: {exc}")
-                continue
+        # One DuckDB connection for every file of the dataset.
+        with writer.session():
+            for path in selected_files:
+                try:
+                    partitions = spec.partitions_from(path)
+                except Exception as exc:
+                    result.errors.append(f"{path.name}: {exc}")
+                    continue
 
-            try:
-                written = _convert_spec_file(writer, spec, path, partitions, converter)
+                try:
+                    written = _convert_spec_file(
+                        writer, spec, path, partitions, converter
+                    )
 
-                if written.status == "skipped":
-                    result.skipped += 1
-                else:
-                    result.converted += 1
-            except Exception as exc:
-                message = str(exc).strip()
-                first_line = message.splitlines()[0] if message else repr(exc)
-                result.errors.append(f"{path.name}: {first_line}")
+                    if written.status == "skipped":
+                        result.skipped += 1
+                    else:
+                        result.converted += 1
+                except Exception as exc:
+                    message = str(exc).strip()
+                    first_line = message.splitlines()[0] if message else repr(exc)
+                    result.errors.append(f"{path.name}: {first_line}")
 
     return result
 

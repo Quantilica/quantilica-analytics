@@ -177,3 +177,36 @@ def test_other_dataset_folders_are_excluded_when_the_input_is_a_view_of_links(
     assert result.converted == 1  # only resto's file, not vendas'
     parquets = sorted(p.name for p in (lake / "demo" / "resto").rglob("*.parquet"))
     assert parquets == ["resto_2024.parquet"]
+
+
+def test_convert_with_specs_abre_uma_conexao_por_dataset(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import quantilica.analytics.lake as lake_mod
+
+    opened: list[Path] = []
+    real = lake_mod._connect
+
+    def spy(temp_dir: Path):
+        opened.append(temp_dir)
+        return real(temp_dir)
+
+    monkeypatch.setattr(lake_mod, "_connect", spy)
+    raw_dir = tmp_path / "raw" / "vendas"
+    raw_dir.mkdir(parents=True)
+    for ano in (2022, 2023, 2024):
+        (raw_dir / f"vendas_{ano}@20261025.csv").write_text(
+            "produto;valor\nA;1\nB;2\n", encoding="utf-8"
+        )
+    specs = {
+        "vendas": DatasetSpec(
+            dataset_id="vendas",
+            partition_keys=("ano",),
+            partitions_from=lambda p: {"ano": int(p.stem[7:11])},
+            reader="duckdb",
+            separator=";",
+        )
+    }
+    res = convert_with_specs("demo", specs, tmp_path / "raw", tmp_path / "lake")
+    assert (res.converted, res.skipped, res.errors) == (3, 0, [])
+    assert len(opened) == 1
