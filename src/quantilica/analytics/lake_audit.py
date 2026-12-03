@@ -1360,10 +1360,10 @@ def _digest(foot: _Footprint, info: _FileInfo) -> None:
     stats["rows"] += info.num_rows
     foot.rows += info.num_rows
     kv = info.footer
+    match = _PART_NAME.match(parts[-1])
+    key = kv.get(META_FILE_KEY) or (match["key"] if match else parts[-1])
     if META_MEMBERS not in kv:
         name = kv.get("quantilica.origin_file", "")
-        match = _PART_NAME.match(parts[-1])
-        key = kv.get(META_FILE_KEY) or (match["key"] if match else parts[-1])
         foot.origins.append(
             _Origin(
                 source,
@@ -1405,7 +1405,7 @@ def _digest(foot: _Footprint, info: _FileInfo) -> None:
         )
     stats["members"] += len(members)
     foot.members += len(members)
-    for key, m in members.items():
+    for member_key, m in members.items():
         name = m.get("origin_file") or ""
         foot.origins.append(
             _Origin(
@@ -1413,18 +1413,25 @@ def _digest(foot: _Footprint, info: _FileInfo) -> None:
                 dataset,
                 name,
                 (m.get("origin_sha256") or "").lower(),
-                file_key(name) if name else key,
+                file_key(name) if name else member_key,
                 rel,
                 rel,
-                key if name and key != file_key(name) else "",
+                member_key if name and member_key != file_key(name) else "",
+                _declared_outputs(m.get("outputs")),
+                # a member's output is its group: the partitions and the group key
+                "/".join([*parts[2:-1], key.removesuffix(".parquet")]),
             )
         )
 
 
-def _declared_outputs(value: str | None) -> frozenset[str]:
-    """The ids a footer's ``quantilica.origin_outputs`` lists (empty: none)."""
+def _declared_outputs(value: str | list[Any] | None) -> frozenset[str]:
+    """The ids a footer's ``quantilica.origin_outputs`` lists (empty: none).
+
+    A grouped file's member carries the list itself (``outputs`` of its entry in
+    ``quantilica.members``); a plain Parquet's footer carries it as JSON text.
+    """
     try:
-        outputs = json.loads(value) if value else None
+        outputs = json.loads(value) if isinstance(value, str) and value else value
     except ValueError:
         return frozenset()
     if not isinstance(outputs, list) or not all(isinstance(o, str) for o in outputs):

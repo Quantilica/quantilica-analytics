@@ -1037,3 +1037,82 @@ def test_a_declared_output_in_two_places_is_a_duplicate(corpus) -> None:
     first.with_name("outro.parquet").write_bytes(first.read_bytes())
     report = audit(corpus, readers=False)
     assert categories(report)["versao_duplicada"] == 1
+
+
+def convert_grouped_outputs(corpus, raw_file: Path, niveis: list[str]) -> list[Path]:
+    """One raw file as a member of one grouped Parquet per ``nivel=``, all declared."""
+    import polars as pl
+    from quantilica.core.lake import DatasetDescriptor, file_key
+
+    from quantilica.analytics import LakeWriter
+    from quantilica.analytics.lake import output_id
+
+    writer = LakeWriter(
+        corpus.dataset_dir("eps", "dados"),
+        DatasetDescriptor(
+            source_id="eps",
+            dataset_id="dados",
+            alias="dados",
+            partition_keys=["nivel"],
+            partition_types={"nivel": "varchar"},
+        ),
+    )
+    outputs = sorted(output_id({"nivel": n}, "valores") for n in niveis)
+    return [
+        writer.write_member(
+            pl.DataFrame({"valor": [1, 2, 3]}),
+            raw_file,
+            group_key="valores",
+            partitions={"nivel": n},
+            member_key=file_key(raw_file),
+            origin_outputs=outputs,
+        ).output
+        for n in niveis
+    ]
+
+
+def test_declared_member_outputs_in_many_groups_are_not_a_duplicate(corpus) -> None:
+    raw = add_raw(corpus, "eps", "series", "area.csv")
+    convert_grouped_outputs(corpus, raw, ["AMC_1872", "Estados", "Municipios"])
+    report = audit(corpus, readers=False)
+    assert "versao_duplicada" not in categories(report), report.to_text()
+
+
+def test_member_in_a_group_it_does_not_declare_is_a_duplicate(corpus) -> None:
+    raw = add_raw(corpus, "eps", "series", "area.csv")
+    first, *_ = convert_grouped_outputs(corpus, raw, ["AMC_1872", "Estados"])
+    stray = first.parent.parent / "nivel=Brasil"
+    stray.mkdir()
+    (stray / first.name).write_bytes(first.read_bytes())
+    report = audit(corpus, readers=False)
+    assert categories(report)["versao_duplicada"] == 1
+    (finding,) = [f for f in report.findings if f.category == "versao_duplicada"]
+    assert "nivel=Brasil/valores" in finding.message  # not a declared output
+
+
+def test_undeclared_member_in_many_groups_is_still_a_duplicate(corpus) -> None:
+    import polars as pl
+    from quantilica.core.lake import DatasetDescriptor, file_key
+
+    from quantilica.analytics import LakeWriter
+
+    raw = add_raw(corpus, "eps", "series", "area.csv")
+    writer = LakeWriter(
+        corpus.dataset_dir("eps", "dados"),
+        DatasetDescriptor(
+            source_id="eps",
+            dataset_id="dados",
+            alias="dados",
+            partition_keys=["nivel"],
+            partition_types={"nivel": "varchar"},
+        ),
+    )
+    for nivel in ("AMC_1872", "Estados"):
+        writer.write_member(
+            pl.DataFrame({"valor": [1, 2, 3]}),
+            raw,
+            group_key="valores",
+            partitions={"nivel": nivel},
+            member_key=file_key(raw),
+        )
+    assert categories(audit(corpus, readers=False))["versao_duplicada"] == 1
