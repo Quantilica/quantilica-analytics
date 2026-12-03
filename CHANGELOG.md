@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+## [0.16.1] - 2026-12-03
+
 ### Corrigido
 
 - `lake_audit`: `versao_duplicada` não acusa mais o bruto que alimenta membros de Parquets agrupados em várias partições. Um arquivo que entra como membro de um grupo por valor achado nas linhas (um `nivel=` por nível territorial, por exemplo) deixa o mesmo membro em vários arquivos agrupados, e a checagem os contava como cópias. O membro já registra as saídas declaradas (`outputs`, em `quantilica.members`, a partir de `origin_outputs` de `write_member`), e agora a checagem as confere como faz para Parquets não agrupados: a saída de um membro é o seu grupo (partições e chave do grupo, como `output_id`), precisa estar entre as declaradas e aparece no máximo uma vez por cópia do bruto. Um membro em grupo que ele não declara, ou o mesmo grupo em dois arquivos, continua sendo `versao_duplicada`; sem declaração, vale a regra anterior.
