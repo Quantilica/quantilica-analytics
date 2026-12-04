@@ -2577,6 +2577,14 @@ class LakeWriter:
         output and pass the same list to all of them. Without it nothing changes.
         A file already in the lake without that declaration (or with another) is
         not skipped, so the next write adds it.
+
+        A data column named like a partition key, ignoring case (``Ano`` under
+        ``ano=``), is dropped when every value repeats the partition and renamed
+        ``<name>_dado`` when some differ (logged, and recorded in the footer as
+        ``quantilica.partition_renamed``): DuckDB matches column names without
+        regard to case and would read the partition value in its place. The same
+        holds for :meth:`write_duckdb`, :meth:`write_member` and
+        :meth:`write_group`.
         """
         partitions = dict(partitions or {})
         if src is None and not file_key_name:
