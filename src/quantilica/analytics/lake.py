@@ -1331,6 +1331,26 @@ def _unify_types(
     return targets
 
 
+_INTEGER_ORDER = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT")
+
+
+def _widest_type(kinds: Collection[str]) -> str:
+    """One type for a column that members carry with different types.
+
+    The widest signed integer, ``TIMESTAMP`` for ``TIMESTAMP_NS`` meeting it, and
+    ``VARCHAR`` for anything else (``2019`` next to ``2019/2020``): the cast back is
+    checked by the group like every other cast.
+    """
+    real = set(kinds) - {"NULL"}
+    if len(real) <= 1:
+        return next(iter(real), "VARCHAR")
+    if real == {"TIMESTAMP", "TIMESTAMP_NS"}:
+        return "TIMESTAMP"
+    if real <= set(_INTEGER_ORDER):
+        return max(real, key=_INTEGER_ORDER.index)
+    return "VARCHAR"
+
+
 def _needs_cast(
     present: Mapping[str, str], targets: Mapping[str, str], fill: Mapping[str, str]
 ) -> bool:
@@ -1450,14 +1470,17 @@ def _refuse_member_named(src: Path, names: Iterable[str], own: set[str]) -> None
 # values are lost on read. The rule is the same in every write path, and it does
 # not depend on the values, so that every file of a dataset has the same schema:
 #
-# * a column whose name differs from the key only in case or surrounding blanks
-#   (``Ano``, ``ANO``, `` Ano``) is always renamed ``<name folded>_dado``;
+# * a column whose name differs from the key only in case (``Ano``, ``ANO``; DuckDB
+#   keeps blanks, so `` Ano`` is a different name) is always renamed
+#   ``<name in lower case>_dado``;
 # * a column named exactly like the key (``ano``) is dropped when it repeats the
 #   partition on every row, and renamed the same way when some row differs (the
 #   only case that reads the data: one aggregated query over that column).
 #
 # When several columns collide with one key the names are numbered in the order of
 # the original names: ``ANO`` gives ``ano_dado`` and ``Ano`` gives ``ano_dado_2``.
+# The numbering is per file, so ``ano_dado`` can be ``ANO`` in one file and ``Ano`` in
+# another (the footer note says which).
 # The exact-name column, whose fate depends on the data, is numbered after them, so
 # the names of the others never depend on it.
 
@@ -1468,7 +1491,8 @@ ENTRY_PARTITION_RENAMED = "partition_renamed"
 
 
 def _fold(name: str) -> str:
-    return name.strip().casefold()
+    """The name as DuckDB matches it: lower case, blanks kept (``" ano"`` differs)."""
+    return name.lower()
 
 
 def _partition_clashes(
@@ -1548,6 +1572,18 @@ def _log_clashes(label: str, plan: Sequence[_PartitionClash]) -> None:
 
 def _renamed_record(plan: Sequence[_PartitionClash]) -> dict[str, dict[str, str]]:
     return {c.column: c.record() for c in plan if c.rename is not None}
+
+
+def _legacy_clashes(names: Iterable[str], types: Mapping[str, str]) -> list[str]:
+    """Columns of an existing file that collide with a partition key (dropped)."""
+    found = [c for c, _ in _partition_clashes(names, types)]
+    if found:
+        logger.warning(
+            "lake: dropping column(s) %s of the existing file, which collide with "
+            "a partition key; their old values are not carried over",
+            found,
+        )
+    return found
 
 
 def _renamed_field(plan: Sequence[_PartitionClash]) -> dict[str, Any]:
@@ -1637,6 +1673,9 @@ def _polars_mismatch(column: str, dtype: Any, kind: str, value: Any) -> pl.Expr:
         equal = (
             text.str.to_lowercase() == pv.lower() if text is not None else pl.lit(False)
         )
+    elif numeric and _as_float(pv) is not None:
+        # a number against a varchar partition ("01") compares as a number too
+        equal = col.cast(pl.Float64, strict=False) == _as_float(pv)
     else:
         base = text if text is not None else col.cast(pl.String, strict=False)
         equal = base == pv
@@ -1698,6 +1737,11 @@ def _collect_streaming(frame: pl.LazyFrame) -> pl.DataFrame:
         return frame.collect()
 
 
+def _sql_double(number: float) -> str:
+    """A DOUBLE literal that is valid SQL for ``inf`` and ``nan`` too."""
+    return f"CAST({_lit(str(number))} AS DOUBLE)"
+
+
 def _duck_mismatch(column: str, duck_type: str, kind: str, value: Any) -> str:
     """SQL condition: the row has a value that is not the partition's."""
     c = _ident(column)
@@ -1729,14 +1773,17 @@ def _duck_mismatch(column: str, duck_type: str, kind: str, value: Any) -> str:
             if kind == "numeric"
             else f"lower(CAST({c} AS VARCHAR)) = {_lit(pv.lower())}"
         )
-    elif kind == "numeric":
+    elif kind == "numeric" or (
+        kind == "text" and category in {"number", "float"} and _as_float(pv) is not None
+    ):
+        # a number against a varchar partition ("01") compares as a number too
         number = _as_float(pv)
         if number is None or category in {"temporal", "bool"}:
             equal = "FALSE"
         elif category == "text":
-            equal = f"TRY_CAST(trim({c}) AS DOUBLE) = {number!r}"
+            equal = f"TRY_CAST(trim({c}) AS DOUBLE) = {_sql_double(number)}"
         else:
-            equal = f"CAST({c} AS DOUBLE) = {number!r}"
+            equal = f"CAST({c} AS DOUBLE) = {_sql_double(number)}"
     elif kind == "bool":
         equal = (
             f"lower(trim({c})) = {_lit(pv.lower())}" if category == "text" else "FALSE"
@@ -2743,18 +2790,23 @@ class LakeWriter:
         DuckDB matches column names without regard to case and would read the
         partition value in place of a data column that collides with a partition
         key, so the writer does not keep one under that name. A column that differs
-        from the key only in case or blanks (``Ano``, ``ANO`` under ``ano=``) is
-        always renamed ``<name folded>_dado``, whatever its values, so that every
-        file of a dataset has the same schema; with several, the names are numbered
-        in the order of the original names (``ano_dado``, ``ano_dado_2``). A column
+        from the key only in case (``Ano``, ``ANO`` under ``ano=``; blanks count,
+        as for DuckDB) is always renamed ``<name in lower case>_dado``, whatever its
+        values, so that every file of a dataset has the same schema; with several,
+        the names are numbered in the order of the original names (``ano_dado``,
+        ``ano_dado_2``), per file: ``ano_dado`` can be ``ANO`` in one file and ``Ano``
+        in another, and the footer note says which. A column
         named exactly like the key (``ano``) is dropped when every value equals the
         partition value, compared by the partition's type (numerically for numeric
-        types, as trimmed text otherwise; empty text and NaN are null), and renamed
+        types, and for a numeric column against a varchar partition whose value is
+        a number; as trimmed text otherwise; empty text and NaN are null), and renamed
         the same way, with a warning, when some value differs: that check is one
         extra aggregated pass over that column (for a LazyFrame, a second
         evaluation of the plan, streaming). Renames are recorded in the footer
         (``quantilica.partition_renamed``). The same holds for
-        :meth:`write_duckdb`, :meth:`write_member` and :meth:`write_group`.
+        :meth:`write_duckdb`, :meth:`write_member` and :meth:`write_group`; the last
+        two also drop, from the grouped file they rewrite, any column of the
+        existing file that collides with a key (a file from before the rule).
         """
         partitions = dict(partitions or {})
         if src is None and not file_key_name:
@@ -2980,8 +3032,16 @@ class LakeWriter:
         order = ", ".join(_ident(c) for c in [*member_columns, ORIGIN_COLUMN])
         query = "SELECT * FROM novo"
         if existing is not None:
+            # A file written before the rule may hold ``Ano`` under ``ano=``: DuckDB
+            # would never show it, and ``UNION ALL BY NAME`` would keep it forever.
+            legacy = _legacy_clashes(
+                pq.read_schema(existing).names, self._partition_types(partitions)
+            )
+            keep = (
+                f"* EXCLUDE ({', '.join(_ident(c) for c in legacy)})" if legacy else "*"
+            )
             query = (
-                f"SELECT * FROM read_parquet({_lit(str(existing))}, "
+                f"SELECT {keep} FROM read_parquet({_lit(str(existing))}, "
                 "hive_partitioning=false) "
                 f"WHERE {_ident(ORIGIN_COLUMN)} <> {_lit(key)} "
                 f"UNION ALL BY NAME {query}"
@@ -3545,6 +3605,8 @@ class LakeWriter:
                     stale = _renamed_targets([previous]) - _renamed_targets(
                         e.get(ENTRY_PARTITION_RENAMED, {}) for e in entries.values()
                     )
+                    # A file from before the rule may hold ``Ano`` under ``ano=``.
+                    stale |= set(_legacy_clashes(present, types))
                     if stale.intersection(present):
                         present = {c: t for c, t in present.items() if c not in stale}
                         carried_select = ", ".join(_ident(c) for c in present)
@@ -3560,9 +3622,8 @@ class LakeWriter:
                 ):
                     if name in wanted:
                         continue
-                    kinds = {d[name] for _, _, d in sources if name in d} - {"NULL"}
-                    if len(kinds) <= 1:  # several types: _check_same_schema says so
-                        wanted[name] = next(iter(kinds), "VARCHAR")
+                    kinds = {d[name] for _, _, d in sources if name in d}
+                    wanted[name] = _widest_type(kinds)
                 targets = _unify_types([(lb, d) for lb, _, d in sources], wanted)
                 normalized: list[tuple[str, dict[str, str]]] = []
                 for label, key, desc in sources:
