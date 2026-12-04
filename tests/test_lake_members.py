@@ -184,6 +184,55 @@ def test_compact_members_migra_o_layout_por_uf(tmp_path: Path) -> None:
     assert compact_members(dataset) == {"groups": 0, "files": 0}
 
 
+def test_compact_members_preserva_a_revisao_do_conversor(tmp_path: Path) -> None:
+    lake = tmp_path / "lake"
+    old_layout = LakeWriter(
+        lake / "datasus" / "sih-rd",
+        DatasetDescriptor(
+            source_id="datasus",
+            dataset_id="sih-rd",
+            alias="sih-rd",
+            partition_keys=["uf", "ano", "mes"],
+            partition_types={"uf": "varchar", "ano": "varchar", "mes": "varchar"},
+        ),
+        converter_revision=3,
+    )
+    for uf in ("sp", "ac"):
+        src = _raw(tmp_path, f"sih-rd_202001-{uf}@20200301.dbc", uf)
+        old_layout.write_polars(
+            pl.DataFrame({"valor": [1, 2]}),
+            src,
+            partitions={"uf": uf, "ano": "2020", "mes": "01"},
+        )
+    dataset = lake / "datasus" / "sih-rd"
+    compact_members(dataset)
+
+    path = dataset / "ano=2020" / "mes=01" / "sih-rd_202001.parquet"
+    members = _members(path)
+    assert {m["converter_revision"] for m in members.values()} == {3}
+
+    # a revisão sobrevive: o membro segue atual para quem exige a revisão 3
+    grouped = LakeWriter(
+        dataset,
+        DatasetDescriptor.load(dataset),
+        converter_revision=3,
+        if_converter_older=True,
+    )
+    src = tmp_path / "raw" / "sih-rd_202001-sp@20200301.dbc"
+    assert grouped.is_current_member(
+        src, group_key="sih-rd_202001", partitions={"ano": "2020", "mes": "01"}
+    )
+    newer = LakeWriter(
+        dataset,
+        DatasetDescriptor.load(dataset),
+        converter_revision=4,
+        if_converter_older=True,
+    )
+    assert not newer.is_current_member(
+        src, group_key="sih-rd_202001", partitions={"ano": "2020", "mes": "01"}
+    )
+
+
 def test_esquema_que_muda_entre_periodos(tmp_path: Path) -> None:
     # Coluna nova a partir de 2021 e tipo que muda: Polars lê como o DuckDB.
     lake = tmp_path / "lake"
