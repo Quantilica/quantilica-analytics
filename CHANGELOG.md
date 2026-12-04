@@ -7,6 +7,11 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+### Adicionado
+
+- Lake: revisão do conversor na decisão de pular, opcional e sem efeito por padrão. `LakeWriter(converter_revision=N)` grava a revisão (um inteiro que o conversor sobe quando muda o que escreve) em cada Parquet (`quantilica.converter_revision`; no campo `converter_revision` da entrada de um membro agrupado) e `if_converter_older=True` faz toda decisão de pular (`is_current`, `is_current_member`, `is_current_group`, `origin_recorded`, `origin_complete` e as próprias escritas) tratar como desatualizada a saída gravada com revisão menor, mesmo com o mesmo `sha256`, layout e contrato. Sem revisão gravada vale 0; revisão igual ou maior é atual. Com `if_converter_older=None` (o padrão) o escritor lê `QUANTILICA_IF_CONVERTER_OLDER`, que é como `lake build` e o `convert --if-converter-older` do `quantilica-cli` chegam ao escritor que o conversor cria. A semântica de `origin_complete(raw, converter=tag)` não muda. `origin_matches` e `member_matches` aceitam `min_converter_revision`.
+- `lake_build(..., if_converter_older=True)`, `SpecLakeConverter(..., revision=N)` com `convert(..., if_converter_older=...)` e `convert_with_specs(..., converter_revision=, if_converter_older=)`.
+
 ## [0.17.0] - 2026-12-04
 
 ### Corrigido

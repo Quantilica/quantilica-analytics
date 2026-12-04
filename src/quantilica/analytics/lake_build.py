@@ -60,7 +60,7 @@ from typing import Any
 
 from quantilica.core.lake import load_lake_converter
 
-from quantilica.analytics.lake import LAKE_SCRATCH_ENV
+from quantilica.analytics.lake import IF_CONVERTER_OLDER_ENV, LAKE_SCRATCH_ENV
 from quantilica.analytics.lake_publish import (
     LakePublishError,
     clear_marker,
@@ -514,6 +514,8 @@ def _task_main(conn: Any, spec: dict[str, Any]) -> None:
         with contextlib.suppress(OSError):
             os.setsid()
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    if spec.get("if_converter_older"):
+        os.environ[IF_CONVERTER_OLDER_ENV] = "1"
     for env, value in (
         (DUCKDB_MEMORY_ENV, spec["memory"]),
         (DUCKDB_THREADS_ENV, spec["threads"]),
@@ -831,6 +833,7 @@ def lake_build(
     threads: int | None = None,
     scratch: str | os.PathLike[str] | None = None,
     force: bool = False,
+    if_converter_older: bool = False,
     retry_errors: bool = False,
     check_disk: bool = True,
     disk_factor: float = DEFAULT_DISK_FACTOR,
@@ -862,6 +865,13 @@ def lake_build(
             (put it on a fast disk).
         force: Start a new run and redo every task with ``force``, reconverting
             even what the lake has current.
+        if_converter_older: Reconvert only what a converter marks as outdated: a
+            converter that declares a revision (``LakeWriter(converter_revision=
+            ...)``) redoes the raw files whose output was written with a lower
+            one; the rest is skipped as usual. It reaches the writers through
+            ``QUANTILICA_IF_CONVERTER_OLDER`` in each task process, so a converter
+            without a revision is not affected. It only affects the tasks this
+            call runs: a resumed run keeps its finished tasks.
         retry_errors: Redo only the tasks that failed in the most recent run,
             finished or not (plus its unrecorded tasks, if it was interrupted).
             Without it, a resumed run leaves its failed tasks alone and reports
@@ -1019,7 +1029,17 @@ def lake_build(
 
     wake = keep_awake() if prevent_sleep else contextlib.nullcontext()
     with wake, _interrupts_as_keyboard_interrupt():
-        _run(pending, summary, workers, lake_path, force, memory, threads, scratch_path)
+        _run(
+            pending,
+            summary,
+            workers,
+            lake_path,
+            force,
+            memory,
+            threads,
+            scratch_path,
+            if_converter_older,
+        )
     # Every source this run marked, also those whose tasks were all done already
     # (a resumed run): each gets its manifest once its tasks are all ok.
     _publish(summary, lake_path, _marked_sources(lake_path, tasks, run_id), fresh)
@@ -1170,6 +1190,7 @@ def _run(
     memory: str | None,
     threads: int | None,
     scratch: Path | None,
+    if_converter_older: bool = False,
 ) -> None:
     queue = list(pending)
     total = len(queue)
@@ -1186,6 +1207,7 @@ def _run(
                     "lake_dir": str(lake_dir),
                     "converter": task.converter,
                     "force": force,
+                    "if_converter_older": if_converter_older,
                     "memory": memory,
                     "threads": threads,
                     "scratch": str(scratch) if scratch is not None else None,

@@ -191,6 +191,21 @@ def test_sources_selection(tmp_path):
         lake_build(tmp_path / "missing", tmp_path / "lake", converters=convs)
 
 
+def test_if_converter_older_reaches_the_task_through_the_environment(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("QUANTILICA_IF_CONVERTER_OLDER", raising=False)
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = FakeConverter("src", ["d"], control, {"d": "env"})
+
+    _build(tmp_path, {"src": conv}, if_converter_older=True)
+
+    seen = json.loads((control / "env-d.json").read_text())
+    assert seen["QUANTILICA_IF_CONVERTER_OLDER"] == "1"
+    assert "QUANTILICA_IF_CONVERTER_OLDER" not in os.environ  # the parent's is intact
+
+
 def test_converter_by_import_path_and_resources_reach_the_task(tmp_path, monkeypatch):
     control = tmp_path / "control"
     _raw(tmp_path, "src")
@@ -204,6 +219,7 @@ def test_converter_by_import_path_and_resources_reach_the_task(tmp_path, monkeyp
         "QUANTILICA_DUCKDB_MEMORY": "3GB",
         "QUANTILICA_DUCKDB_THREADS": "2",
         "QUANTILICA_LAKE_SCRATCH": str(scratch),
+        "QUANTILICA_IF_CONVERTER_OLDER": None,
     }
     # O ambiente do pai fica intacto.
     assert os.environ.get("QUANTILICA_DUCKDB_MEMORY") != "3GB"
@@ -832,7 +848,9 @@ def test_lake_build_profiles(tmp_path, monkeypatch):
     conv = FakeConverter("src", ["ds_a"], control)
     calls = []
 
-    def fake_run(pending, summary, workers, lake_dir, force, memory, threads, scratch):
+    def fake_run(
+        pending, summary, workers, lake_dir, force, memory, threads, scratch, *args
+    ):
         calls.append({"workers": workers, "memory": memory})
 
     monkeypatch.setattr(lb, "_run", fake_run)
@@ -890,7 +908,9 @@ def test_lake_build_profile_alias_depreciado(tmp_path, monkeypatch):
     conv = FakeConverter("src", ["ds_a"], control)
     calls = []
 
-    def fake_run(pending, summary, workers, lake_dir, force, memory, threads, scratch):
+    def fake_run(
+        pending, summary, workers, lake_dir, force, memory, threads, scratch, *args
+    ):
         calls.append({"workers": workers, "memory": memory})
 
     monkeypatch.setattr(lb, "_run", fake_run)

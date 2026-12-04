@@ -75,6 +75,7 @@ class FakeConverter:
                     "QUANTILICA_DUCKDB_MEMORY",
                     "QUANTILICA_DUCKDB_THREADS",
                     "QUANTILICA_LAKE_SCRATCH",
+                    "QUANTILICA_IF_CONVERTER_OLDER",
                 )
             }
             (self.control_dir / f"env-{dataset}.json").write_text(json.dumps(seen))

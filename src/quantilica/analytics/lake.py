@@ -133,6 +133,15 @@ META_MEMBER_COLUMNS = "quantilica.member_columns"
 # ``"<hive partition>/<file key>"`` (see :func:`output_id`). For a grouped file the
 # list is the ``outputs`` field of the member's ``quantilica.members`` entry.
 META_ORIGIN_OUTPUTS = "quantilica.origin_outputs"
+# Comparable revision of the converter's output layout (an integer the converter
+# raises when it changes what it writes), recorded only when the converter
+# declares one (``LakeWriter(converter_revision=...)``). Absent means 0. Per
+# member of a grouped file it is the ``converter_revision`` field of the entry.
+META_CONVERTER_REVISION = "quantilica.converter_revision"
+# Opt-in for the skip decision: when truthy, an output recorded with an older
+# ``converter_revision`` than the writer's is reconverted. How ``lake build`` and
+# a converter ``convert`` command hand the choice to a writer they do not create.
+IF_CONVERTER_OLDER_ENV = "QUANTILICA_IF_CONVERTER_OLDER"
 ORIGIN_COLUMN = "_origem"
 # Metadata that every Parquet in the lake must carry.
 REQUIRED_METADATA = (
@@ -188,6 +197,19 @@ class LakeWriteResult:
     @property
     def output(self) -> Path:
         return self.outputs[0]
+
+
+@dataclass(frozen=True)
+class PrunedOutput:
+    """One Parquet that :meth:`LakeWriter.prune_outputs` selected.
+
+    ``origins`` are the names of the raw files the Parquet cites (a grouped file
+    cites one per member); ``removed`` is ``False`` for a dry run.
+    """
+
+    path: Path
+    origins: tuple[str, ...]
+    removed: bool = False
 
 
 @dataclass(frozen=True)
@@ -273,6 +295,7 @@ ENTRY_FIELDS = frozenset(
         "converted_at",
         "contract_version",
         "converter_version",
+        "converter_revision",
         "outputs",
         "null_counts",
     }
@@ -985,6 +1008,20 @@ def _part_files(directory: Path, key: str) -> list[Path]:
     return found
 
 
+def _revision_of(value: Any) -> int:
+    """A recorded ``converter_revision`` as an integer (0 when absent or malformed)."""
+    if isinstance(value, bool):
+        return 0
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def origin_matches(
     directory: Path,
     key: str,
@@ -993,6 +1030,7 @@ def origin_matches(
     layout_version: int = LAYOUT_VERSION,
     contract_version: int | None = None,
     origin_outputs: Collection[str] | None = None,
+    min_converter_revision: int | None = None,
 ) -> bool:
     """Whether ``key`` is already in ``directory`` for this origin.
 
@@ -1002,6 +1040,10 @@ def origin_matches(
     ``origin_outputs`` every part must also record exactly that declaration
     (``quantilica.origin_outputs``); a file written before the declaration
     existed is then not current, so the next write adds it.
+
+    With ``min_converter_revision`` every part must also record a
+    ``quantilica.converter_revision`` at least that high (a part without one
+    counts as 0); ``None`` does not compare it.
     """
     declared = None if origin_outputs is None else _normalize_outputs(origin_outputs)
     parts = _part_files(directory, key)
@@ -1030,6 +1072,10 @@ def origin_matches(
             return False
         if declared is not None and (
             _parse_outputs(meta.get(META_ORIGIN_OUTPUTS)) != declared
+        ):
+            return False
+        if min_converter_revision is not None and (
+            _revision_of(meta.get(META_CONVERTER_REVISION)) < min_converter_revision
         ):
             return False
         runs.add(meta.get(META_CONVERTED_AT))
@@ -1073,6 +1119,7 @@ def _entry_is_current(
     converter_version: str | None = None,
     origin_outputs: Collection[str] | None = None,
     require_null_counts: bool = False,
+    min_converter_revision: int | None = None,
 ) -> bool:
     """Whether a ``quantilica.members`` entry is up to date for the raw file.
 
@@ -1083,9 +1130,15 @@ def _entry_is_current(
     when given, and so is ``origin_outputs`` against the entry's ``outputs``
     (an entry without them is stale for a caller that declares them).
     ``require_null_counts`` makes an entry without ``null_counts`` stale (see
-    ``member_stats`` in :meth:`LakeWriter.write_group`).
+    ``member_stats`` in :meth:`LakeWriter.write_group`). With
+    ``min_converter_revision`` an entry whose ``converter_revision`` is lower
+    (absent counts as 0) is stale.
     """
     if not isinstance(entry, Mapping) or entry.get("origin_sha256") != sha256:
+        return False
+    if min_converter_revision is not None and (
+        _revision_of(entry.get("converter_revision")) < min_converter_revision
+    ):
         return False
     if require_null_counts and not isinstance(entry.get("null_counts"), Mapping):
         return False
@@ -1114,6 +1167,7 @@ def member_matches(
     contract_version: int | None = None,
     converter_version: str | None = None,
     origin_outputs: Collection[str] | None = None,
+    min_converter_revision: int | None = None,
 ) -> bool:
     """Whether member ``key`` is in the grouped file ``path`` with ``sha256``.
 
@@ -1121,7 +1175,8 @@ def member_matches(
     a composite key (``composite_file_key``) for a member of a ZIP. With
     ``contract_version``/``converter_version`` the recorded versions must match
     too; see :func:`_entry_is_current` for the rule on entries without them, which
-    also holds for ``origin_outputs``.
+    also holds for ``origin_outputs``. ``min_converter_revision`` as in
+    :func:`origin_matches`.
     """
     if not path.is_file():
         return False
@@ -1134,6 +1189,7 @@ def member_matches(
         contract_version=contract_version,
         converter_version=converter_version,
         origin_outputs=origin_outputs,
+        min_converter_revision=min_converter_revision,
     )
 
 
@@ -1237,7 +1293,9 @@ def _member_literal(name: str, value: str) -> pl.Expr:
 
 
 def _version_fields(
-    contract_version: int | None, converter_version: str | None
+    contract_version: int | None,
+    converter_version: str | None,
+    converter_revision: int | None = None,
 ) -> dict[str, Any]:
     """The versions to record in a ``quantilica.members`` entry (only those given)."""
     out: dict[str, Any] = {}
@@ -1245,6 +1303,8 @@ def _version_fields(
         out["contract_version"] = contract_version
     if converter_version is not None:
         out["converter_version"] = converter_version
+    if converter_revision is not None:
+        out["converter_revision"] = converter_revision
     return out
 
 
@@ -1884,6 +1944,8 @@ class _OriginRecord:
     output_id: str | None = None
     outputs: tuple[str, ...] | None = None
     converter: str | None = None
+    # ``converter_revision`` of the file (or of the member's entry); 0 if absent.
+    converter_revision: int = 0
 
 
 # A directory whose modification time is newer than this when it is listed may
@@ -1926,6 +1988,28 @@ class LakeWriter:
         force: Reconvert even when the origin is already in the lake.
         max_part_bytes: Split the output into ``-NNN`` parts of about this
             size. ``None`` writes a single file.
+        converter_revision: A comparable revision of what the converter writes
+            (a non-negative integer the converter raises when its output
+            changes: a layout, a column rule). Recorded in every Parquet it
+            writes (``quantilica.converter_revision``, or ``converter_revision``
+            in a grouped member's entry); a file written without it counts as
+            revision 0. ``None`` records nothing. It changes no decision by
+            itself.
+        if_converter_older: Opt-in. When true, a raw file whose output was
+            recorded with a revision lower than ``converter_revision`` is
+            reconverted even though its digest, layout and contract match: the
+            skip tests (:meth:`is_current` and the other ``is_current_*``,
+            :meth:`origin_recorded`, :meth:`origin_complete`, the writes) treat
+            it as stale. A higher or equal recorded revision is current. Without
+            ``converter_revision`` (or with 0) nothing can be older, so it does
+            nothing. ``None`` (the default) reads the environment variable
+            ``QUANTILICA_IF_CONVERTER_OLDER`` (``1``/``true``/``yes``/``on``),
+            which is how ``lake build`` and a converter's
+            ``convert --if-converter-older`` reach a writer the fetcher creates;
+            ``False`` ignores the variable.
+            With neither set the behavior is the same as before the option
+            existed. The tag passed as ``converter=`` is compared, as before,
+            only where a caller asks (:meth:`origin_complete`).
     """
 
     def __init__(
@@ -1935,6 +2019,8 @@ class LakeWriter:
         *,
         force: bool = False,
         max_part_bytes: int | None = None,
+        converter_revision: int | None = None,
+        if_converter_older: bool | None = None,
     ) -> None:
         if descriptor.partition_source != "file":
             raise NotImplementedError(
@@ -1942,6 +2028,12 @@ class LakeWriter:
             )
         if max_part_bytes is not None and max_part_bytes <= 0:
             raise ValueError("max_part_bytes must be positive.")
+        if converter_revision is not None and (
+            isinstance(converter_revision, bool)
+            or not isinstance(converter_revision, int)
+            or converter_revision < 0
+        ):
+            raise ValueError("converter_revision must be a non-negative integer.")
         self.dataset_dir = Path(dataset_dir)
         self.descriptor = replace(
             descriptor,
@@ -1950,6 +2042,12 @@ class LakeWriter:
         )
         self.force = force
         self.max_part_bytes = max_part_bytes
+        self.converter_revision = converter_revision
+        self.if_converter_older = (
+            _env_flag(IF_CONVERTER_OLDER_ENV)
+            if if_converter_older is None
+            else if_converter_older
+        )
         # Footer index (see ``_sync_origins``): what each Parquet's footer says,
         # keyed by path with the (size, mtime_ns) it was read at; the directory
         # listings that tell when to look again; and ``{origin name: {path:
@@ -2017,6 +2115,15 @@ class LakeWriter:
                     self._duck_session = None
             if last:
                 session.close()
+
+    @property
+    def _min_revision(self) -> int | None:
+        """The lowest recorded ``converter_revision`` that is still current:
+        ``None`` unless ``if_converter_older`` is on and a revision above 0 is
+        declared (nothing can be older than revision 0)."""
+        if self.if_converter_older and self.converter_revision:
+            return self.converter_revision
+        return None
 
     def _duck(self, temp_dir: Path) -> AbstractContextManager[Any]:
         """A DuckDB connection for one call: the session's, or a new one.
@@ -2421,6 +2528,130 @@ class LakeWriter:
             return None
         return list(next(iter(declarations)))
 
+    def prune_outputs(
+        self,
+        keep_origins: Collection[str],
+        *,
+        scope: Mapping[str, Any] | None = None,
+        dry_run: bool = True,
+    ) -> list[PrunedOutput]:
+        """Remove the Parquets of this dataset whose raw file is no longer wanted.
+
+        The shared form of "an output that stopped existing": a fetcher that
+        fully enumerated what a dataset should hold (the files of the current
+        listing, the members of the current archive) passes that **full current
+        set** as ``keep_origins`` (the names of the raw files, as
+        ``quantilica.origin_file`` records them: ``raw.name``, or the ``member``
+        given to :meth:`origin_complete`), and every Parquet of the dataset that
+        cites only raw files outside it is removed. Whatever stays in the set,
+        and every Parquet that cites no origin at all (one written without a
+        raw file, one whose footer cannot be read), is kept.
+
+        Contract:
+
+        * **Never derive** ``keep_origins`` from which raw files exist on disk:
+          the raw tree is an archive, and a raw file that is missing is not a
+          reason to delete its output. The set comes from what the source
+          currently publishes (or, for a layout change, from what the converter
+          would write now). Pass it only for a dataset the caller enumerated
+          completely; for a partial listing, narrow ``scope`` instead.
+        * Only Parquets whose footer carries this writer's ``source_id`` and
+          ``dataset_id`` are touched, and nothing outside the dataset folder
+          (staging under ``.tmp`` is not looked at).
+        * A grouped file (``quantilica.members``) goes only when **none** of
+          its members is in the set; with some in it, the file stays (and a
+          warning is logged), since rewriting it is :meth:`write_group` with
+          ``prune=True``.
+        * A multi-part output (``-001..-N``) is selected whole: every part
+          cites the same raw file.
+        * The listing and the removals run under the dataset lock, so no write
+          of another process falls in between. Removing leaves the empty
+          partition folders it created out too, never the dataset folder.
+        * The footer index is read as for the other queries; a directory that
+          cannot be listed raises :class:`LakeError` (an unknown dataset is not
+          pruned).
+
+        ``scope`` restricts the Parquets looked at to the partitions with
+        these values (``{"ano": 2020}``; text comparison, so ``2020`` matches
+        ``ano=2020``); ``None`` is the whole dataset. ``dry_run`` (the default)
+        removes nothing and returns what would go. An empty ``keep_origins`` with
+        ``dry_run=False`` raises ``ValueError``: it would empty the dataset,
+        which is what a failed listing looks like.
+
+        Returns one :class:`PrunedOutput` per selected Parquet, sorted by path.
+        """
+        keep = {str(name) for name in keep_origins}
+        if not keep and not dry_run:
+            raise ValueError(
+                "keep_origins is empty: refusing to prune every output of the "
+                "dataset (an empty listing is more likely a failure than a fact)."
+            )
+        wanted = None if scope is None else {str(k): str(v) for k, v in scope.items()}
+        if not self.dataset_dir.is_dir():
+            return []
+        found: list[PrunedOutput] = []
+        with dataset_lock(self.dataset_dir):
+            self._sync_origins()
+            if self._origin_unlisted:
+                raise LakeError(
+                    f"{self.dataset_dir}: a directory cannot be listed "
+                    f"({sorted(self._origin_unlisted)[0]}); nothing pruned"
+                )
+            for path_text in sorted(self._origin_files):
+                path = Path(path_text)
+                if wanted is not None and not self._in_scope(path, wanted):
+                    continue
+                names = sorted({name for name, _ in self._origin_files[path_text][1]})
+                if not names:
+                    continue
+                outside = [n for n in names if n not in keep]
+                if not outside:
+                    continue
+                if len(outside) != len(names):
+                    logger.warning(
+                        "lake: %s: only some of its members are still wanted "
+                        "(%s); not pruned, rewrite the group instead",
+                        path,
+                        ", ".join(outside),
+                    )
+                    continue
+                footer = _footer(path)
+                if (
+                    footer.get("quantilica.source_id") != self.descriptor.source_id
+                    or footer.get("quantilica.dataset_id") != self.descriptor.dataset_id
+                ):
+                    continue
+                found.append(PrunedOutput(path, tuple(names)))
+            if dry_run:
+                return found
+            done: list[PrunedOutput] = []
+            for item in found:
+                try:
+                    item.path.unlink()
+                except FileNotFoundError:
+                    continue
+                self._forget_origins(item.path.parent)
+                self._rmdir_empty_partitions(item.path.parent)
+                done.append(replace(item, removed=True))
+            return done
+
+    def _in_scope(self, path: Path, wanted: Mapping[str, str]) -> bool:
+        """Whether ``path`` sits in partitions with every value of ``wanted``."""
+        rel = path.parent.relative_to(self.dataset_dir)
+        values = dict(part.split("=", 1) for part in rel.parts if "=" in part)
+        return all(values.get(k) == v for k, v in wanted.items())
+
+    def _rmdir_empty_partitions(self, directory: Path) -> None:
+        """Remove ``directory`` and its parents while empty, up to the dataset."""
+        while directory != self.dataset_dir and directory.is_relative_to(
+            self.dataset_dir
+        ):
+            try:
+                directory.rmdir()
+            except OSError:
+                break
+            directory = directory.parent
+
     def _complete_candidates(
         self,
         raw: Path,
@@ -2483,6 +2714,9 @@ class LakeWriter:
         if rec.sha256 != digest or rec.layout != str(self.descriptor.layout_version):
             return False
         if converter is not None and rec.converter != converter:
+            return False
+        minimum = self._min_revision
+        if minimum is not None and rec.converter_revision < minimum:
             return False
         if rec.entry is not None:
             return _entry_is_current(
@@ -2692,6 +2926,7 @@ class LakeWriter:
             "output_id": output,
             "converter": footer.get("quantilica.converter"),
         }
+        file_revision = _revision_of(footer.get(META_CONVERTER_REVISION))
         found: list[tuple[str, _OriginRecord]] = []
         if META_MEMBERS in footer:
             try:
@@ -2713,6 +2948,9 @@ class LakeWriter:
                                 contract_version=None,
                                 entry=entry,
                                 outputs=_parse_outputs(entry.get("outputs")),
+                                converter_revision=_revision_of(
+                                    entry.get("converter_revision")
+                                ),
                                 **common,
                             ),
                         )
@@ -2726,6 +2964,7 @@ class LakeWriter:
                         contract_version=footer.get(META_CONTRACT_VERSION),
                         entry=None,
                         outputs=_parse_outputs(footer.get(META_ORIGIN_OUTPUTS)),
+                        converter_revision=file_revision,
                         **common,
                     ),
                 )
@@ -2881,6 +3120,7 @@ class LakeWriter:
             contract_version=contract_version,
             converter_version=converter_version,
             origin_outputs=origin_outputs,
+            min_converter_revision=self._min_revision,
         )
 
     def write_member(
@@ -2936,6 +3176,7 @@ class LakeWriter:
                 contract_version=contract_version,
                 converter_version=converter_version,
                 origin_outputs=declared,
+                min_converter_revision=self._min_revision,
             ):
                 return LakeWriteResult(src, [path], "skipped")
             staging = self._staging_dir()
@@ -3018,7 +3259,9 @@ class LakeWriter:
             "rows": frame.height,
             "converted_at": datetime.now(UTC).isoformat(timespec="seconds"),
             **member_columns,
-            **_version_fields(contract_version, converter_version),
+            **_version_fields(
+                contract_version, converter_version, self.converter_revision
+            ),
             **_outputs_field(origin_outputs),
             **_renamed_field(clashes),
         }
@@ -3434,6 +3677,7 @@ class LakeWriter:
                 converter_version=converter_version,
                 origin_outputs=declared.get(key),
                 require_null_counts=member_stats,
+                min_converter_revision=self._min_revision,
             ):
                 kept.append(key)
             else:
@@ -3561,7 +3805,9 @@ class LakeWriter:
                         "rows": rows,
                         "converted_at": datetime.now(UTC).isoformat(timespec="seconds"),
                         **member.columns,
-                        **_version_fields(contract_version, converter_version),
+                        **_version_fields(
+                            contract_version, converter_version, self.converter_revision
+                        ),
                         **_outputs_field(member.origin_outputs),
                         **_renamed_field(found),
                         **(
@@ -3900,6 +4146,7 @@ class LakeWriter:
             layout_version=self.descriptor.layout_version,
             contract_version=version,
             origin_outputs=origin_outputs,
+            min_converter_revision=self._min_revision,
         ):
             return LakeWriteResult(src, _part_files(target, key), "skipped")
         return None
@@ -3926,6 +4173,8 @@ class LakeWriter:
                 META_CONVERTED_AT: datetime.now(UTC).isoformat(timespec="seconds"),
             }
         )
+        if self.converter_revision is not None:
+            meta[META_CONVERTER_REVISION] = str(self.converter_revision)
         if src is not None:
             meta["quantilica.origin_file"] = src.name
         if digest is not None:
@@ -5037,6 +5286,8 @@ class ConvertResult:
     converted: int = 0
     skipped: int = 0
     errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    """Things worth reporting that did not fail the run (a pruned output, say)."""
 
 
 @dataclass(frozen=True)
@@ -5335,8 +5586,15 @@ def convert_with_specs(
     datasets: list[str] | None = None,
     force: bool = False,
     converter: str = "quantilica-analytics",
+    converter_revision: int | None = None,
+    if_converter_older: bool | None = None,
 ) -> ConvertResult:
-    """Convert raw files for specified datasets into Lake using DatasetSpecs."""
+    """Convert raw files for specified datasets into Lake using DatasetSpecs.
+
+    ``converter_revision`` and ``if_converter_older`` go to :class:`LakeWriter`:
+    the revision is recorded in every output, and with the opt-in an output
+    recorded with an older one is reconverted.
+    """
     from quantilica.core.lake import select_current
 
     input_dir = Path(input_dir)
@@ -5441,6 +5699,8 @@ def convert_with_specs(
             lake_dir / source_id / spec.dataset_id,
             descriptor,
             force=force,
+            converter_revision=converter_revision,
+            if_converter_older=if_converter_older,
         )
 
         # One DuckDB connection for every file of the dataset.
@@ -5478,10 +5738,12 @@ class SpecLakeConverter:
         specs: Mapping[str, DatasetSpec],
         *,
         version: str = "0.0.0",
+        revision: int | None = None,
     ) -> None:
         self.source_id = source_id
         self.specs = dict(specs)
         self.version = version
+        self.revision = revision
 
     def datasets(self) -> list[str]:
         """Dataset ids this converter writes to the lake."""
@@ -5494,8 +5756,13 @@ class SpecLakeConverter:
         *,
         datasets: list[str] | None = None,
         force: bool = False,
+        if_converter_older: bool | None = None,
     ) -> ConvertResult:
-        """Convert raw files into the lake according to specs."""
+        """Convert raw files into the lake according to specs.
+
+        With ``revision`` (the constructor's) and ``if_converter_older``, a file
+        whose output was written by an older revision is reconverted.
+        """
         return convert_with_specs(
             self.source_id,
             self.specs,
@@ -5504,4 +5771,6 @@ class SpecLakeConverter:
             datasets=datasets,
             force=force,
             converter=f"{self.source_id}-fetcher {self.version}",
+            converter_revision=self.revision,
+            if_converter_older=if_converter_older,
         )
