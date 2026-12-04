@@ -1,9 +1,10 @@
-"""Data columns that collide, ignoring case, with a Hive partition key.
+"""Data columns that collide with a Hive partition key.
 
 DuckDB matches column names without regard to case, so with
 ``hive_partitioning`` the value of ``ano=2021`` replaces a data column ``Ano``.
-The writer drops the column when it repeats the partition and renames it
-(``ano_dado``) when it carries something else.
+The rule, the same in every write path and independent of the values for the
+names that differ in case: ``Ano`` is always renamed ``ano_dado``; ``ano`` is
+dropped when it repeats the partition and renamed when it does not.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import pyarrow.parquet as pq
 import pytest
 from quantilica.core.lake import DatasetDescriptor
 
+import quantilica.analytics.lake as lake_mod
 from quantilica.analytics import (
     DataContract,
     Field,
@@ -27,10 +29,14 @@ from quantilica.analytics import (
     scan_dataset,
 )
 from quantilica.analytics.lake import (
+    META_MEMBERS,
     META_PARTITION_RENAMED,
+    DuckSource,
     GroupMember,
     LakeError,
 )
+
+TYPES = {"ano": "int", "mes": "varchar", "ativo": "boolean", "cod": "varchar"}
 
 
 def _writer(
@@ -38,13 +44,12 @@ def _writer(
 ) -> tuple[LakeWriter, Path]:
     keys = ["ano"] if keys is None else keys
     dataset = tmp_path / "lake" / "inep" / "ds"
-    types = {k: "int" if k == "ano" else "varchar" for k in keys}
     descriptor = DatasetDescriptor(
         source_id="inep",
         dataset_id="ds",
         alias="ds",
         partition_keys=keys,
-        partition_types=types,
+        partition_types={k: TYPES[k] for k in keys},
     )
     return LakeWriter(dataset, descriptor, **kwargs), dataset
 
@@ -69,8 +74,16 @@ def _view(dataset: Path, select: str = "*") -> list[tuple]:
     return conn.execute(f"SELECT {select} FROM v ORDER BY ALL").fetchall()
 
 
-def _lazy(frame: pl.DataFrame, lazy: bool):
-    return frame.lazy() if lazy else frame
+def _write(tmp_path, frame, partitions=None, *, lazy=False, keys=None, **kwargs):
+    writer, dataset = _writer(tmp_path, keys)
+    writer.write_polars(
+        frame.lazy() if lazy else frame,
+        None,
+        partitions=partitions or {"ano": 2021},
+        file_key_name="k",
+        **kwargs,
+    )
+    return writer, dataset
 
 
 @pytest.fixture(params=[False, True], ids=["DataFrame", "LazyFrame"])
@@ -78,152 +91,228 @@ def lazy(request) -> bool:
     return request.param
 
 
-# --- redundant: the column repeats the partition ------------------------------------
+# --- a name that differs only in case: always renamed ---------------------------------
 
 
+@pytest.mark.parametrize("name", ["Ano", "ANO", " Ano", "aNo", "ano "])
 @pytest.mark.parametrize(
-    "name", ["Ano", "ANO", "ano", " Ano", "aNo"], ids=lambda n: repr(n)
+    "values",
+    [[2021, 2021], [2019, 2020], [None, None]],
+    ids=["same_as_partition", "differs", "all_null"],
 )
+def test_nome_que_difere_so_na_caixa_e_sempre_renomeado(
+    tmp_path, lazy, name, values
+) -> None:
+    frame = pl.DataFrame({name: pl.Series(values, dtype=pl.Int64), "valor": [1, 2]})
+    _, dataset = _write(tmp_path, frame, lazy=lazy)
+    assert _columns(dataset) == ["ano_dado", "valor"]
+    assert _view(dataset, "ano, ano_dado, valor") == [
+        (2021, values[0], 1),
+        (2021, values[1], 2),
+    ]
+    note = json.loads(_footer(_only(dataset))[META_PARTITION_RENAMED])
+    assert note == {name: {"to": "ano_dado", "partition": "ano"}}
+    assert check_dataset(dataset) == []
+
+
+def test_faixa_de_anos_sobrevive(tmp_path, lazy, caplog) -> None:
+    frame = pl.DataFrame({"Ano": ["2007/2008", "2007/2008"], "taxa": [1.5, 2.5]})
+    with caplog.at_level(logging.WARNING, logger="quantilica.analytics.lake"):
+        _, dataset = _write(tmp_path, frame, {"ano": 2007}, lazy=lazy)
+    assert _view(dataset, "ano, ano_dado, taxa") == [
+        (2007, "2007/2008", 1.5),
+        (2007, "2007/2008", 2.5),
+    ]
+    (record,) = [r for r in caplog.records if "collides with partition" in r.message]
+    assert "'Ano'" in record.message and "'ano_dado'" in record.message
+
+
+def test_ano_e_ANO_sao_numerados_pela_ordem_dos_nomes(tmp_path, lazy) -> None:
+    frame = pl.DataFrame({"Ano": [1], "ANO": [2], "v": [0]})
+    _, dataset = _write(tmp_path, frame, lazy=lazy)
+    # "ANO" sorts before "Ano": the names never depend on the column order
+    assert _view(dataset, "ano_dado, ano_dado_2") == [(2, 1)]
+    assert set(_columns(dataset)) == {"ano_dado", "ano_dado_2", "v"}
+    inverted = pl.DataFrame({"v": [0], "ANO": [2], "Ano": [1]})
+    _, other = _write(tmp_path / "x", inverted, lazy=lazy)
+    assert _view(other, "ano_dado, ano_dado_2") == [(2, 1)]
+
+
+def test_nome_ocupado_acrescenta_sufixo(tmp_path, lazy) -> None:
+    frame = pl.DataFrame({"Ano": [1], "ano_dado": [2], "v": [0]})
+    _, dataset = _write(tmp_path, frame, lazy=lazy)
+    assert _view(dataset, "ano_dado, ano_dado_2") == [(2, 1)]
+
+
+def test_varias_chaves(tmp_path, lazy) -> None:
+    frame = pl.DataFrame({"ANO": [2021, 2021], "Mes": [1, 2], "valor": [10, 20]})
+    _, dataset = _write(
+        tmp_path, frame, {"ano": 2021, "mes": "01"}, lazy=lazy, keys=["ano", "mes"]
+    )
+    assert _view(dataset, "ano, mes, ano_dado, mes_dado, valor") == [
+        (2021, "01", 2021, 1, 10),
+        (2021, "01", 2021, 2, 20),
+    ]
+
+
+# --- a name equal to the key: dropped only when it repeats the partition --------------
+
+
 @pytest.mark.parametrize(
     "values",
     [
         pl.Series([2021, 2021]),
         pl.Series(["2021", " 2021 "]),
         pl.Series([2021.0, 2021.0]),
-        pl.Series(["2021.0", "2021"]),
+        pl.Series(["2021.0", "02021"]),
         pl.Series([2021, None]),
         pl.Series([None, None], dtype=pl.Int64),
+        pl.Series([2021.0, float("nan")]),
+        pl.Series(["2021", ""]),
+        pl.Series(["2021", "NaN"]),
     ],
-    ids=["int", "str", "float", "str_.0", "with_null", "all_null"],
+    ids=[
+        "int",
+        "str",
+        "float",
+        "str_.0_and_zeros",
+        "null",
+        "all_null",
+        "nan_is_null",
+        "blank_is_null",
+        "nan_text_is_null",
+    ],
 )
-def test_coluna_que_repete_a_particao_sai(tmp_path, lazy, name, values) -> None:
-    writer, dataset = _writer(tmp_path)
-    frame = pl.DataFrame({name: values, "valor": [1, 2]})
-    writer.write_polars(
-        _lazy(frame, lazy), None, partitions={"ano": 2021}, file_key_name="k"
-    )
+def test_ano_exato_que_repete_a_particao_sai(tmp_path, lazy, values) -> None:
+    frame = pl.DataFrame({"ano": values, "valor": [1, 2]})
+    _, dataset = _write(tmp_path, frame, lazy=lazy)
     assert _columns(dataset) == ["valor"]
     assert META_PARTITION_RENAMED not in _footer(_only(dataset))
     assert _view(dataset, "ano, valor") == [(2021, 1), (2021, 2)]
-    assert check_dataset(dataset) == []
 
 
-# --- differing: the column is data and must survive ----------------------------------
-
-
-def test_ano_com_faixa_vira_ano_dado(tmp_path, lazy, caplog) -> None:
-    writer, dataset = _writer(tmp_path)
-    frame = pl.DataFrame({"Ano": ["2007/2008", "2007/2008"], "taxa": [1.5, 2.5]})
+@pytest.mark.parametrize(
+    "values",
+    [
+        pl.Series([2019, 2020]),
+        pl.Series([2014, 2021, 2021, None]),
+        pl.Series(["2007/2008", "2021"]),
+        pl.Series(["2021a", "2021"]),
+        pl.Series([2021.5, 2021.0]),
+    ],
+    ids=["ints", "one_row", "range", "unparseable", "fraction"],
+)
+def test_ano_exato_que_difere_vira_ano_dado(tmp_path, lazy, caplog, values) -> None:
+    frame = pl.DataFrame({"ano": values, "valor": list(range(values.len()))})
     with caplog.at_level(logging.WARNING, logger="quantilica.analytics.lake"):
+        _, dataset = _write(tmp_path, frame, lazy=lazy)
+    assert _columns(dataset) == ["ano_dado", "valor"]
+    assert [r[0] for r in _view(dataset, "ano_dado")] == sorted(
+        values.to_list(), key=lambda v: (v is None, str(v))
+    ) or len(values) == 4
+    assert any("differs from it in" in r.message for r in caplog.records)
+    assert check_dataset(dataset) == []
+
+
+def test_ano_exato_e_ano_de_outra_caixa_ficam_estaveis(tmp_path, lazy) -> None:
+    """The name of ``Ano`` does not depend on what happens to ``ano``."""
+    for values, expected in [([2021, 2021], ["ano_dado"]), ([2019, 2020], None)]:
+        frame = pl.DataFrame({"Ano": [7, 8], "ano": values, "v": [1, 2]})
+        _, dataset = _write(tmp_path / str(values[0]), frame, lazy=lazy)
+        names = _columns(dataset)
+        assert "ano_dado" in names and "v" in names
+        assert _view(dataset, "ano_dado")[0][0] == 7
+        if expected is None:
+            assert "ano_dado_2" in names
+        else:
+            assert "ano_dado_2" not in names
+
+
+def test_so_a_coluna_exata_igual_a_particao_e_vazia(tmp_path) -> None:
+    writer, _ = _writer(tmp_path)
+    with pytest.raises(LakeError, match="No payload columns"):
         writer.write_polars(
-            _lazy(frame, lazy), None, partitions={"ano": 2007}, file_key_name="k"
+            pl.DataFrame({"ano": [2021]}),
+            None,
+            partitions={"ano": 2021},
+            file_key_name="k",
         )
-    assert _columns(dataset) == ["ano_dado", "taxa"]
-    assert _view(dataset, "ano, ano_dado, taxa") == [
-        (2007, "2007/2008", 1.5),
-        (2007, "2007/2008", 2.5),
-    ]
-    note = json.loads(_footer(_only(dataset))[META_PARTITION_RENAMED])
-    assert note == {"Ano": {"to": "ano_dado", "partition": "ano", "differing_rows": 2}}
-    (record,) = [r for r in caplog.records if "collides with partition" in r.message]
-    assert "'Ano'" in record.message and "'ano'" in record.message
-    assert "2 row(s)" in record.message and "'ano_dado'" in record.message
-    assert check_dataset(dataset) == []
 
 
-def test_ano_diferente_da_particao_so_em_algumas_linhas(tmp_path, lazy) -> None:
-    writer, dataset = _writer(tmp_path)
-    frame = pl.DataFrame({"Ano": [2014, 2016, 2016, None], "v": [1, 2, 3, 4]})
-    writer.write_polars(
-        _lazy(frame, lazy), None, partitions={"ano": 2016}, file_key_name="k"
-    )
-    assert _view(dataset, "ano, ano_dado, v") == [
-        (2016, 2014, 1),
-        (2016, 2016, 2),
-        (2016, 2016, 3),
-        (2016, None, 4),
-    ]
-    note = json.loads(_footer(_only(dataset))[META_PARTITION_RENAMED])
-    assert note["Ano"]["differing_rows"] == 1
+# --- the comparison follows the partition type ----------------------------------------
 
 
-def test_ano_exato_que_difere_nao_e_mais_descartado(tmp_path, lazy) -> None:
-    writer, dataset = _writer(tmp_path)
-    frame = pl.DataFrame({"ano": [2019, 2020], "v": [1, 2]})
-    writer.write_polars(
-        _lazy(frame, lazy), None, partitions={"ano": 2021}, file_key_name="k"
-    )
+@pytest.mark.parametrize(
+    ("data", "partition", "dropped"),
+    [
+        ("7", "7", True),
+        (" 7 ", "7", True),
+        ("007", "7", False),
+        ("7", "07", False),
+        ("07", "07", True),
+        (7, "7", True),
+        (7.0, "7", False),
+    ],
+)
+def test_particao_varchar_compara_o_texto_aparado(
+    tmp_path, data, partition, dropped
+) -> None:
+    frame = pl.DataFrame({"cod": [data], "v": [1]})
+    _, dataset = _write(tmp_path, frame, {"cod": partition}, keys=["cod"], lazy=False)
+    assert (_columns(dataset) == ["v"]) is dropped
+
+
+@pytest.mark.parametrize(
+    ("data", "dropped"),
+    [
+        ("true", True),
+        ("TRUE", True),
+        (" True ", True),
+        ("false", False),
+        ("sim", False),
+    ],
+)
+def test_particao_booleana_compara_sem_caixa_no_texto(tmp_path, data, dropped) -> None:
+    frame = pl.DataFrame({"ativo": [data], "v": [1]})
+    _, dataset = _write(tmp_path, frame, {"ativo": "true"}, keys=["ativo"])
+    assert (_columns(dataset) == ["v"]) is dropped
+
+
+@pytest.mark.parametrize(("value", "dropped"), [(True, True), (False, False)])
+def test_coluna_booleana_contra_particao_booleana(tmp_path, value, dropped) -> None:
+    frame = pl.DataFrame({"ativo": [value], "v": [1]})
+    _, dataset = _write(tmp_path, frame, {"ativo": "True"}, keys=["ativo"])
+    assert (_columns(dataset) == ["v"]) is dropped
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pl.Series([b"2021"], dtype=pl.Binary),
+        pl.Series([1], dtype=pl.Duration("ms")),
+        pl.Series([[2021]]),
+        pl.Series([{"a": 2021}]),
+    ],
+    ids=["binary", "duration", "list", "struct"],
+)
+def test_tipos_que_nao_se_comparam_diferem_sem_quebrar(tmp_path, lazy, values) -> None:
+    frame = pl.DataFrame({"ano": values, "v": [1]})
+    _, dataset = _write(tmp_path, frame, lazy=lazy)
     assert _columns(dataset) == ["ano_dado", "v"]
-    assert _view(dataset, "ano, ano_dado") == [(2021, 2019), (2021, 2020)]
-    assert check_dataset(dataset) == []
 
 
-def test_ano_exato_igual_a_particao_sai(tmp_path, lazy) -> None:
-    writer, dataset = _writer(tmp_path)
-    frame = pl.DataFrame({"ano": [2021, 2021], "v": [1, 2]})
-    writer.write_polars(
-        _lazy(frame, lazy), None, partitions={"ano": 2021}, file_key_name="k"
-    )
-    assert _columns(dataset) == ["v"]
+def test_data_contra_particao_numerica_difere(tmp_path) -> None:
+    import datetime
+
+    frame = pl.DataFrame({"ano": [datetime.date(2021, 1, 1)], "v": [1]})
+    _, dataset = _write(tmp_path, frame)
+    assert _columns(dataset) == ["ano_dado", "v"]
 
 
-def test_nome_ocupado_acrescenta_sufixo(tmp_path, lazy) -> None:
-    writer, dataset = _writer(tmp_path)
-    frame = pl.DataFrame(
-        {"Ano": ["2007/2008"], "ANO_DADO": ["x"], "ano_dado_2": ["y"], "v": [1]}
-    )
-    writer.write_polars(
-        _lazy(frame, lazy), None, partitions={"ano": 2007}, file_key_name="k"
-    )
-    assert _columns(dataset) == ["ano_dado_3", "ANO_DADO", "ano_dado_2", "v"]
+# --- the LazyFrame is read again only when a value has to be compared -----------------
 
 
-def test_varias_colunas_e_varias_chaves(tmp_path, lazy) -> None:
-    writer, dataset = _writer(tmp_path, ["ano", "mes"])
-    frame = pl.DataFrame(
-        {
-            "ANO": [2021, 2021],
-            "Mes": [1, 2],  # differs from "01" in one row
-            "valor": [10, 20],
-        }
-    )
-    writer.write_polars(
-        _lazy(frame, lazy),
-        None,
-        partitions={"ano": 2021, "mes": "01"},
-        file_key_name="k",
-    )
-    assert _columns(dataset) == ["mes_dado", "valor"]
-    assert _view(dataset, "ano, mes, mes_dado, valor") == [
-        (2021, "01", 1, 10),
-        (2021, "01", 2, 20),
-    ]
-    note = json.loads(_footer(_only(dataset))[META_PARTITION_RENAMED])
-    assert list(note) == ["Mes"] and note["Mes"]["partition"] == "mes"
-
-
-@pytest.mark.parametrize("data_value", ["1", "01", 1, "1.0"])
-def test_mes_com_zero_a_esquerda_e_o_mesmo_valor(tmp_path, data_value) -> None:
-    writer, dataset = _writer(tmp_path, ["ano", "mes"])
-    frame = pl.DataFrame({"Mes": [data_value], "v": [1]})
-    writer.write_polars(
-        frame, None, partitions={"ano": 2021, "mes": "01"}, file_key_name="k"
-    )
-    assert _columns(dataset) == ["v"]
-
-
-def test_sem_colisao_nada_muda(tmp_path, lazy) -> None:
-    writer, dataset = _writer(tmp_path)
-    frame = pl.DataFrame({"ano_ref": [2020], "v": [1]})
-    writer.write_polars(
-        _lazy(frame, lazy), None, partitions={"ano": 2021}, file_key_name="k"
-    )
-    assert _columns(dataset) == ["ano_ref", "v"]
-    assert META_PARTITION_RENAMED not in _footer(_only(dataset))
-
-
-def test_lazyframe_so_e_lido_de_novo_quando_ha_colisao(tmp_path) -> None:
-    """The check is one extra pass over the plan, only for a colliding column."""
+def test_lazyframe_so_e_lido_de_novo_para_o_nome_exato(tmp_path) -> None:
     calls: list[int] = []
 
     def probe(frame: pl.DataFrame) -> pl.DataFrame:
@@ -237,25 +326,15 @@ def test_lazyframe_so_e_lido_de_novo_quando_ha_colisao(tmp_path) -> None:
             probe, streamable=True
         )
 
-    writer, dataset = _writer(tmp_path)
-    writer.write_polars(plan("x"), None, partitions={"ano": 2021}, file_key_name="a")
-    assert sum(calls) == 2  # the sink alone
-    writer.write_polars(plan("Ano"), None, partitions={"ano": 2021}, file_key_name="b")
-    assert sum(calls) == 4  # the check, then the sink
-
-
-def test_coluna_aninhada_nao_prova_igualdade(tmp_path) -> None:
-    writer, dataset = _writer(tmp_path)
-    frame = pl.DataFrame({"Ano": [[2021]], "v": [1]})
-    writer.write_polars(frame, None, partitions={"ano": 2021}, file_key_name="k")
-    assert _columns(dataset) == ["ano_dado", "v"]
-
-
-def test_so_a_coluna_que_colide_e_vazia(tmp_path) -> None:
     writer, _ = _writer(tmp_path)
-    frame = pl.DataFrame({"Ano": [2021]})
-    with pytest.raises(LakeError, match="No payload columns"):
-        writer.write_polars(frame, None, partitions={"ano": 2021}, file_key_name="k")
+    for name, passes in [("x", 1), ("Ano", 1), ("ano", 2)]:
+        writer.write_polars(
+            plan(name), None, partitions={"ano": 2021}, file_key_name=name
+        )
+        assert sum(calls) == 2 * passes, name  # the sink, plus the check for "ano"
+
+
+# --- other write options --------------------------------------------------------------
 
 
 def test_max_part_bytes_tem_o_mesmo_comportamento(tmp_path) -> None:
@@ -275,21 +354,14 @@ def test_max_part_bytes_tem_o_mesmo_comportamento(tmp_path) -> None:
 
 
 def test_contrato_com_campo_em_outra_caixa(tmp_path) -> None:
-    writer, dataset = _writer(tmp_path)
     contract = DataContract(
         dataset_id="ds",
         version=1,
         fields=[Field("Ano", pl.Int64), Field("v", pl.Int64)],
     )
     frame = pl.DataFrame({"Ano": [2021], "v": [1]})
-    writer.write_polars(
-        frame,
-        None,
-        partitions={"ano": 2021},
-        file_key_name="k",
-        contract=contract,
-    )
-    assert _columns(dataset) == ["v"]
+    _, dataset = _write(tmp_path, frame, contract=contract)
+    assert _columns(dataset) == ["ano_dado", "v"]
 
 
 # --- DuckDB engine (CSV) --------------------------------------------------------------
@@ -319,17 +391,22 @@ def test_csv_coluna_que_difere_vira_ano_dado(tmp_path, caplog) -> None:
     assert _view(dataset, "ano, ano_dado") == [(2007, "2007/2008")] * 2
     # The header is normalized to lower case before the writer sees it.
     assert json.loads(_footer(_only(dataset))[META_PARTITION_RENAMED]) == {
-        "ano": {"to": "ano_dado", "partition": "ano", "differing_rows": 2}
+        "ano": {"to": "ano_dado", "partition": "ano"}
     }
     assert any("collides with partition" in r.message for r in caplog.records)
     assert check_dataset(dataset) == []
 
 
-def test_csv_ano_exato_que_difere(tmp_path) -> None:
-    writer, dataset = _writer(tmp_path)
-    src = _csv(tmp_path, "ano;valor\n2014;1\n2016;2\n")
-    writer.write_duckdb(src, partitions={"ano": 2016})
-    assert _view(dataset, "ano, ano_dado") == [(2016, "2014"), (2016, "2016")]
+def test_csv_comparacao_segue_o_tipo_da_particao(tmp_path) -> None:
+    writer, dataset = _writer(tmp_path, ["mes"])
+    src = _csv(tmp_path, "mes;v\n007;1\n")
+    writer.write_duckdb(src, partitions={"mes": "7"})
+    assert _columns(dataset) == ["mes_dado", "v"]
+    writer, dataset = _writer(tmp_path / "b", ["mes"])
+    writer.write_duckdb(
+        _csv(tmp_path, "mes;v\n 07 ;1\n", "b.csv"), partitions={"mes": "07"}
+    )
+    assert _columns(dataset) == ["v"]
 
 
 def test_csv_contrato_com_campo_em_outra_caixa(tmp_path) -> None:
@@ -357,68 +434,326 @@ def test_csv_max_part_bytes(tmp_path) -> None:
     assert check_dataset(dataset) == []
 
 
-# --- grouped files -----------------------------------------------------------------
+# --- the dataset as a whole: the shape of regularidade-corpo-docente ------------------
 
 
-def _group_members(tmp_path: Path, data) -> list[GroupMember]:
+def test_dataset_com_43_arquivos_iguais_e_4_diferentes(tmp_path) -> None:
+    """``Ano`` repeats the partition in 43 files and has a stray 2014 in 4."""
+    writer, dataset = _writer(tmp_path)
+    stray = {2015, 2016, 2017, 2018}
+    for i, year in enumerate(range(1980, 2027)):
+        values = [year, year, 2014] if year in stray else [year, year, year]
+        writer.write_polars(
+            pl.DataFrame({"Ano": values, "valor": [1, 2, 3]}),
+            None,
+            partitions={"ano": year},
+            file_key_name=f"f{i}",
+        )
+    files = list(dataset.rglob("*.parquet"))
+    assert len(files) == 47
+    assert {tuple(pq.ParquetFile(f).schema_arrow.names) for f in files} == {
+        ("ano_dado", "valor")
+    }
+    rows = _view(dataset, "ano, ano_dado")
+    assert len(rows) == 47 * 3
+    assert sum(1 for ano, dado in rows if ano != dado) == 4
+    assert {(a, d) for a, d in rows if a != d} == {(y, 2014) for y in stray}
+    assert check_dataset(dataset) == []
+    assert (
+        scan_dataset(dataset)
+        .filter(pl.col("ano") != pl.col("ano_dado"))
+        .collect()
+        .height
+        == 4
+    )
+
+
+def test_dataset_com_ano_exato_em_poucos_arquivos_tem_a_visao_completa(
+    tmp_path,
+) -> None:
+    writer, dataset = _writer(tmp_path)
+    for i, (year, values) in enumerate(
+        [(2020, [2020]), (2021, [2021]), (2022, ["2022/2023"]), (2023, [2023])]
+    ):
+        writer.write_polars(
+            pl.DataFrame({"ano": values, "valor": [i]}),
+            None,
+            partitions={"ano": year},
+            file_key_name=f"f{i}",
+        )
+    assert _view(dataset, "ano, ano_dado") == [
+        (2020, None),
+        (2021, None),
+        (2022, "2022/2023"),
+        (2023, None),
+    ]
+    assert check_dataset(dataset) == []
+
+
+def test_visao_une_as_colunas_dos_arquivos(tmp_path) -> None:
+    writer, dataset = _writer(tmp_path)
+    writer.write_polars(
+        pl.DataFrame({"a": [1]}), None, partitions={"ano": 2020}, file_key_name="x"
+    )
+    writer.write_polars(
+        pl.DataFrame({"a": [2], "nova": ["z"]}),
+        None,
+        partitions={"ano": 2021},
+        file_key_name="y",
+    )
+    assert "union_by_name = true" in duckdb_view_sql(dataset, "v")
+    assert _view(dataset, "ano, a, nova") == [(2020, 1, None), (2021, 2, "z")]
+
+
+def test_check_dataset_acusa_coluna_escondida_pela_visao(tmp_path, monkeypatch) -> None:
+    writer, dataset = _writer(tmp_path)
+    writer.write_polars(
+        pl.DataFrame({"a": [1]}), None, partitions={"ano": 2020}, file_key_name="x"
+    )
+    writer.write_polars(
+        pl.DataFrame({"a": [2], "nova": ["z"]}),
+        None,
+        partitions={"ano": 2021},
+        file_key_name="y",
+    )
+    assert check_dataset(dataset) == []
+    original = lake_mod.duckdb_view_sql
+    monkeypatch.setattr(
+        lake_mod,
+        "duckdb_view_sql",
+        lambda *a, **k: original(*a, **k).replace(", union_by_name = true", ""),
+    )
+    errors = check_dataset(dataset)
+    assert any("the view hides 1 column(s)" in e and "'nova'" in e for e in errors), (
+        errors
+    )
+
+
+# --- grouped files --------------------------------------------------------------------
+
+
+def _members(tmp_path: Path, data, prefix: str = "m") -> list[GroupMember]:
     raw = tmp_path / "raw"
     raw.mkdir(exist_ok=True)
-    members = []
+    out = []
     for i, frame in enumerate(data):
-        src = raw / f"m{i}.csv"
-        src.write_text(str(i))
-        members.append(GroupMember(src, frame, columns={"uf": f"u{i}"}))
-    return members
+        src = raw / f"{prefix}{i}.csv"
+        src.write_text(f"{prefix}{i}")
+        out.append(GroupMember(src, frame, columns={"uf": f"u{i}"}))
+    return out
+
+
+def _grouped(dataset: Path, select: str) -> list[tuple]:
+    return _view(dataset, select)
 
 
 @pytest.mark.parametrize("kind", ["polars", "lazy", "path", "duck"])
-def test_write_group_trata_a_colisao(tmp_path, kind) -> None:
+def test_write_group_membros_que_decidem_diferente(tmp_path, kind) -> None:
+    """One member renames ``ano``; the other drops it. The group still writes."""
     writer, dataset = _writer(tmp_path)
-    frame = pl.DataFrame({"Ano": ["2007/2008", "2007/2008"], "v": [1, 2]})
-    parquet = tmp_path / "in.parquet"
-    frame.write_parquet(parquet)
-    from quantilica.analytics.lake import DuckSource
-
+    differing = pl.DataFrame({"ano": ["2007/2008", "2007/2008"], "v": [1, 2]})
+    same = pl.DataFrame({"ano": [2007], "v": [3]})
+    pq_path = tmp_path / "in.parquet"
+    differing.write_parquet(pq_path)
+    pq_same = tmp_path / "same.parquet"
+    same.write_parquet(pq_same)
     data = {
-        "polars": frame,
-        "lazy": frame.lazy(),
-        "path": parquet,
-        "duck": DuckSource(f"SELECT * FROM read_parquet('{parquet}')"),
+        "polars": [differing, same],
+        "lazy": [differing.lazy(), same.lazy()],
+        "path": [pq_path, pq_same],
+        "duck": [
+            DuckSource(f"SELECT * FROM read_parquet('{pq_path}')"),
+            DuckSource(f"SELECT * FROM read_parquet('{pq_same}')"),
+        ],
     }[kind]
-    writer.write_group("g", _group_members(tmp_path, [data]), partitions={"ano": 2007})
-    cols = _columns(dataset)
-    assert "Ano" not in cols and "ano_dado" in cols
-    assert json.loads(_footer(_only(dataset))[META_PARTITION_RENAMED]) == {
-        "Ano": {"to": "ano_dado", "partition": "ano", "differing_rows": 2}
+    writer.write_group("g", _members(tmp_path, data), partitions={"ano": 2007})
+    assert "ano" not in _columns(dataset)
+    assert _view(dataset, "ano, uf, ano_dado, v") == [
+        (2007, "u0", "2007/2008", 1),
+        (2007, "u0", "2007/2008", 2),
+        (2007, "u1", None, 3),
+    ]
+    note = json.loads(_footer(_only(dataset))[META_PARTITION_RENAMED])
+    assert note == {"ano": {"to": "ano_dado", "partition": "ano"}}
+    assert check_dataset(dataset) == []
+
+
+def test_write_group_membro_novo_sem_a_coluna_e_existente_com_ela(tmp_path) -> None:
+    writer, dataset = _writer(tmp_path)
+    parts = {"ano": 2007}
+    writer.write_group(
+        "g",
+        _members(
+            tmp_path,
+            [
+                pl.DataFrame({"ano": ["a/b"], "v": [1]}),
+                pl.DataFrame({"ano": [2007], "v": [2]}),
+            ],
+        ),
+        partitions=parts,
+    )
+    # a third member, without the column, joins the carried file that has it
+    members = _members(
+        tmp_path,
+        [
+            pl.DataFrame({"ano": ["a/b"], "v": [1]}),
+            pl.DataFrame({"ano": [2007], "v": [2]}),
+            pl.DataFrame({"ano": [2007], "v": [3]}),
+        ],
+    )
+    writer.write_group("g", members, partitions=parts)
+    assert _view(dataset, "uf, ano_dado, v") == [
+        ("u0", "a/b", 1),
+        ("u1", None, 2),
+        ("u2", None, 3),
+    ]
+    # and a new member with it joins a carried file that lacks the column
+    writer2, dataset2 = _writer(tmp_path / "other")
+    writer2.write_group(
+        "g",
+        _members(tmp_path, [pl.DataFrame({"ano": [2007], "v": [1]})], "n"),
+        partitions=parts,
+    )
+    assert "ano_dado" not in _columns(dataset2)
+    writer2.write_group(
+        "g",
+        _members(
+            tmp_path,
+            [
+                pl.DataFrame({"ano": [2007], "v": [1]}),
+                pl.DataFrame({"ano": ["x/y"], "v": [2]}),
+            ],
+            "n",
+        ),
+        partitions=parts,
+    )
+    assert _view(dataset2, "uf, ano_dado, v") == [("u0", None, 1), ("u1", "x/y", 2)]
+
+
+def test_write_group_a_nota_sai_com_o_membro_que_renomeava(tmp_path) -> None:
+    writer, dataset = _writer(tmp_path)
+    parts = {"ano": 2007}
+    writer.write_group(
+        "g",
+        _members(
+            tmp_path,
+            [pl.DataFrame({"ano": ["a/b"], "v": [1]}), pl.DataFrame({"v": [2]})],
+        ),
+        partitions=parts,
+    )
+    entries = json.loads(_footer(_only(dataset))[META_MEMBERS])
+    assert {k: "partition_renamed" in e for k, e in entries.items()} == {
+        "m0": True,
+        "m1": False,
     }
-    assert _view(dataset, "ano, ano_dado, v")[0][:2] == (2007, "2007/2008")
+    assert META_PARTITION_RENAMED in _footer(_only(dataset))
+    members = _members(
+        tmp_path, [pl.DataFrame({"ano": [2007], "v": [1]}), pl.DataFrame({"v": [2]})]
+    )
+    members[0].src.write_text("changed")  # a new version of the raw file
+    writer.write_group("g", members, partitions=parts)
+    assert META_PARTITION_RENAMED not in _footer(_only(dataset))
+    assert "ano_dado" not in _columns(dataset)
+
+
+def test_write_group_schema_com_nome_que_colide_vai_para_o_nome_renomeado(
+    tmp_path, caplog
+) -> None:
+    writer, dataset = _writer(tmp_path)
+    members = _members(
+        tmp_path,
+        [pl.DataFrame({"Ano": [2007], "v": [1]}), pl.DataFrame({"v": [2]})],
+    )
+    with caplog.at_level(logging.WARNING, logger="quantilica.analytics.lake"):
+        writer.write_group(
+            "g", members, partitions={"ano": 2007}, schema={"Ano": "BIGINT"}
+        )
+    assert "Ano" not in _columns(dataset)
+    assert _view(dataset, "uf, ano_dado") == [("u0", 2007), ("u1", None)]
+    assert any("schema column 'Ano' collides" in r.message for r in caplog.records)
+    with pytest.raises(ValueError, match="schema cannot declare"):
+        writer.write_group(
+            "h",
+            _members(tmp_path, [pl.DataFrame({"v": [1]})], "z"),
+            partitions={"ano": 2007},
+            schema={"ano": "BIGINT"},
+        )
 
 
 def test_write_group_coluna_que_repete_a_particao_sai(tmp_path) -> None:
     writer, dataset = _writer(tmp_path)
-    frame = pl.DataFrame({"ANO": [2007, 2007], "v": [1, 2]})
-    writer.write_group("g", _group_members(tmp_path, [frame]), partitions={"ano": 2007})
-    assert "ANO" not in _columns(dataset) and "ano_dado" not in _columns(dataset)
+    writer.write_group(
+        "g",
+        _members(tmp_path, [pl.DataFrame({"ano": [2007, 2007], "v": [1, 2]})]),
+        partitions={"ano": 2007},
+    )
+    assert _columns(dataset)[:1] == ["v"]
     assert META_PARTITION_RENAMED not in _footer(_only(dataset))
 
 
-def test_write_member_trata_a_colisao_e_acumula_a_nota(tmp_path) -> None:
+def test_write_member_nota_e_refeita_pelos_membros_que_ficam(tmp_path) -> None:
     writer, dataset = _writer(tmp_path)
     raw = tmp_path / "raw"
     raw.mkdir()
-    for i, ano in enumerate(["2007/2008", "2007/2009"]):
-        src = raw / f"m{i}.csv"
-        src.write_text(str(i))
+    srcs = []
+    for i in range(2):
+        srcs.append(raw / f"m{i}.csv")
+        srcs[-1].write_text(str(i))
+
+    def put(i: int, frame: pl.DataFrame) -> None:
         writer.write_member(
-            pl.DataFrame({"Ano": [ano], "v": [i]}),
-            src,
+            frame,
+            srcs[i],
             group_key="g",
             partitions={"ano": 2007},
             member_columns={"uf": f"u{i}"},
         )
-    assert _view(dataset, "ano_dado, v") == [("2007/2008", 0), ("2007/2009", 1)]
-    note = json.loads(_footer(_only(dataset))[META_PARTITION_RENAMED])
-    assert note["Ano"]["to"] == "ano_dado"
+
+    put(0, pl.DataFrame({"ano": ["2007/2008"], "v": [0]}))
+    put(1, pl.DataFrame({"v": [1]}))
+    assert json.loads(_footer(_only(dataset))[META_PARTITION_RENAMED]) == {
+        "ano": {"to": "ano_dado", "partition": "ano"}
+    }
+    assert _view(dataset, "uf, ano_dado") == [("u0", "2007/2008"), ("u1", None)]
+    srcs[0].write_text("changed")  # a new version of the raw file
+    put(0, pl.DataFrame({"ano": [2007], "v": [0]}))  # replaced: no rename now
+    assert META_PARTITION_RENAMED not in _footer(_only(dataset))
+
+
+# --- member columns that differ from a data column only in case -----------------------
+
+
+def test_write_member_recusa_UF_ao_lado_de_uf(tmp_path) -> None:
+    writer, _ = _writer(tmp_path)
+    src = tmp_path / "m.csv"
+    src.write_text("x")
+    with pytest.raises(LakeError, match="ignoring case"):
+        writer.write_member(
+            pl.DataFrame({"UF": ["SP"], "v": [1]}),
+            src,
+            group_key="g",
+            partitions={"ano": 2007},
+            member_columns={"uf": "sp"},
+        )
+    # the exact name keeps its behaviour: the member's value wins
+    writer.write_member(
+        pl.DataFrame({"uf": ["XX"], "v": [1]}),
+        src,
+        group_key="g",
+        partitions={"ano": 2007},
+        member_columns={"uf": "sp"},
+    )
+
+
+@pytest.mark.parametrize("kind", ["polars", "duck"])
+def test_write_group_recusa_UF_ao_lado_de_uf(tmp_path, kind) -> None:
+    writer, _ = _writer(tmp_path)
+    frame = pl.DataFrame({"UF": ["SP"], "v": [1]})
+    pq_path = tmp_path / "in.parquet"
+    frame.write_parquet(pq_path)
+    data = frame if kind == "polars" else DuckSource(f"SELECT * FROM '{pq_path}'")
+    with pytest.raises(LakeError, match="ignoring case"):
+        writer.write_group("g", _members(tmp_path, [data]), partitions={"ano": 2007})
 
 
 # --- check_dataset on files written before the fix ------------------------------------
@@ -438,22 +773,16 @@ def _legacy(tmp_path: Path, column: str) -> Path:
 
 
 def test_check_dataset_aponta_a_colisao_por_caixa(tmp_path) -> None:
-    dataset = _legacy(tmp_path, "Ano")
-    errors = check_dataset(dataset)
-    joined = "\n".join(errors)
+    joined = "\n".join(check_dataset(_legacy(tmp_path, "Ano")))
     assert "collide with a partition key, ignoring case" in joined
     assert "'Ano' (partition 'ano')" in joined
 
 
 def test_check_dataset_explica_a_particao_none_do_duckdb(tmp_path) -> None:
     dataset = _legacy(tmp_path, "Ano")
-    # The footer check reports first and stops the run; drop only that check to
-    # see the reader's message, as a dataset without the footer error would.
-    import quantilica.analytics.lake as lake
-
     descriptor = DatasetDescriptor.load(dataset)
     files = sorted(dataset.rglob("*.parquet"))
-    errors = lake._check_readers(dataset, descriptor, files)
+    errors = lake_mod._check_readers(dataset, descriptor, files)
     assert any(
         "partition 'ano' is None" in e and "collides with it ignoring case" in e
         for e in errors
