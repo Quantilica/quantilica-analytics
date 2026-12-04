@@ -7,6 +7,15 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+### Corrigido
+
+- Lake: uma coluna de dados com o nome de uma chave de partição, sem distinguir maiúsculas (`Ano`, `ANO` ou `Mes` sob `ano=` e `mes=`), perdia os valores do arquivo. O DuckDB compara nomes de coluna sem distinção de caixa, então com `hive_partitioning` o valor da pasta substituía a coluna: `Ano` = 2019 e 2020 em `ano=2021/` voltava como 2021 e 2021, e uma faixa como `2007/2008` virava 2007. O escritor só descartava a coluna de nome idêntico à chave. Agora, em todos os caminhos de escrita (`write_duckdb`, `write_polars`, `write_member`, `write_group`, de DataFrame, LazyFrame, Parquet e `DuckSource`), cada coluna cujo nome, aparado e sem distinção de caixa, coincide com o de uma chave é comparada com o valor da partição (texto aparado, sem `.0` final e sem zeros à esquerda, de modo que `2016.0` e `1` valem `2016` e `01`; nulos são ignorados):
+  - se todas as linhas repetem a partição, a coluna sai, como antes para o nome idêntico;
+  - se alguma difere, a coluna é **renomeada** para `<nome em minúsculas>_dado` (`ano_dado`; `ano_dado_2` se o nome já existir) em vez de descartada, o que vale também para um `ano` de nome idêntico que difere da pasta, descartado em silêncio até aqui. O aviso no log traz a coluna, a partição e o número de linhas que diferem, e o rodapé do Parquet guarda `quantilica.partition_renamed` (`{"Ano": {"to": "ano_dado", "partition": "ano", "differing_rows": 2}}`).
+  - A comparação é uma só consulta agregada sobre as colunas que colidem (um LazyFrame é lido de novo, em streaming, só para elas; sem colisão nada muda e nada é lido a mais). Uma coluna renomeada não recebe o tipo do contrato, que continua valendo só para o nome original (campos do contrato com a caixa da chave não são mais exigidos como colunas).
+- `check_dataset` compara os nomes sem distinção de caixa: um arquivo com `Ano` sob `ano=` é acusado como coluna que colide com a chave, e o erro `duckdb: partition 'ano' is None` agora nomeia a coluna e o arquivo que a causam.
+- **Lakes com colunas assim precisam ser reconstruídos** para que a coluna volte a trazer os valores do arquivo: os Parquets já gravados guardam a coluna, mas os leitores a substituem pela partição.
+
 ## [0.16.1] - 2026-12-03
 
 ### Corrigido
