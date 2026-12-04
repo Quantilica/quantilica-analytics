@@ -94,7 +94,7 @@ def lazy(request) -> bool:
 # --- a name that differs only in case: always renamed ---------------------------------
 
 
-@pytest.mark.parametrize("name", ["Ano", "ANO", " Ano", "aNo", "ano "])
+@pytest.mark.parametrize("name", ["Ano", "ANO", "aNo"])
 @pytest.mark.parametrize(
     "values",
     [[2021, 2021], [2019, 2020], [None, None]],
@@ -251,7 +251,9 @@ def test_so_a_coluna_exata_igual_a_particao_e_vazia(tmp_path) -> None:
         ("7", "07", False),
         ("07", "07", True),
         (7, "7", True),
-        (7.0, "7", False),
+        (7.0, "7", True),  # a number against a varchar partition: numeric
+        (1, "01", True),
+        (2, "01", False),
     ],
 )
 def test_particao_varchar_compara_o_texto_aparado(
@@ -811,3 +813,156 @@ def test_leitura_ponta_a_ponta_com_polars_e_duckdb(tmp_path) -> None:
     assert frame["ano"].to_list() == [2007, 2008]
     assert frame["ano_dado"].to_list() == ["2007/2008", "2008/2009"]
     assert check_dataset(dataset) == []
+
+
+# --- widening, legacy grouped files, blanks, numbers, SQL literals --------------
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        (pl.Series("ano", ["2019/2020"]), pl.Series("ano", [2018]), "VARCHAR"),
+        (
+            pl.Series("ano", [1], dtype=pl.Int32),
+            pl.Series("ano", [2], dtype=pl.Int64),
+            "BIGINT",
+        ),
+        (
+            pl.Series("Ano", [1], dtype=pl.Int32),
+            pl.Series("Ano", [2], dtype=pl.Int64),
+            "BIGINT",
+        ),
+    ],
+    ids=["varchar_and_bigint", "int32_and_int64", "case_only_int32_and_int64"],
+)
+def test_write_group_coluna_renomeada_com_tipos_diferentes(
+    tmp_path, first, second, expected
+) -> None:
+    writer, dataset = _writer(tmp_path)
+    members = _members(
+        tmp_path,
+        [
+            pl.DataFrame([first, pl.Series("v", [1])]),
+            pl.DataFrame([second, pl.Series("v", [2])]),
+        ],
+    )
+    writer.write_group("g", members, partitions={"ano": 2019})
+    conn = duckdb.connect()
+    conn.execute(duckdb_view_sql(dataset, "v"))
+    kind = conn.execute("SELECT typeof(ano_dado) FROM v LIMIT 1").fetchone()[0]
+    assert kind == expected
+    assert [
+        r[0]
+        for r in conn.execute("SELECT ano_dado::VARCHAR FROM v ORDER BY uf").fetchall()
+    ] == [
+        str(first[0]),
+        str(second[0]),
+    ]
+    assert check_dataset(dataset) == []
+
+
+def _add_column(dataset: Path, name: str, values: list) -> None:
+    """A file from before the rule: the same footer, plus a column."""
+    path = _only(dataset)
+    table = pq.read_table(path).append_column(name, pl.Series(values).to_arrow())
+    pq.write_table(table.replace_schema_metadata(pq.read_schema(path).metadata), path)
+
+
+@pytest.mark.parametrize("name", ["Ano", "ano"])
+def test_write_member_cura_arquivo_agrupado_antigo(tmp_path, name, caplog) -> None:
+    writer, dataset = _writer(tmp_path)
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    srcs = [raw / "m0.csv", raw / "m1.csv"]
+    for i, src in enumerate(srcs):
+        src.write_text(str(i))
+
+    def put(i: int) -> None:
+        writer.write_member(
+            pl.DataFrame({"v": [i]}),
+            srcs[i],
+            group_key="g",
+            partitions={"ano": 2007},
+            member_columns={"uf": f"u{i}"},
+        )
+
+    put(0)
+    _add_column(dataset, name, [2007])
+    assert name in _columns(dataset)
+    with caplog.at_level(logging.WARNING, logger="quantilica.analytics.lake"):
+        put(1)
+    assert name not in _columns(dataset)
+    assert [r[0] for r in _view(dataset, "uf")] == ["u0", "u1"]
+    assert any("dropping column" in r.message for r in caplog.records)
+    assert check_dataset(dataset) == []
+
+
+@pytest.mark.parametrize("name", ["Ano", "ano"])
+def test_write_group_cura_arquivo_agrupado_antigo(tmp_path, name) -> None:
+    writer, dataset = _writer(tmp_path)
+    parts = {"ano": 2007}
+    members = _members(tmp_path, [pl.DataFrame({"v": [1]}), pl.DataFrame({"v": [2]})])
+    writer.write_group("g", members, partitions=parts)
+    _add_column(dataset, name, [2007, 2007])
+    members[1].src.write_text("changed")  # m0 stays, carried from the old file
+    members = [
+        members[0],
+        GroupMember(members[1].src, pl.DataFrame({"v": [3]}), columns={"uf": "u1"}),
+    ]
+    writer.write_group("g", members, partitions=parts)
+    assert name not in _columns(dataset)
+    assert _view(dataset, "uf, v") == [("u0", 1), ("u1", 3)]
+    assert check_dataset(dataset) == []
+
+
+def test_nome_com_espaco_nao_colide_para_o_duckdb(tmp_path) -> None:
+    frame = pl.DataFrame({" Ano": [1], "ano ": [2], "v": [3]})
+    _, dataset = _write(tmp_path, frame)
+    assert _columns(dataset) == [" Ano", "ano ", "v"]
+    assert META_PARTITION_RENAMED not in _footer(_only(dataset))
+    assert _view(dataset, "ano, v") == [(2021, 3)]
+    assert check_dataset(dataset) == []
+
+
+def test_particao_varchar_contra_coluna_numerica_no_duckdb(tmp_path) -> None:
+    """The same comparison in SQL (a Parquet member), not only in Polars."""
+    writer, dataset = _writer(tmp_path, ["cod"])
+    ok, other = tmp_path / "ok.parquet", tmp_path / "other.parquet"
+    pl.DataFrame({"cod": [1, 1], "v": [1, 2]}).write_parquet(ok)
+    pl.DataFrame({"cod": [1, 2], "v": [3, 4]}).write_parquet(other)
+    writer.write_group("a", _members(tmp_path, [ok]), partitions={"cod": "01"})
+    writer.write_group("b", _members(tmp_path, [other], "o"), partitions={"cod": "01"})
+    names = {
+        p.stem: pq.ParquetFile(p).schema_arrow.names for p in dataset.rglob("*.parquet")
+    }
+    assert "cod_dado" not in names["a"] and "cod_dado" in names["b"]
+
+
+@pytest.mark.parametrize("value", ["inf", "nan", "1e400"])
+def test_particao_que_nao_e_numero_finito_nao_quebra_o_sql(tmp_path, value) -> None:
+    writer, dataset = _writer(tmp_path)
+    src = _csv(tmp_path, "ano;v\n2021;1\n")
+    writer.write_duckdb(src, partitions={"ano": value})
+    assert _columns(dataset) == ["ano_dado", "v"]
+    pq_path = tmp_path / "in.parquet"
+    pl.DataFrame({"ano": [2021.0], "v": [1]}).write_parquet(pq_path)
+    writer.write_group("g", _members(tmp_path, [pq_path]), partitions={"ano": value})
+
+
+def test_numeracao_pode_apontar_originais_diferentes_em_arquivos_diferentes(
+    tmp_path,
+) -> None:
+    writer, dataset = _writer(tmp_path)
+    for year, frame in [
+        (2020, pl.DataFrame({"ANO": [1], "Ano": [2]})),
+        (2021, pl.DataFrame({"Ano": [3]})),
+    ]:
+        writer.write_polars(
+            frame, None, partitions={"ano": year}, file_key_name=f"k{year}"
+        )
+    notes = {
+        p.parent.name: json.loads(_footer(p)[META_PARTITION_RENAMED])
+        for p in dataset.rglob("*.parquet")
+    }
+    assert notes["ano=2020"]["ANO"]["to"] == "ano_dado"
+    assert notes["ano=2021"]["Ano"]["to"] == "ano_dado"  # another original, same name
