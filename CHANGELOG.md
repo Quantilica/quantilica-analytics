@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+## [0.17.0] - 2026-12-04
+
 ### Corrigido
 
 - Lake: uma coluna de dados com o nome de uma chave de partição, sem distinguir maiúsculas (`Ano`, `ANO` ou `Mes` sob `ano=` e `mes=`), perdia os valores do arquivo. O DuckDB compara nomes de coluna sem distinção de caixa, então com `hive_partitioning` o valor da pasta substituía a coluna: `Ano` = 2019 e 2020 em `ano=2021/` voltava como 2021 e 2021, e uma faixa como `2007/2008` virava 2007. O escritor só descartava a coluna de nome idêntico à chave, mesmo quando os valores diferiam. A regra agora é a mesma em todos os caminhos de escrita (`write_duckdb`, `write_polars`, `write_member` e `write_group`, a partir de DataFrame, LazyFrame, Parquet e `DuckSource`) e não depende dos valores quando o nome só difere na caixa, para que todos os arquivos de um dataset tenham o mesmo esquema:
