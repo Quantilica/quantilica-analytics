@@ -1432,6 +1432,228 @@ def _refuse_member_named(src: Path, names: Iterable[str], own: set[str]) -> None
         )
 
 
+# --- data columns that collide with a partition key --------------------------------
+#
+# DuckDB (and so every reader that creates the view of ``duckdb_view_sql``) matches
+# column names without regard to case: with ``hive_partitioning`` the value of the
+# folder ``ano=2021`` replaces a data column called ``Ano``, and the file's own
+# values are lost on read. A column that repeats the partition is redundant and is
+# dropped; one that carries something else (``2007/2008`` under ``ano=2007``) is
+# data, and is renamed instead of being discarded.
+
+META_PARTITION_RENAMED = "quantilica.partition_renamed"
+_PARTITION_DIFFER_SUFFIX = "_dado"
+_TRAILING_ZEROS = r"\.0+$"
+_LEADING_ZEROS = r"^0+([0-9])"
+
+
+def _fold(name: str) -> str:
+    return name.strip().casefold()
+
+
+def _normalized_value(value: Any) -> str | None:
+    """A partition value as the comparison sees a data value (``None``: no value).
+
+    Text, trimmed, without a trailing ``.0`` (a float read from a spreadsheet) and
+    without leading zeros (``01`` is the month ``1``).
+    """
+    if value is None or value == "" or value == HIVE_DEFAULT_PARTITION:
+        return None
+    text = re.sub(_TRAILING_ZEROS, "", str(value).strip())
+    return re.sub(_LEADING_ZEROS, r"\1", text)
+
+
+def _partition_clashes(
+    names: Iterable[str], keys: Iterable[str]
+) -> list[tuple[str, str]]:
+    """``(column, partition key)`` for each column whose name folds to a key's."""
+    by_fold = {_fold(key): key for key in keys}
+    return [(n, by_fold[_fold(n)]) for n in names if _fold(n) in by_fold]
+
+
+def _dado_name(column: str, taken: set[str]) -> str:
+    """``<column>_dado`` (``_2``, ``_3``... when taken), added to ``taken``."""
+    base = f"{column.strip().lower()}{_PARTITION_DIFFER_SUFFIX}"
+    name, n = base, 1
+    while _fold(name) in taken:
+        n += 1
+        name = f"{base}_{n}"
+    taken.add(_fold(name))
+    return name
+
+
+@dataclass(frozen=True)
+class _PartitionClash:
+    """What the writer does with one data column that collides with a partition.
+
+    ``rename`` is ``None`` for a column that repeats the partition (dropped), else
+    the new name; ``differing`` counts the rows whose value is not the partition's.
+    """
+
+    column: str
+    key: str
+    differing: int
+    rename: str | None
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "to": self.rename,
+            "partition": self.key,
+            "differing_rows": self.differing,
+        }
+
+
+def _plan_clashes(
+    clashes: Sequence[tuple[str, str]],
+    differing: Mapping[str, int],
+    taken: Iterable[str],
+) -> list[_PartitionClash]:
+    names = {_fold(n) for n in taken}
+    plan = []
+    for column, key in clashes:
+        rows = differing[column]
+        rename = _dado_name(column, names) if rows else None
+        plan.append(_PartitionClash(column, key, rows, rename))
+    return plan
+
+
+def _log_clashes(label: str, plan: Sequence[_PartitionClash]) -> None:
+    for c in plan:
+        if c.rename is not None:
+            logger.warning(
+                "lake: %s: column %r collides with partition %r (case-insensitive) "
+                "and differs from it in %d row(s); written as %r",
+                label,
+                c.column,
+                c.key,
+                c.differing,
+                c.rename,
+            )
+
+
+def _renamed_footer(
+    plan: Sequence[_PartitionClash], previous: str | None = None
+) -> str | None:
+    """JSON for ``quantilica.partition_renamed``: ``{column: {to, partition, ...}}``."""
+    merged: dict[str, Any] = {}
+    if previous:
+        try:
+            merged.update(json.loads(previous))
+        except ValueError:
+            pass
+    merged.update({c.column: c.record() for c in plan if c.rename is not None})
+    return json.dumps(merged, sort_keys=True, ensure_ascii=False) if merged else None
+
+
+def _polars_normalized(column: str) -> pl.Expr:
+    return (
+        pl.col(column)
+        .cast(pl.String)
+        .str.strip_chars()
+        .str.replace(_TRAILING_ZEROS, "")
+        .str.replace(_LEADING_ZEROS, "${1}")
+    )
+
+
+def _collect_streaming(frame: pl.LazyFrame) -> pl.DataFrame:
+    try:
+        return frame.collect(engine="streaming")
+    except TypeError:  # Polars before the ``engine`` argument
+        return frame.collect()
+
+
+def _polars_resolve_partitions(
+    data: pl.DataFrame | pl.LazyFrame,
+    partitions: Mapping[str, Any],
+    keys: Iterable[str],
+    *,
+    reserved: Iterable[str] = (),
+    label: str = "",
+) -> tuple[pl.DataFrame | pl.LazyFrame, list[_PartitionClash]]:
+    """Drop the columns that repeat a partition and rename the ones that differ.
+
+    Without a collision nothing is computed. With one, the check is a single
+    aggregated query over the colliding columns only (a LazyFrame is scanned for
+    them once more, streaming; the frame itself is not collected).
+    """
+    lazy = isinstance(data, pl.LazyFrame)
+    schema = data.collect_schema() if lazy else data.schema
+    clashes = _partition_clashes(schema.names(), keys)
+    if not clashes:
+        return data, []
+    checks = []
+    differing: dict[str, int] = {}
+    for column, key in clashes:
+        value = _normalized_value(partitions.get(key))
+        mismatch = pl.col(column).is_not_null()
+        # A nested column cannot be shown equal to a partition: it stays as data.
+        if value is not None and not schema[column].is_nested():
+            mismatch = mismatch & (_polars_normalized(column) != pl.lit(value))
+        checks.append(mismatch.sum().alias(column))
+    if checks:
+        frame = data if lazy else data.lazy()
+        row = _collect_streaming(frame.select(checks)).row(0, named=True)
+        differing.update({c: int(row[c] or 0) for c in row})
+    plan = _plan_clashes(clashes, differing, [*schema.names(), *keys, *reserved])
+    drop = [c.column for c in plan if c.rename is None]
+    rename = {c.column: c.rename for c in plan if c.rename is not None}
+    if drop:
+        data = data.drop(drop)
+    if rename:
+        data = data.rename(rename)
+    _log_clashes(label, plan)
+    return data, plan
+
+
+def _duckdb_resolve_partitions(
+    conn: Any,
+    source: str,
+    columns: Sequence[tuple[str, str]],
+    partitions: Mapping[str, Any],
+    keys: Iterable[str],
+    *,
+    reserved: Iterable[str] = (),
+    label: str = "",
+) -> tuple[list[tuple[str, str]], list[_PartitionClash]]:
+    """``columns`` (``(source, output)`` pairs) without the partition collisions.
+
+    The same rule as :func:`_polars_resolve_partitions`, with one aggregated query
+    over ``source`` (a ``FROM`` item) for the columns that collide.
+    """
+    keys = list(keys)
+    clashes = _partition_clashes((out for _, out in columns), keys)
+    if not clashes:
+        return list(columns), []
+    source_of = {out: src for src, out in columns}
+    exprs, order = [], []
+    for column, key in clashes:
+        src = _ident(source_of[column])
+        text = (
+            f"regexp_replace(regexp_replace(trim(CAST({src} AS VARCHAR)), "
+            f"{_lit(_TRAILING_ZEROS)}, ''), {_lit(_LEADING_ZEROS)}, '\\1')"
+        )
+        mismatch = f"{src} IS NOT NULL"
+        if (value := _normalized_value(partitions.get(key))) is not None:
+            mismatch += f" AND {text} <> {_lit(value)}"
+        exprs.append(f"count(*) FILTER (WHERE {mismatch})")
+        order.append(column)
+    row = conn.execute(f"SELECT {', '.join(exprs)} FROM {source}").fetchone()
+    differing = {c: int(n or 0) for c, n in zip(order, row, strict=True)}
+    plan = _plan_clashes(
+        clashes, differing, [*(out for _, out in columns), *keys, *reserved]
+    )
+    new = {c.column: c for c in plan}
+    result = []
+    for src, out in columns:
+        clash = new.get(out)
+        if clash is None:
+            result.append((src, out))
+        elif clash.rename is not None:
+            result.append((src, clash.rename))
+    _log_clashes(label, plan)
+    return result, plan
+
+
 @dataclass(frozen=True)
 class _OriginRecord:
     """What one Parquet footer says about one raw file (see ``origin_recorded``).
@@ -2527,8 +2749,13 @@ class LakeWriter:
         origin_outputs: tuple[str, ...] | None = None,
     ) -> LakeWriteResult:
         frame = data.collect() if isinstance(data, pl.LazyFrame) else data
-        reserved = [*partitions, *member_columns, ORIGIN_COLUMN]
-        frame = frame.drop([c for c in reserved if c in frame.columns])
+        keys = {*self.descriptor.partition_keys, *partitions}
+        reserved = [*member_columns, ORIGIN_COLUMN]
+        resolved, clashes = _polars_resolve_partitions(
+            frame, partitions, sorted(keys), reserved=reserved, label=key
+        )
+        frame = cast(pl.DataFrame, resolved)
+        frame = frame.drop([c for c in [*keys, *reserved] if c in frame.columns])
         if not frame.columns:
             raise LakeError(f"{src.name}: no payload columns to write")
         frame = frame.with_columns(
@@ -2559,6 +2786,9 @@ class LakeWriter:
         meta = self._metadata(group_key, None, None, None, converter)
         meta[META_MEMBERS] = json.dumps(members, sort_keys=True, ensure_ascii=False)
         meta[META_MEMBER_COLUMNS] = json.dumps(list(member_columns))
+        previous = _footer(path).get(META_PARTITION_RENAMED) if existing else None
+        if renamed := _renamed_footer(clashes, previous):
+            meta[META_PARTITION_RENAMED] = renamed
         order = ", ".join(_ident(c) for c in [*member_columns, ORIGIN_COLUMN])
         query = "SELECT * FROM novo"
         if existing is not None:
@@ -3023,7 +3253,8 @@ class LakeWriter:
         member_stats: bool = False,
     ) -> GroupWriteResult:
         group_key = plan.group_key
-        reserved = [*partitions, *self.descriptor.partition_keys]
+        keys = sorted({*partitions, *self.descriptor.partition_keys})
+        clashes: list[_PartitionClash] = []
         work = staging / "duck"
         work.mkdir()
         try:
@@ -3044,15 +3275,17 @@ class LakeWriter:
                 for i, (member, key, digest) in enumerate(plan.changed):
                     data = member.data() if callable(member.data) else member.data
                     out = staging / f"member-{i:06d}.parquet{TMP_SUFFIX}"
-                    rows = self._stage_member(
+                    rows, found = self._stage_member(
                         conn,
                         data,
                         Path(member.src),
                         key,
                         dict(member.columns),
-                        reserved,
+                        keys,
+                        partitions,
                         out,
                     )
+                    clashes.extend(found)
                     staged[key] = out
                     entries[key] = {
                         "origin_file": Path(member.src).name,
@@ -3131,6 +3364,13 @@ class LakeWriter:
                 meta[META_MEMBERS] = json.dumps(
                     entries, sort_keys=True, ensure_ascii=False
                 )
+                previous = (
+                    _footer(plan.state.parts[0]).get(META_PARTITION_RENAMED)
+                    if carried and plan.state.parts
+                    else None
+                )
+                if renamed := _renamed_footer(clashes, previous):
+                    meta[META_PARTITION_RENAMED] = renamed
                 tmp_out = staging / f"{group_key}.parquet{TMP_SUFFIX}"
                 branches = []
                 if carried:
@@ -3231,14 +3471,16 @@ class LakeWriter:
         src: Path,
         key: str,
         columns: dict[str, str],
-        reserved: list[str],
+        keys: list[str],
+        partitions: Mapping[str, Any],
         out: Path,
-    ) -> int:
+    ) -> tuple[int, list[_PartitionClash]]:
         """Write the member's rows, with its columns and ``_origem``, to ``out``.
 
-        Partition keys among the data columns are dropped (they live in the
-        folder); a data column named like a member column or ``_origem`` is an
-        error.
+        Data columns named like a partition key (ignoring case) are dropped when
+        they repeat the folder's value and renamed (``ano_dado``) when they do not
+        (see :func:`_polars_resolve_partitions`); a data column named like a member
+        column or ``_origem`` is an error. Returns the rows and what it did.
         """
         own = {*columns, ORIGIN_COLUMN}
         if isinstance(data, pl.LazyFrame | pl.DataFrame):
@@ -3248,7 +3490,9 @@ class LakeWriter:
                 else data.columns
             )
             _refuse_member_named(src, names, own)
-            frame = data.drop([c for c in reserved if c in names])
+            frame, clashes = _polars_resolve_partitions(
+                data, partitions, keys, reserved=own, label=key
+            )
             remaining = (
                 frame.collect_schema().names()
                 if isinstance(frame, pl.LazyFrame)
@@ -3275,14 +3519,22 @@ class LakeWriter:
                 for r in conn.execute(f"DESCRIBE SELECT * FROM {source}").fetchall()
             ]
             _refuse_member_named(src, names, own)
-            drop = [c for c in reserved if c in names]
-            if len(drop) == len(names):
+            kept, clashes = _duckdb_resolve_partitions(
+                conn,
+                source,
+                [(n, n) for n in names],
+                partitions,
+                keys,
+                reserved=own,
+                label=key,
+            )
+            if not kept:
                 raise LakeError(f"{src.name}: no payload columns to write")
-            star = f"* EXCLUDE ({', '.join(_ident(c) for c in drop)})" if drop else "*"
+            payload = ", ".join(f"{_ident(s)} AS {_ident(o)}" for s, o in kept)
             extra = [f"{_lit(v)}::VARCHAR AS {_ident(k)}" for k, v in columns.items()]
             extra.append(f"{_lit(key)}::VARCHAR AS {_ident(ORIGIN_COLUMN)}")
             conn.execute(
-                f"COPY (SELECT {star}, {', '.join(extra)} FROM {source}) "
+                f"COPY (SELECT {payload}, {', '.join(extra)} FROM {source}) "
                 f"TO {_lit(str(out))} (FORMAT parquet, COMPRESSION zstd)"
             )
         else:
@@ -3290,7 +3542,7 @@ class LakeWriter:
                 f"{src.name}: member data must be a DataFrame, LazyFrame, Path or "
                 f"DuckSource (or a function returning one), got {type(data).__name__}"
             )
-        return int(pq.ParquetFile(out).metadata.num_rows)
+        return int(pq.ParquetFile(out).metadata.num_rows), clashes
 
     # -- shared plumbing --
 
@@ -3520,12 +3772,16 @@ class LakeWriter:
                 partition_keys = set(self.descriptor.partition_keys) | set(
                     partitions.keys()
                 )
+                clashes: list[_PartitionClash] = []
                 if partition_keys:
-                    columns = [
-                        (src_col, out_col)
-                        for src_col, out_col in columns
-                        if out_col not in partition_keys
-                    ]
+                    columns, clashes = _duckdb_resolve_partitions(
+                        conn,
+                        read,
+                        columns,
+                        partitions,
+                        sorted(partition_keys),
+                        label=key,
+                    )
                 if not columns:
                     raise LakeError(
                         "No payload columns left to write after dropping partition "
@@ -3552,6 +3808,8 @@ class LakeWriter:
                 )
                 if cast_nulls:
                     meta[META_CAST_NULLS] = json.dumps(cast_nulls, sort_keys=True)
+                if renamed := _renamed_footer(clashes):
+                    meta[META_PARTITION_RENAMED] = renamed
                 kv = ", ".join(f"{_lit(k)}: {_lit(v)}" for k, v in meta.items())
                 options = f"FORMAT parquet, COMPRESSION zstd, KV_METADATA {{{kv}}}"
                 query = f"SELECT {select} FROM {read}"
@@ -3632,11 +3890,11 @@ class LakeWriter:
         types: dict[str, str] = {}
         if contract is not None:
             present = {out for _, out in columns}
-            ignored = partition_keys or set()
+            ignored = {_fold(k) for k in partition_keys or ()}
             absent = [
                 f.name
                 for f in contract.fields
-                if f.required and f.name not in present and f.name not in ignored
+                if f.required and f.name not in present and _fold(f.name) not in ignored
             ]
             if absent:
                 raise LakeError(f"Contract {contract.dataset_id}: missing {absent}")
@@ -3710,16 +3968,11 @@ class LakeWriter:
         partition_keys = set(self.descriptor.partition_keys)
         if partitions:
             partition_keys.update(partitions.keys())
+        clashes: list[_PartitionClash] = []
         if partition_keys:
-            if isinstance(data, pl.LazyFrame):
-                cols = set(data.collect_schema().names())
-                drop_cols = [c for c in partition_keys if c in cols]
-                if drop_cols:
-                    data = data.drop(drop_cols)
-            else:
-                drop_cols = [c for c in partition_keys if c in data.columns]
-                if drop_cols:
-                    data = data.drop(drop_cols)
+            data, clashes = _polars_resolve_partitions(
+                data, partitions or {}, sorted(partition_keys), label=key
+            )
         remaining_cols = (
             data.collect_schema().names()
             if isinstance(data, pl.LazyFrame)
@@ -3731,6 +3984,8 @@ class LakeWriter:
                 f"keys {partition_keys}"
             )
         meta = self._metadata(key, src, digest, contract, converter, origin_outputs)
+        if renamed := _renamed_footer(clashes):
+            meta[META_PARTITION_RENAMED] = renamed
         target.mkdir(parents=True, exist_ok=True)
         if self.max_part_bytes is None:
             tmp_out = staging / f"{key}.parquet{TMP_SUFFIX}"
@@ -4168,6 +4423,30 @@ def _check_layout(
     return files, errors
 
 
+def _colliding_files(
+    files: Sequence[Path], keys: Sequence[str]
+) -> tuple[str, str, int] | None:
+    """The first column that collides with a key, its file and how many others do.
+
+    Reads only the schemas, and only on the error path of the readers' check.
+    """
+    first: tuple[str, str] | None = None
+    more = 0
+    for path in files:
+        try:
+            names = pq.read_schema(path).names
+        except (OSError, pa.ArrowException):
+            continue
+        hits = _partition_clashes(names, keys)
+        if not hits:
+            continue
+        if first is None:
+            first = (hits[0][0], path.name)
+        else:
+            more += 1
+    return (*first, more) if first else None
+
+
 def _check_footers(
     dataset_dir: Path, descriptor: DatasetDescriptor, files: list[Path]
 ) -> list[str]:
@@ -4206,6 +4485,19 @@ def _check_footers(
         inside = sorted(set(descriptor.partition_keys) & set(columns))
         if inside:
             errors.append(f"{rel}: partition columns stored inside the file: {inside}")
+        colliding = [
+            f"{column!r} (partition {key!r})"
+            for column, key in _partition_clashes(columns, descriptor.partition_keys)
+            if column != key
+        ]
+        if colliding:
+            errors.append(
+                f"{rel}: data columns that collide with a partition key, ignoring "
+                f"case: {', '.join(colliding)}; DuckDB reads the partition value "
+                "in their place. Rewrite the file with the current writer, which "
+                "drops them when they repeat the partition and renames them "
+                "(<name>_dado) when they differ"
+            )
     return errors
 
 
@@ -4257,7 +4549,17 @@ def _check_readers_in(
             want = _partition_type(key, declared_type)[0]
             if described.get(key) != want:
                 got = described.get(key)
-                errors.append(f"duckdb: partition {key!r} is {got}, expected {want}")
+                cause = ""
+                if got is None and (found := _colliding_files(files, [key])):
+                    column, name, more = found
+                    cause = (
+                        f" (the data column {column!r} of {name}"
+                        f"{f' and {more} more file(s)' if more else ''} collides with "
+                        "it ignoring case, and DuckDB matches columns that way)"
+                    )
+                errors.append(
+                    f"duckdb: partition {key!r} is {got}, expected {want}{cause}"
+                )
     except Exception as exc:
         errors.append(f"duckdb cannot read the dataset: {exc}")
 
