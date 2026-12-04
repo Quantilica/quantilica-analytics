@@ -514,8 +514,12 @@ def _task_main(conn: Any, spec: dict[str, Any]) -> None:
         with contextlib.suppress(OSError):
             os.setsid()
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    # Definido ou removido a partir do spec: um valor exportado no ambiente do pai
+    # não pode ligar a opção quando o build pediu ``if_converter_older=False``.
     if spec.get("if_converter_older"):
         os.environ[IF_CONVERTER_OLDER_ENV] = "1"
+    else:
+        os.environ.pop(IF_CONVERTER_OLDER_ENV, None)
     for env, value in (
         (DUCKDB_MEMORY_ENV, spec["memory"]),
         (DUCKDB_THREADS_ENV, spec["threads"]),
