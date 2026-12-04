@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import multiprocessing
 import os
 import threading
@@ -166,6 +167,32 @@ def test_grouped_file_goes_only_when_no_member_is_kept(tmp_path: Path, caplog) -
     assert _parquets(w) == set()
 
 
+def test_grouped_file_with_a_member_without_origin_is_kept(tmp_path: Path) -> None:
+    """A member that cites no origin says nothing about being unwanted."""
+    import pyarrow.parquet as pq
+
+    w = _writer(tmp_path)
+    a, b = _raw(tmp_path, "a.csv"), _raw(tmp_path, "b.csv")
+    w.write_group(
+        "g",
+        [
+            GroupMember(a, pl.DataFrame({"v": [1]})),
+            GroupMember(b, pl.DataFrame({"v": [2]})),
+        ],
+        partitions={"ano": 2020},
+    )
+    path = w.dataset_dir / "ano=2020" / "g.parquet"
+    table = pq.read_table(path)
+    meta = dict(table.schema.metadata)
+    members = json.loads(meta[b"quantilica.members"])
+    members["b"]["origin_file"] = None  # one member with no origin
+    meta[b"quantilica.members"] = json.dumps(members).encode()
+    pq.write_table(table.replace_schema_metadata(meta), path)
+
+    assert w.prune_outputs({"zzz.csv"}, dry_run=False) == []
+    assert path.exists()
+
+
 def test_queries_see_the_removal(tmp_path: Path) -> None:
     w = _writer(tmp_path)
     raw = _raw(tmp_path, "a.csv")
@@ -230,6 +257,59 @@ def test_waits_for_a_lock_held_by_another_process(tmp_path: Path) -> None:
         release.set()
         proc.join(30)
     assert len(removed) == 1 and not out.exists()
+
+
+def test_prune_inside_this_modules_lock_does_not_deadlock(tmp_path: Path) -> None:
+    from quantilica.analytics.lake import dataset_lock
+
+    w = _writer(tmp_path)
+    out = _put(w, _raw(tmp_path, "a.csv"), 2020)
+    done = threading.Event()
+    removed: list = []
+
+    def run() -> None:
+        with dataset_lock(w.dataset_dir):
+            removed.extend(w.prune_outputs({"zzz.csv"}, dry_run=False))
+            with dataset_lock(w.dataset_dir):  # nested, same thread
+                pass
+        done.set()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    assert done.wait(30), "prune_outputs waited for a lock its own thread holds"
+    assert len(removed) == 1 and not out.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="flock semantics")
+def test_lock_timeout_turns_a_self_held_core_lock_into_an_error(tmp_path: Path) -> None:
+    from quantilica.core.lake import dataset_lock as core_lock
+
+    w = _writer(tmp_path)
+    out = _put(w, _raw(tmp_path, "a.csv"), 2020)
+    with core_lock(w.dataset_dir):  # not reentrant, not known to this module
+        with pytest.raises(LakeError, match="not released in 0.2 s"):
+            w.prune_outputs({"zzz.csv"}, dry_run=False, lock_timeout=0.2)
+    assert out.exists()
+    # the lock is free again afterwards
+    assert len(w.prune_outputs({"zzz.csv"}, dry_run=False, lock_timeout=5)) == 1
+
+
+def test_other_threads_still_wait_for_the_lock(tmp_path: Path) -> None:
+    from quantilica.analytics.lake import dataset_lock
+
+    w = _writer(tmp_path)
+    got = threading.Event()
+    with dataset_lock(w.dataset_dir):
+
+        def other() -> None:
+            with dataset_lock(w.dataset_dir):
+                got.set()
+
+        thread = threading.Thread(target=other, daemon=True)
+        thread.start()
+        assert not got.wait(0.5)  # reentrancy is per thread
+    assert got.wait(30)
+    thread.join()
 
 
 def test_unlistable_directory_aborts(tmp_path: Path, monkeypatch) -> None:

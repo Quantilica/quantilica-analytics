@@ -39,7 +39,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
@@ -55,11 +55,11 @@ from quantilica.core.lake import (
     HIVE_DEFAULT_PARTITION,
     LAYOUT_VERSION,
     DatasetDescriptor,
-    dataset_lock,
     file_key,
     partition_dir,
     partition_types_for,
 )
+from quantilica.core.lake import dataset_lock as _core_dataset_lock
 from quantilica.core.manifests import read_manifest_sidecar, trusted_sha256
 
 from quantilica.analytics.schema import DataContract
@@ -160,6 +160,76 @@ _DUCKDB_PART_FILE = re.compile(r"(\d+)")
 
 class LakeError(RuntimeError):
     """A raw file cannot be converted, or a dataset violates the contract."""
+
+
+_LOCKS_HELD = threading.local()
+
+
+@contextlib.contextmanager
+def dataset_lock(
+    dataset_dir: str | os.PathLike[str],
+    *,
+    blocking: bool = True,
+    timeout: float | None = None,
+) -> Iterator[None]:
+    """:func:`quantilica.core.lake.dataset_lock`, reentrant within a thread.
+
+    The core lock is a ``flock`` on a file the lock opens itself, so a thread that
+    asks again for the lock it already holds would wait for itself forever. Here a
+    second ``with dataset_lock(d)`` for the same folder in the thread that holds it
+    just runs inside the first one (the outermost block releases). Other threads
+    and other processes still wait, as ever.
+
+    Only locks taken through *this* function are known: a caller that holds the
+    core ``dataset_lock`` of the folder and then calls a method of
+    :class:`LakeWriter` that takes the lock (every write, :meth:`~LakeWriter.
+    prune_outputs`) blocks on its own lock. Take this one instead, or pass
+    ``timeout``.
+
+    ``timeout`` (seconds, ``None`` waits for ever, the default) bounds the wait of
+    a blocking call: when it runs out a :class:`LakeError` says who is probably
+    holding the lock. It has no effect with ``blocking=False`` (a held lock
+    raises ``BlockingIOError`` at once).
+    """
+    key = os.path.realpath(dataset_dir)
+    held: dict[str, int] | None = getattr(_LOCKS_HELD, "paths", None)
+    if held is None:
+        held = _LOCKS_HELD.paths = {}
+    if key in held:
+        held[key] += 1
+        try:
+            yield
+        finally:
+            held[key] -= 1
+        return
+    with ExitStack() as stack:
+        if blocking and timeout is not None:
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    stack.enter_context(
+                        _core_dataset_lock(Path(dataset_dir), blocking=False)
+                    )
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise LakeError(
+                            f"{dataset_dir}: the dataset lock was not released in "
+                            f"{timeout:g} s; another process holds it, or this "
+                            "thread does through quantilica.core.lake.dataset_lock "
+                            "(not reentrant: use quantilica.analytics.lake."
+                            "dataset_lock, or call this outside that block)"
+                        ) from None
+                    time.sleep(0.05)
+        else:
+            stack.enter_context(
+                _core_dataset_lock(Path(dataset_dir), blocking=blocking)
+            )
+        held[key] = 1
+        try:
+            yield
+        finally:
+            del held[key]
 
 
 def _first_value(cursor: Any) -> Any:
@@ -1016,6 +1086,30 @@ def _revision_of(value: Any) -> int:
         return int(value)
     except (TypeError, ValueError):
         return 0
+
+
+def _has_member_without_origin(footer: Mapping[str, str]) -> bool:
+    """Whether a grouped file has a member that cites no origin file.
+
+    ``quantilica.members`` entries without a usable ``origin_file`` give no
+    origin record, so they do not show in the origins of the file: one can say
+    nothing about whether such a member is still wanted.
+    """
+    raw = footer.get(META_MEMBERS)
+    if raw is None:
+        return False
+    try:
+        members = json.loads(raw)
+    except ValueError:
+        return False
+    if not isinstance(members, dict):
+        return False
+    return any(
+        not isinstance(entry, dict)
+        or not isinstance(entry.get("origin_file"), str)
+        or not entry["origin_file"]
+        for entry in members.values()
+    )
 
 
 def _env_flag(name: str) -> bool:
@@ -2534,6 +2628,7 @@ class LakeWriter:
         *,
         scope: Mapping[str, Any] | None = None,
         dry_run: bool = True,
+        lock_timeout: float | None = None,
     ) -> list[PrunedOutput]:
         """Remove the Parquets of this dataset whose raw file is no longer wanted.
 
@@ -2559,13 +2654,20 @@ class LakeWriter:
           ``dataset_id`` are touched, and nothing outside the dataset folder
           (staging under ``.tmp`` is not looked at).
         * A grouped file (``quantilica.members``) goes only when **none** of
-          its members is in the set; with some in it, the file stays (and a
-          warning is logged), since rewriting it is :meth:`write_group` with
-          ``prune=True``.
+          its members is in the set and **every** member cites an origin; with
+          some in the set, or with a member that cites no origin (nothing says
+          it is unwanted), the file stays (a warning is logged for the first),
+          since rewriting it is :meth:`write_group` with ``prune=True``.
         * A multi-part output (``-001..-N``) is selected whole: every part
           cites the same raw file.
         * The listing and the removals run under the dataset lock, so no write
-          of another process falls in between. Removing leaves the empty
+          of another process falls in between. The lock is not reentrant across
+          lock implementations: the one of :func:`dataset_lock` here is (a call
+          inside ``with dataset_lock(dir):`` of this module is fine), but a
+          caller that holds ``quantilica.core.lake.dataset_lock`` of the same
+          folder would wait for itself for ever. Call this outside that block,
+          or pass ``lock_timeout`` to get a :class:`LakeError` instead of the
+          hang. Removing leaves the empty
           partition folders it created out too, never the dataset folder.
         * The footer index is read as for the other queries; a directory that
           cannot be listed raises :class:`LakeError` (an unknown dataset is not
@@ -2576,7 +2678,9 @@ class LakeWriter:
         ``ano=2020``); ``None`` is the whole dataset. ``dry_run`` (the default)
         removes nothing and returns what would go. An empty ``keep_origins`` with
         ``dry_run=False`` raises ``ValueError``: it would empty the dataset,
-        which is what a failed listing looks like.
+        which is what a failed listing looks like. ``lock_timeout`` is the longest
+        wait for the dataset lock, in seconds (``None``, the default, waits as long
+        as another process holds it); past it, :class:`LakeError`.
 
         Returns one :class:`PrunedOutput` per selected Parquet, sorted by path.
         """
@@ -2590,7 +2694,7 @@ class LakeWriter:
         if not self.dataset_dir.is_dir():
             return []
         found: list[PrunedOutput] = []
-        with dataset_lock(self.dataset_dir):
+        with dataset_lock(self.dataset_dir, timeout=lock_timeout):
             self._sync_origins()
             if self._origin_unlisted:
                 raise LakeError(
@@ -2620,6 +2724,8 @@ class LakeWriter:
                     footer.get("quantilica.source_id") != self.descriptor.source_id
                     or footer.get("quantilica.dataset_id") != self.descriptor.dataset_id
                 ):
+                    continue
+                if _has_member_without_origin(footer):
                     continue
                 found.append(PrunedOutput(path, tuple(names)))
             if dry_run:
@@ -4631,6 +4737,7 @@ def compact_members(
             if key not in newest or rank > newest[key]:
                 newest[key] = rank
         members: dict[str, dict[str, Any]] = {}
+        revisions: dict[str, list[int]] = {}
         origin_of: list[tuple[str, str]] = []
         for path, values in files:
             meta = footers[path]
@@ -4650,7 +4757,15 @@ def compact_members(
                 },
             )
             entry["rows"] += pq.ParquetFile(path).metadata.num_rows
+            revisions.setdefault(key, []).append(
+                _revision_of(meta.get(META_CONVERTER_REVISION))
+            )
             origin_of.append((path.as_posix(), key, *(values[k] for k in members_in)))
+        # A revisão do conversor passa do rodapé de cada arquivo para a entrada do
+        # membro (a menor entre os arquivos da chave; 0 é a ausência do campo).
+        for key, found in revisions.items():
+            if min(found) > 0:
+                members[key]["converter_revision"] = min(found)
         # Os brutos já vêm separados por membro: lidos nessa ordem, com a ordem de
         # inserção preservada, o arquivo sai ordenado sem ORDER BY (que, num mês do
         # SIA-PA, despeja gigabytes em disco).
