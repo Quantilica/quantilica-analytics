@@ -7,6 +7,13 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+## [0.18.1] - 2026-12-07
+
+### Corrigido
+
+- `LakeWriter.session()`: quando uma chamada dentro da sessão faz spill em disco, a chamada seguinte com outro diretório temporário recebia `Not implemented Error: Cannot switch temporary directory after the current one has been used` no DuckDB (`2.0.0`), descartava a conexão e deixava grupos alternados com erro. `_DuckSession._prepare` agora reabre a conexão com o novo diretório temporário quando `SET temp_directory` levanta `duckdb.NotImplementedException`, preservando o reuso da conexão nas chamadas sem spill.
+- Lake: o descarte de colunas colidentes com a chave de partição em arquivos agrupados legados (`write_member` e `write_group`) agora mapeia as colunas físicas do Parquet pelo esquema do arquivo até os nomes deduplicados pelo DuckDB (`Ano_1`, etc.) e seleciona explicitamente as colunas mantidas em vez de usar `* EXCLUDE (...)`, evitando erro de entrada duplicada e sobra de colunas renomeadas quando há mais de uma coluna colidente no mesmo arquivo.
+
 ## [0.18.0] - 2026-12-04
 
 ### Adicionado
