@@ -523,7 +523,8 @@ class _DuckSession:
     anything a :class:`DuckSource` makes) die with it and the next call starts
     clean. What a cursor cannot isolate is the settings, which DuckDB keeps per
     database: the ones the writer changes are set again on every use (the temp
-    directory, which is per call) or put back after it
+    directory, which is per call, reopening the connection if DuckDB refuses to
+    switch it after a spill) or put back after it
     (``preserve_insertion_order``), and the environment ones (``threads``,
     ``memory_limit``) are compared on every use and reopen the connection when
     they changed.
@@ -569,14 +570,21 @@ class _DuckSession:
         settings = duckdb_env_settings()  # validated before anything is opened
         if self.conn is not None and settings != self.settings:
             self.discard()
+        if self.conn is not None and self.temp_dir != temp_dir:
+            import duckdb
+
+            try:
+                self.conn.execute(f"SET temp_directory = {_lit(str(temp_dir))}")
+                self.temp_dir = temp_dir
+            except duckdb.NotImplementedException:
+                # DuckDB refuses SET temp_directory once the connection has
+                # spilled to the previous directory; reopen with the new one.
+                self.discard()
         if self.conn is None:
             self.conn = _connect(temp_dir)
             self.settings = settings
             self.temp_dir = temp_dir
             self.opened += 1
-        elif self.temp_dir != temp_dir:
-            self.conn.execute(f"SET temp_directory = {_lit(str(temp_dir))}")
-            self.temp_dir = temp_dir
 
     def discard(self) -> None:
         conn, self.conn = self.conn, None
@@ -1728,16 +1736,36 @@ def _renamed_record(plan: Sequence[_PartitionClash]) -> dict[str, dict[str, str]
     return {c.column: c.record() for c in plan if c.rename is not None}
 
 
-def _legacy_clashes(names: Iterable[str], types: Mapping[str, str]) -> list[str]:
-    """Columns of an existing file that collide with a partition key (dropped)."""
-    found = [c for c, _ in _partition_clashes(names, types)]
-    if found:
+def _duckdb_legacy_clashes(
+    conn, parts: Sequence[Path], types: Mapping[str, str]
+) -> set[str]:
+    """DuckDB column names in ``parts`` that collide with a partition key.
+
+    DuckDB deduplicates Parquet column names case-insensitively on read (e.g.
+    renaming a second ``Ano`` alongside ``ano`` to ``Ano_1``), so matching by
+    name after reading misses the renamed duplicate. Mapping each part's
+    physical Parquet schema by position catches every colliding column.
+    """
+    folds = {_fold(k) for k in types}
+    drop: set[str] = set()
+    logged: list[str] = []
+    for part in parts:
+        physical = pq.read_schema(part).names
+        if not any(_fold(c) in folds for c in physical):
+            continue
+        duck_cols = list(_describe(conn, _lit(str(part))))
+        for idx, name in enumerate(physical):
+            if _fold(name) in folds:
+                logged.append(name)
+                if idx < len(duck_cols):
+                    drop.add(duck_cols[idx])
+    if logged:
         logger.warning(
             "lake: dropping column(s) %s of the existing file, which collide with "
             "a partition key; their old values are not carried over",
-            found,
+            logged,
         )
-    return found
+    return drop
 
 
 def _renamed_field(plan: Sequence[_PartitionClash]) -> dict[str, Any]:
@@ -3380,26 +3408,38 @@ class LakeWriter:
             meta[META_PARTITION_RENAMED] = renamed
         order = ", ".join(_ident(c) for c in [*member_columns, ORIGIN_COLUMN])
         query = "SELECT * FROM novo"
-        if existing is not None:
-            # A file written before the rule may hold ``Ano`` under ``ano=``: DuckDB
-            # would never show it, and ``UNION ALL BY NAME`` would keep it forever.
-            legacy = _legacy_clashes(
-                pq.read_schema(existing).names, self._partition_types(partitions)
-            )
-            keep = (
-                f"* EXCLUDE ({', '.join(_ident(c) for c in legacy)})" if legacy else "*"
-            )
-            query = (
-                f"SELECT {keep} FROM read_parquet({_lit(str(existing))}, "
-                "hive_partitioning=false) "
-                f"WHERE {_ident(ORIGIN_COLUMN)} <> {_lit(key)} "
-                f"UNION ALL BY NAME {query}"
-            )
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp_out = staging / f"{group_key}.parquet{TMP_SUFFIX}"
         scratch = _scratch_dir(staging)
         try:
             with self._duck(scratch) as conn:
+                if existing is not None:
+                    # A file written before the rule may hold ``Ano`` under
+                    # ``ano=``: DuckDB would never show it, and
+                    # ``UNION ALL BY NAME`` would keep it forever.
+                    drop = _duckdb_legacy_clashes(
+                        conn, [existing], self._partition_types(partitions)
+                    )
+                    if drop:
+                        cols = [
+                            c
+                            for c in _describe(conn, _lit(str(existing)))
+                            if c not in drop
+                        ]
+                        if not cols:
+                            raise LakeError(
+                                "No columns left in existing file after dropping "
+                                f"colliding partition keys {sorted(drop)}"
+                            )
+                        keep = ", ".join(_ident(c) for c in cols)
+                    else:
+                        keep = "*"
+                    query = (
+                        f"SELECT {keep} FROM read_parquet({_lit(str(existing))}, "
+                        "hive_partitioning=false) "
+                        f"WHERE {_ident(ORIGIN_COLUMN)} <> {_lit(key)} "
+                        f"UNION ALL BY NAME {query}"
+                    )
                 conn.register("novo", frame.to_arrow())
                 conn.execute(
                     f"COPY ({query} ORDER BY {order}) TO {_lit(str(tmp_out))} "
@@ -3958,7 +3998,7 @@ class LakeWriter:
                         e.get(ENTRY_PARTITION_RENAMED, {}) for e in entries.values()
                     )
                     # A file from before the rule may hold ``Ano`` under ``ano=``.
-                    stale |= set(_legacy_clashes(present, types))
+                    stale |= _duckdb_legacy_clashes(conn, plan.state.parts, types)
                     if stale.intersection(present):
                         present = {c: t for c, t in present.items() if c not in stale}
                         carried_select = ", ".join(_ident(c) for c in present)

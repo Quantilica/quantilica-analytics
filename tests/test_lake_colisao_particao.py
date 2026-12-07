@@ -767,8 +767,11 @@ def _legacy(tmp_path: Path, column: str) -> Path:
         pl.DataFrame({"v": [1, 2]}), None, partitions={"ano": 2021}, file_key_name="k"
     )
     path = _only(dataset)
-    table = pq.read_table(path).append_column(
-        column, pl.Series([2019, 2020]).to_arrow()
+    # ParquetFile reads only physical columns without injecting Hive partitions.
+    table = (
+        pq.ParquetFile(path)
+        .read()
+        .append_column(column, pl.Series([2019, 2020]).to_arrow())
     )
     pq.write_table(table.replace_schema_metadata(pq.read_schema(path).metadata), path)
     return dataset
@@ -864,7 +867,10 @@ def test_write_group_coluna_renomeada_com_tipos_diferentes(
 def _add_column(dataset: Path, name: str, values: list) -> None:
     """A file from before the rule: the same footer, plus a column."""
     path = _only(dataset)
-    table = pq.read_table(path).append_column(name, pl.Series(values).to_arrow())
+    # ParquetFile reads only physical columns without injecting Hive partitions.
+    table = (
+        pq.ParquetFile(path).read().append_column(name, pl.Series(values).to_arrow())
+    )
     pq.write_table(table.replace_schema_metadata(pq.read_schema(path).metadata), path)
 
 
@@ -966,3 +972,51 @@ def test_numeracao_pode_apontar_originais_diferentes_em_arquivos_diferentes(
     }
     assert notes["ano=2020"]["ANO"]["to"] == "ano_dado"
     assert notes["ano=2021"]["Ano"]["to"] == "ano_dado"  # another original, same name
+
+
+def test_write_member_cura_arquivo_com_colisao_dupla(tmp_path) -> None:
+    writer, dataset = _writer(tmp_path)
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    srcs = [raw / "m0.csv", raw / "m1.csv"]
+    for i, src in enumerate(srcs):
+        src.write_text(str(i))
+    writer.write_member(
+        pl.DataFrame({"v": [0]}),
+        srcs[0],
+        group_key="g",
+        partitions={"ano": 2007},
+        member_columns={"uf": "u0"},
+    )
+    _add_column(dataset, "ano", [2007])
+    _add_column(dataset, "Ano", [2008])
+    writer.write_member(
+        pl.DataFrame({"v": [1]}),
+        srcs[1],
+        group_key="g",
+        partitions={"ano": 2007},
+        member_columns={"uf": "u1"},
+    )
+    cols = _columns(dataset)
+    assert "ano" not in cols and "Ano" not in cols and "Ano_1" not in cols
+    assert _view(dataset, "uf, v") == [("u0", 0), ("u1", 1)]
+    assert check_dataset(dataset) == []
+
+
+def test_write_group_cura_arquivo_com_colisao_dupla(tmp_path) -> None:
+    writer, dataset = _writer(tmp_path)
+    parts = {"ano": 2007}
+    members = _members(tmp_path, [pl.DataFrame({"v": [1]}), pl.DataFrame({"v": [2]})])
+    writer.write_group("g", members, partitions=parts)
+    _add_column(dataset, "ano", [2007, 2007])
+    _add_column(dataset, "Ano", [2008, 2008])
+    members[1].src.write_text("changed")
+    members = [
+        members[0],
+        GroupMember(members[1].src, pl.DataFrame({"v": [3]}), columns={"uf": "u1"}),
+    ]
+    writer.write_group("g", members, partitions=parts)
+    cols = _columns(dataset)
+    assert "ano" not in cols and "Ano" not in cols and "Ano_1" not in cols
+    assert _view(dataset, "uf, v") == [("u0", 1), ("u1", 3)]
+    assert check_dataset(dataset) == []

@@ -15,6 +15,7 @@ from quantilica.analytics.lake import (
     GroupMember,
     LakeError,
     LakeWriter,
+    _DuckSession,
     check_dataset,
     scan_dataset,
 )
@@ -362,3 +363,50 @@ def test_descriptor_igual_ao_do_disco_nao_e_regravado(tmp_path: Path) -> None:
     path.write_text("{")
     _write(writer, tmp_path, 3)
     assert '"source_id": "src"' in path.read_text()
+
+
+def test_sessao_reabre_apos_spill_quando_muda_diretorio_temporario(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUANTILICA_DUCKDB_MEMORY", "20MB")
+    monkeypatch.setenv("QUANTILICA_DUCKDB_THREADS", "1")
+    spill = "SELECT count(*) FROM (SELECT * FROM range(2000000) t(i) ORDER BY hash(i))"
+    session = _DuckSession()
+    results = []
+    try:
+        for i in range(3):
+            temp_dir = tmp_path / f"tmp{i}"
+            temp_dir.mkdir()
+            with session.use(temp_dir) as cur:
+                results.append(cur.execute(spill).fetchone()[0])
+    finally:
+        session.close()
+    assert results == [2_000_000, 2_000_000, 2_000_000]
+    assert session.opened == 3
+
+
+def test_grupos_seguidos_com_spill_gravam_todos_na_sessao(
+    tmp_path: Path, connects: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUANTILICA_DUCKDB_MEMORY", "50MB")
+    monkeypatch.setenv("QUANTILICA_DUCKDB_THREADS", "1")
+    lake = tmp_path / "lake"
+    writer = _writer(lake)
+    statuses = []
+    with writer.session():
+        for i in range(3):
+            src = DuckSource(
+                "SELECT i AS sercodigo, hash(i) AS valor FROM range(4000000) t(i)"
+            )
+            res = writer.write_group(
+                f"g{i:03d}",
+                [_member(tmp_path, i, src)],
+                partitions={"ano": str(2000 + i)},
+                sort_by=["valor"],
+            )
+            statuses.append(res.status)
+    assert statuses == ["converted", "converted", "converted"]
+    assert len(connects) == 3
+    names = sorted(p.name for p in _dataset(lake).rglob("*.parquet"))
+    assert names == ["g000.parquet", "g001.parquet", "g002.parquet"]
+    assert check_dataset(_dataset(lake)) == []
