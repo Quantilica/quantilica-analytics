@@ -28,10 +28,15 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Typing :: Typed",
 ]
+# Pisos por versão do Python: o piso de cada pacote com extensão nativa é a
+# primeira versão com roda publicada para aquele Python (sem roda, o instalador
+# tenta compilar e falha).
 dependencies = [
-    "duckdb>=1.2.0",
-    "polars>=1.0.0",
+    "duckdb>=2.0.0",
+    "polars>=1.30.0",
     "pyarrow>=15.0.0",
+    "pyarrow>=18.0.0; python_version >= '3.13'",
+    "pyarrow>=22.0.0; python_version >= '3.14'",
     "quantilica-core>=0.26.0",
 ]
 
@@ -40,7 +45,11 @@ dependencies = [
 geo = [
     "geopandas>=1.0",
     "pyogrio>=0.9",
-    "pyproj>=3.6",
+    "pyogrio>=0.10.0; python_version >= '3.13'",
+    "pyogrio>=0.12.0; python_version >= '3.14'",
+    "pyproj>=3.6.1",
+    "pyproj>=3.7.0; python_version >= '3.13'",
+    "pyproj>=3.7.2; python_version >= '3.14'",
 ]
 
 [project.urls]
@@ -52,7 +61,9 @@ Issues = "https://github.com/Quantilica/quantilica-analytics/issues"
 dev = [
     "pytest>=8.0",
     "ruff>=0.9.0",
-    "pandas>=2.0",
+    "pandas>=2.1.1",
+    "pandas>=2.2.3; python_version >= '3.13'",
+    "pandas>=2.3.3; python_version >= '3.14'",
     "pyright>=1.1.400",
 ]
 

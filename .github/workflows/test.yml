@@ -24,10 +24,12 @@ concurrency:
 
 jobs:
   test:
-    uses: Quantilica/.github/.github/workflows/python-tests.yml@b16457e9299b966df380d91c3f1c00da37e536df # python-tests.yml do Quantilica/.github
+    uses: Quantilica/.github/.github/workflows/python-tests.yml@dada9abc77373864c148e99ce60a0d57002a6ead # python-tests.yml do Quantilica/.github
     with:
       python-versions: '["3.12","3.13","3.14"]'
       python-versions-quick: '["3.12","3.13"]'
       coverage: false
       pyright: blocking
       pyright-with: true
+      # Piso das dependências: a suíte também passa nas menores versões permitidas.
+      piso: informative
