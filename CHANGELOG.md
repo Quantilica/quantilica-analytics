@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+## [0.18.2] - 2026-12-12
+
 ### Corrigido
 
 - **Pisos das dependências por versão do Python.** Vários pisos declarados não instalavam em instalação no piso: `pyarrow>=15.0.0` não tem roda para o Python 3.13 (a primeira é a 18.0.0; para o 3.14, a 22.0.0), `pandas>=2.0` não tem roda para o 3.12 (2.1.1; 2.2.3 para o 3.13 e 2.3.3 para o 3.14) e, no extra `geo`, `pyproj>=3.6` não tem roda para o 3.12 (3.6.1; 3.7.0 para o 3.13 e 3.7.2 para o 3.14) nem `pyogrio>=0.9` para o 3.13 (0.10.0; 0.12.0 para o 3.14). Sem roda, o `uv` tentava compilar e falhava. As dependências e o grupo `dev` passam a declarar o piso de cada Python com marcadores de ambiente.
