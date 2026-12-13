@@ -1004,3 +1004,56 @@ def test_build_rehash_env_reads_raw_files_despite_sidecar(tmp_path, monkeypatch)
     _build(tmp_path, {"demo": ReadSpyConverter(control)})
     assert str(raw) in (control / "hashed.log").read_text().splitlines()
     assert _origin_sha(tmp_path / "lake") != FAKE_SHA
+
+
+def _sized(root: Path, source: str, folder: str, nbytes: int) -> None:
+    path = root / source / folder
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "file.dbc").write_bytes(b"x" * nbytes)
+
+
+def test_dataset_sizes_use_their_own_folder_and_share_the_rest(tmp_path):
+    root = tmp_path / "input"
+    _sized(root, "src", "big", 5000)
+    _sized(root, "src", "small", 10)
+    _sized(root, "src", "shared", 3000)  # the folder of two datasets with none
+    folder = root / "src"
+    total = lb._dir_size(folder)
+    sizes = lb._dataset_sizes(folder, ["small", "a", "big", "b"], total)
+    assert sizes["big"] == 5000 and sizes["small"] == 10
+    assert sizes["a"] == sizes["b"] == 1500
+    # No folder of its own at all: the source is shared, and the ties keep the
+    # order of the converter (the sort is stable).
+    assert lb._dataset_sizes(folder, ["x", "y"], 100) == {"x": 50, "y": 50}
+
+
+def test_plan_dispatches_the_largest_task_first(tmp_path):
+    # The converter lists the datasets alphabetically, as the DATASUS one does:
+    # the largest (``sia-pa``) must not be the last to start.
+    root = tmp_path / "input"
+    sizes = {"cih-cr": 100, "ciha": 200, "cnes-pf": 3000, "sia-pa": 90_000, "po": 50}
+    for ds, n in sizes.items():
+        _sized(root, "datasus", ds, n)
+    conv = FakeConverter("datasus", sorted(sizes), tmp_path / "control")
+    summary = lb.BuildSummary(run_id="r", state_file=tmp_path / "state.jsonl")
+    tasks = lb._plan(root, None, None, {"datasus": conv}, summary)
+    assert {t.dataset: t.size for t in tasks} == sizes
+    assert all(t.source_size == sum(sizes.values()) for t in tasks)
+    tasks.sort(key=lambda t: -t.size)
+    assert [t.dataset for t in tasks][:3] == ["sia-pa", "cnes-pf", "ciha"]
+
+
+def test_build_starts_the_largest_dataset_first_across_sources(tmp_path):
+    root = tmp_path / "input"
+    _sized(root, "alpha", "a1", 100)
+    _sized(root, "alpha", "a2", 900)
+    _sized(root, "beta", "b1", 300)
+    control = tmp_path / "control"
+    convs = {
+        "alpha": FakeConverter("alpha", ["a1", "a2"], control),
+        "beta": FakeConverter("beta", ["b1"], control),
+    }
+    summary = _build(tmp_path, convs, workers=1)
+    assert not summary.has_errors
+    order = [(r["source"], r["dataset"]) for r in _task_lines(tmp_path / "lake")]
+    assert order == [("alpha", "a2"), ("beta", "b1"), ("alpha", "a1")]

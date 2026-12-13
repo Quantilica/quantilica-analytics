@@ -225,8 +225,9 @@ class _Task:
     source: str
     dataset: str
     input_dir: Path
-    size: int
+    size: int  # raw bytes of this dataset (its folder; see ``_dataset_sizes``)
     converter: Any  # None: entry point; str "pkg.mod:attr"; or a picklable object
+    source_size: int = 0  # raw bytes of the whole source folder
 
 
 # --- keep awake -----------------------------------------------------------
@@ -323,6 +324,23 @@ def _dir_size(path: Path) -> int:
         except OSError:
             pass
     return total
+
+
+def _dataset_sizes(
+    folder: Path, datasets: list[str], source_size: int
+) -> dict[str, int]:
+    """Raw bytes of each dataset of a source, to dispatch the largest first.
+
+    A dataset that has a folder of its own under the source (``<source>/<dataset>``,
+    the layout of the raw tree) weighs that folder. What is left of the source
+    (``source_size`` minus those folders) is shared equally by the datasets with
+    no folder (several datasets that come from one folder); with no folder at all
+    the source is shared equally and the datasets keep the order of the converter.
+    """
+    own = {ds: _dir_size(folder / ds) for ds in datasets if (folder / ds).is_dir()}
+    rest = [ds for ds in datasets if ds not in own]
+    share = max(source_size - sum(own.values()), 0) // len(rest) if rest else 0
+    return {ds: own[ds] if ds in own else share for ds in datasets}
 
 
 def _resolve_converter(source: str, ref: Any) -> Any | None:
@@ -1002,9 +1020,10 @@ def lake_build(
         summary.seconds = time.monotonic() - started
         return summary
 
-    # Maiores fontes primeiro; dentro da fonte vale a ordem do conversor.
+    # Maiores tarefas primeiro (LPT: a maior não pode começar por último e
+    # esticar o fim do build); empatadas, vale a ordem do conversor.
     pending.sort(key=lambda t: -t.size)
-    source_bytes = {t.source: t.size for t in pending}
+    source_bytes = {t.source: t.source_size for t in pending}
     pending_bytes = sum(source_bytes.values())
     logger.info(
         "lake build %s%s: %d tasks (%d already done), %.1f GB raw, %d processes",
@@ -1180,8 +1199,11 @@ def _plan(
             available = [ds for ds in available if ds in wanted_set]
             if not available:
                 continue
-        size = _dir_size(folder)
-        tasks.extend(_Task(name, ds, folder, size, ref) for ds in available)
+        source_size = _dir_size(folder)
+        sizes = _dataset_sizes(folder, available, source_size)
+        tasks.extend(
+            _Task(name, ds, folder, sizes[ds], ref, source_size) for ds in available
+        )
     return tasks
 
 
