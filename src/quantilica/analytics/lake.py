@@ -1486,7 +1486,9 @@ def _origin_runs_match(path: Path, expected: Sequence[tuple[str, int]]) -> bool:
         n = len(arr)
         if n == 0:
             continue
-        cuts = pc.indices_nonzero(pc.not_equal(arr.slice(1), arr.slice(0, n - 1)))
+        # funções de pyarrow.compute são geradas em tempo de execução (sem stubs)
+        diff = pc.not_equal(arr.slice(1), arr.slice(0, n - 1))  # pyright: ignore[reportAttributeAccessIssue]
+        cuts = pc.indices_nonzero(diff)  # pyright: ignore[reportAttributeAccessIssue]
         starts = [0, *(i + 1 for i in cuts.to_pylist())]
         ends = [*starts[1:], n]
         for key, start, end in zip(
