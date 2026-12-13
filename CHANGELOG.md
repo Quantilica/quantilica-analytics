@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+## [0.19.0] - 2026-12-13
+
 ### Alterado
 
 - **`LakeWriter.write_group` e `write_member` escrevem os membros em ordem, sem `ORDER BY` global, quando o `sort_by` é constante por membro.** Os membros de um grupo chegam agrupados pelas colunas de membro (`uf`, `parte`...) e por `_origem`, que valem uma coisa só em cada membro; o `sort_by` usual (`[*colunas, "_origem"]`) só ordena os membros entre si. Quando toda coluna do `sort_by` é coluna de membro ou `_origem`, e os membros podem ser lidos um depois do outro, o arquivo sai da leitura deles na ordem desses valores, em vez de ordenar todas as linhas: menos CPU (13% a 24% no `write_group` de períodos de 1 a 53 milhões de linhas) e memória na ordem de uma varredura, não do grupo (com `QUANTILICA_DUCKDB_MEMORY=4GB` o pico do processo cai de 4,4 GB para 2,6 GB num período de 53 milhões de linhas e de 4,1 GB para 1,6 GB num de 5,9 milhões). O relógio acompanha a CPU com 2 threads (5 a 18% menos) e fica igual, dentro de uns 5%, com 4 e 8 threads: a leitura em ordem paraleliza menos que o sort, e a economia está na CPU e na memória. Vale quando todos os membros são novos ou reescritos e quando o arquivo existente mantém todos os seus membros, juntos na ordem, com membros novos antes ou depois deles (o `write_member` de um membro que fica depois, ou antes, de todos os outros). A ordem do arquivo gravado é conferida lendo só `_origem`; se não for a esperada, a escrita é refeita com o `ORDER BY` de antes (aviso no log). Com membros mantidos entre os novos, um membro trocado ou um `sort_by` com coluna de dado, nada muda.
