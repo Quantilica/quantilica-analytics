@@ -1387,6 +1387,122 @@ def _kv_options(meta: dict[str, str]) -> str:
     )
 
 
+def _ordered_members(
+    sort_by: Sequence[str],
+    columns: Iterable[str],
+    entries: Mapping[str, Mapping[str, Any]],
+) -> list[str] | None:
+    """Member keys in the order of ``sort_by``, when it can be had without a sort.
+
+    A member's rows have one value in each member column and in ``_origem`` (its
+    key), so when every ``sort_by`` column is one of those the order of the
+    members *is* the order of the rows, and the rows only have to be written
+    member after member. Returns the keys sorted by the ``sort_by`` values (ties,
+    which need ``sort_by`` without ``_origem``, broken by the key, so the result
+    does not depend on the order of ``entries``), or ``None`` when the sort is
+    needed: a ``sort_by`` column that is a data column, or a member whose entry
+    has no text value for one of them.
+    """
+    if not sort_by:
+        return None
+    constant = {*columns, ORIGIN_COLUMN}
+    if not all(c in constant for c in sort_by):
+        return None
+    ranked: list[tuple[tuple[str, ...], str]] = []
+    for key, entry in entries.items():
+        values = [key if c == ORIGIN_COLUMN else entry.get(c) for c in sort_by]
+        if not all(isinstance(v, str) for v in values):
+            return None
+        ranked.append((tuple(values), key))  # type: ignore[arg-type]
+    ranked.sort()
+    return [key for _, key in ranked]
+
+
+def _ordered_files(
+    order: Sequence[str], staged: Mapping[str, Path], whole: Sequence[Path] | None
+) -> list[Path] | None:
+    """Files that, read in this order, hold the rows of ``order`` member by member.
+
+    A staged member is its file. The kept members are read from the existing
+    file(s) ``whole`` as they are, which only gives the right rows and order
+    when all of its members are kept and they come together in ``order``, in
+    the order the file already has (the caller proves the last on what it
+    wrote); otherwise ``None``. A kept member cannot be read alone: a filter on
+    ``_origem`` goes into the Parquet scan, and a filtered scan on several threads
+    does not return the row groups in order (DuckDB 2.0). The files are read
+    with one ``read_parquet`` of the list, in as much memory as one scan; the
+    alternatives (a ``UNION ALL`` of the members) hold the rows of the later
+    branches until the earlier are written, as much as the sort they replace.
+    """
+    kept = [i for i, key in enumerate(order) if key not in staged]
+    if kept and (whole is None or kept != list(range(kept[0], kept[0] + len(kept)))):
+        return None
+    files: list[Path] = []
+    for i, key in enumerate(order):
+        if key in staged:
+            files.append(staged[key])
+        elif i == kept[0]:
+            files.extend(whole or ())
+    return files
+
+
+def _ordered_select(conn, reference: str, files: Sequence[Path]) -> str:
+    """``SELECT`` of ``files`` in order, with the columns of ``reference``.
+
+    ``reference`` is the query the unordered write would run: its columns (names
+    and order, from the plan; nothing is executed) are the ones the file has,
+    whichever file comes first.
+    """
+    names = [
+        r[0] for r in conn.execute(f"DESCRIBE SELECT * FROM ({reference})").fetchall()
+    ]
+    cols = ", ".join(_ident(c) for c in names)
+    listed = "[" + ", ".join(_lit(str(f)) for f in files) + "]"
+    return (
+        f"SELECT {cols} FROM read_parquet({listed}, "
+        "hive_partitioning=false, union_by_name=true)"
+    )
+
+
+def _origin_runs_match(path: Path, expected: Sequence[tuple[str, int]]) -> bool:
+    """Whether the rows of ``path`` are the members ``expected``, one after another.
+
+    ``expected`` is ``(key, rows)`` in order. Reads only ``_origem``. The ordered
+    write relies on DuckDB keeping the order of the files it reads; this proves
+    it on the file written, and the caller sorts instead when it does not hold.
+    """
+    import pyarrow.compute as pc
+
+    want = iter(expected)
+    open_run: list[Any] | None = None  # [key, rows] still growing
+
+    def closes(key: str, rows: int) -> bool:
+        return next(want, None) == (key, rows)
+
+    for batch in pq.ParquetFile(path).iter_batches(
+        batch_size=1 << 20, columns=[ORIGIN_COLUMN]
+    ):
+        arr = batch.column(0)
+        n = len(arr)
+        if n == 0:
+            continue
+        cuts = pc.indices_nonzero(pc.not_equal(arr.slice(1), arr.slice(0, n - 1)))
+        starts = [0, *(i + 1 for i in cuts.to_pylist())]
+        ends = [*starts[1:], n]
+        for key, start, end in zip(
+            arr.take(starts).to_pylist(), starts, ends, strict=True
+        ):
+            if open_run is not None and open_run[0] == key and start == 0:
+                open_run[1] += end - start
+                continue
+            if open_run is not None and not closes(*open_run):
+                return False
+            open_run = [key, end - start]
+    if open_run is not None and not closes(*open_run):
+        return False
+    return next(want, None) is None
+
+
 def _member_literal(name: str, value: str) -> pl.Expr:
     """Literal text column for a member column."""
     if not isinstance(value, str):
@@ -3281,7 +3397,10 @@ class LakeWriter:
         filter on them skips row groups by their statistics. Writing a member
         replaces only its own rows; the footer's ``quantilica.members`` keeps
         the provenance of each one, and the versions when given. The merge runs
-        in DuckDB, spilling to disk, under the dataset lock.
+        in DuckDB, spilling to disk, under the dataset lock. The members are
+        written in the order of their member columns and key; the sort of the
+        merge is skipped when the new member goes before or after all the others
+        (see :meth:`write_group`).
 
         This rewrites the whole group for each member. To write a group of many
         members, use :meth:`write_group`, which rewrites it once.
@@ -3377,6 +3496,8 @@ class LakeWriter:
         )
         members: dict[str, dict[str, Any]] = {}
         existing = None
+        complete = True
+        replaces = False  # the member is already in the file
         if path.exists():
             found = _members(path, group_key)
             if found is None:
@@ -3387,6 +3508,13 @@ class LakeWriter:
                 )
             members = found
             existing = path
+            # The members of the footer account for every row of the file: only
+            # then can each be read back by its ``_origem`` (see below).
+            complete = (
+                sum(int(e.get("rows", -1)) for e in members.values())
+                == pq.ParquetFile(path).metadata.num_rows
+            )
+            replaces = key in members
         members[key] = {
             "origin_file": src.name,
             "origin_sha256": digest,
@@ -3441,10 +3569,57 @@ class LakeWriter:
                         f"UNION ALL BY NAME {query}"
                     )
                 conn.register("novo", frame.to_arrow())
-                conn.execute(
-                    f"COPY ({query} ORDER BY {order}) TO {_lit(str(tmp_out))} "
-                    f"({_kv_options(meta)})"
+                copy_to = f"TO {_lit(str(tmp_out))} ({_kv_options(meta)})"
+                sorted_query = f"{query} ORDER BY {order}"
+                # The sort columns are constant in a member (its member columns and
+                # ``_origem``): the members are written one after another, in
+                # their order, and nothing is sorted (a sort of the whole file
+                # needs memory in proportion to it).
+                files = mine = None
+                in_order = (
+                    _ordered_members(
+                        [*member_columns, ORIGIN_COLUMN], member_columns, members
+                    )
+                    if complete
+                    else None
                 )
+                if in_order:
+                    mine = scratch / f"member-{key}.parquet"
+                    conn.execute(
+                        f"COPY (SELECT * FROM novo) TO {_lit(str(mine))} "
+                        "(FORMAT parquet, COMPRESSION snappy)"
+                    )
+                    # The file is read whole: a member that replaces one of its
+                    # rows, or a legacy column to drop, takes the sort.
+                    whole = None
+                    if existing is not None and not replaces and keep == "*":
+                        whole = [existing]
+                    files = _ordered_files(in_order, {key: mine}, whole)
+                try:
+                    if files is None:
+                        conn.execute(f"COPY ({sorted_query}) {copy_to}")
+                    else:
+                        conn.execute(
+                            f"COPY ({_ordered_select(conn, query, files)}) {copy_to}"
+                        )
+                        if not _origin_runs_match(
+                            tmp_out,
+                            [
+                                (k, int(members[k]["rows"]))
+                                for k in in_order  # type: ignore[union-attr]
+                                if int(members[k]["rows"])
+                            ],
+                        ):
+                            # DuckDB did not keep the order of the files: sort.
+                            logger.warning(
+                                "lake: %s: the ordered write came out of order; "
+                                "sorting it",
+                                path.name,
+                            )
+                            conn.execute(f"COPY ({sorted_query}) {copy_to}")
+                finally:
+                    if mine is not None:
+                        mine.unlink(missing_ok=True)
                 rows = pq.ParquetFile(tmp_out).metadata.num_rows
                 self._move(tmp_out, path)
         except BaseException:
@@ -3607,8 +3782,27 @@ class LakeWriter:
         Order: without ``sort_by`` the rows are written with
         ``preserve_insertion_order`` off, so the order of the rows, and of the
         members among themselves, is not guaranteed (a member's rows are not
-        necessarily contiguous). ``sort_by`` (column names) adds an
-        ``ORDER BY``, which costs a sort with spill to disk.
+        necessarily contiguous). ``sort_by`` (column names) orders the rows. When
+        every ``sort_by`` column is a member column or ``_origem`` (constant in a
+        member: the usual ``sort_by=[*columns, "_origem"]``), the rows are written
+        without a sort whenever the members can be read one after another: all
+        the members are new or rewritten, or the existing file keeps all its
+        members and they come together in the order (new members before or after
+        them, as when a late member joins a group). The members are then written
+        in the order of those values (ties broken by the member key), in the memory
+        of one scan instead of the group's. The order of the rows inside a member
+        is not a guarantee (in practice it is the order of the source, but it is
+        not checked); what is checked, reading one column, is that the members
+        come one after another in the expected order, and if they do not the write
+        is redone with the sort. Otherwise (kept members between the new ones, a
+        member rewritten with kept ones around it, a ``sort_by`` column that is a
+        data column) the rows are ordered with an ``ORDER BY``, which costs a sort
+        with spill to disk, can exceed a tight memory limit on a large group, and
+        does not keep the order of the rows that tie.
+
+        Nullability follows the path: a column with no nulls in a file written
+        without the sort is ``REQUIRED`` in the Parquet schema, while the sort
+        path of :meth:`write_member` leaves every column ``OPTIONAL``.
 
         Migration: ``replaces`` (file keys of per-raw-file Parquets of the same
         partition) or ``replace_partition`` (every other Parquet directly in the
@@ -4071,12 +4265,44 @@ class LakeWriter:
                         "hive_partitioning=false, union_by_name=true)"
                     )
                 query = " UNION ALL BY NAME ".join(branches)
+                sorted_query = query
                 if sort_by:
                     order_by = ", ".join(_ident(c) for c in sort_by)
-                    query = f"SELECT * FROM ({query}) ORDER BY {order_by}"
-                conn.execute(
-                    f"COPY ({query}) TO {_lit(str(tmp_out))} ({_kv_options(meta)})"
-                )
+                    sorted_query = f"SELECT * FROM ({query}) ORDER BY {order_by}"
+                copy_to = f"TO {_lit(str(tmp_out))} ({_kv_options(meta)})"
+                files = None
+                in_order = _ordered_members(sort_by, plan.columns, entries)
+                if in_order:
+                    # Every sort_by column is constant in a member: no sort, the
+                    # members are written one after another, in the order they
+                    # take (the sort needs memory in proportion to the file).
+                    whole = None
+                    if carried and carried_select == "*":
+                        # The kept members are the whole existing file.
+                        if set(carried) == set(plan.state.members):
+                            whole = list(plan.state.parts)
+                    files = _ordered_files(in_order, staged, whole)
+                if files is None:
+                    conn.execute(f"COPY ({sorted_query}) {copy_to}")
+                else:
+                    conn.execute(
+                        f"COPY ({_ordered_select(conn, query, files)}) {copy_to}"
+                    )
+                    if not _origin_runs_match(
+                        tmp_out,
+                        [
+                            (k, int(entries[k]["rows"]))
+                            for k in in_order  # type: ignore[union-attr]
+                            if int(entries[k]["rows"])
+                        ],
+                    ):
+                        # DuckDB did not keep the order of the files: sort.
+                        logger.warning(
+                            "lake: group %s: the ordered write came out of order; "
+                            "sorting it",
+                            group_key,
+                        )
+                        conn.execute(f"COPY ({sorted_query}) {copy_to}")
                 total = pq.ParquetFile(tmp_out).metadata.num_rows
                 expected = sum(int(e["rows"]) for e in entries.values())
                 if total != expected:
