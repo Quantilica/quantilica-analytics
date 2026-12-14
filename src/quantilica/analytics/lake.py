@@ -5702,6 +5702,13 @@ class DatasetSpec:
     ``members`` is a case-insensitive glob choosing which text members of a
     ZIP/7z archive are read (all of them when ``None``).
     """
+    parallel: bool = True
+    """Read the CSV with DuckDB's parallel scanner (``reader="duckdb"`` only).
+
+    ``False`` reads with a single thread, which DuckDB requires for quoted fields
+    that span lines (a description with a line break, say); it is the same switch
+    as :meth:`LakeWriter.write_duckdb`'s ``parallel``. Slower on large files.
+    """
 
     @property
     def alias(self) -> str:
@@ -5927,6 +5934,7 @@ def _convert_spec_file_with(
             skip=skip,
             decimal_comma=spec.decimal_comma,
             members=spec.members,
+            parallel=spec.parallel,
         )
 
     if spec.reader == "fixed_width":

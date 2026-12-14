@@ -210,3 +210,70 @@ def test_convert_with_specs_abre_uma_conexao_por_dataset(
     res = convert_with_specs("demo", specs, tmp_path / "raw", tmp_path / "lake")
     assert (res.converted, res.skipped, res.errors) == (3, 0, [])
     assert len(opened) == 1
+
+
+def _spec_multilinha(*, parallel: bool | None) -> DatasetSpec:
+    extra = {} if parallel is None else {"parallel": parallel}
+    return DatasetSpec(
+        dataset_id="ementas",
+        partition_keys=("ano",),
+        partitions_from=lambda p: {"ano": 2024},
+        reader="duckdb",
+        encoding="utf-8",
+        separator=";",
+        fallback=False,
+        **extra,
+    )
+
+
+def _bruto_multilinha(tmp_path: Path) -> Path:
+    raw = tmp_path / "raw" / "ementas"
+    raw.mkdir(parents=True)
+    (raw / "ementas_2024@20261025.csv").write_text(
+        'id;texto\n1;"primeira linha\nsegunda linha"\n2;simples\n', encoding="utf-8"
+    )
+    return tmp_path / "raw"
+
+
+def test_dataset_spec_parallel_vai_para_a_leitura_do_duckdb(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import quantilica.analytics.lake as lake_mod
+
+    flags: list[bool] = []
+    real = lake_mod._read_csv_sql
+
+    def spy(files, **kwargs):
+        flags.append(kwargs["parallel"])
+        return real(files, **kwargs)
+
+    monkeypatch.setattr(lake_mod, "_read_csv_sql", spy)
+    raw = _bruto_multilinha(tmp_path)
+    for parallel in (False, True, None):
+        flags.clear()
+        spec = _spec_multilinha(parallel=parallel)
+        # With the parallel scanner DuckDB may refuse this file; only the flag counts.
+        convert_with_specs(
+            "demo", {"ementas": spec}, raw, tmp_path / f"lake-{parallel}"
+        )
+        assert flags
+        assert set(flags) == {True if parallel is None else parallel}
+        assert spec.parallel is (True if parallel is None else parallel)
+
+
+def test_dataset_spec_parallel_false_le_campo_entre_aspas_com_quebra_de_linha(
+    tmp_path: Path,
+) -> None:
+    raw = _bruto_multilinha(tmp_path)
+    lake = tmp_path / "lake"
+    res = convert_with_specs(
+        "demo", {"ementas": _spec_multilinha(parallel=False)}, raw, lake
+    )
+    assert not res.errors and res.converted == 1
+    table = pq.read_table(
+        lake / "demo" / "ementas" / "ano=2024" / "ementas_2024.parquet"
+    )
+    assert table.column("texto").to_pylist() == [
+        "primeira linha\nsegunda linha",
+        "simples",
+    ]
