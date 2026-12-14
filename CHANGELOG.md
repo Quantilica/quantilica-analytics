@@ -7,6 +7,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+### Corrigido
+
+- `mun_6_to_7` devolve o código oficial do IBGE também para os 9 municípios cujo dígito verificador foge do Módulo 10 (`IBGE_DV_EXCEPTIONS`, de `2201919` a `5203962`). Antes calculava o Módulo 10 e errava esses 9 (`220191` dava `2201911`, e o código oficial é `2201919`), o que quebrava o cruzamento de bases de 6 dígitos, como as do DATASUS, com as de 7. Agora o resultado de `mun_6_to_7` confere com `get_dim_geo()` nos 5.571 municípios. `calc_ibge_dv` segue calculando o Módulo 10 puro.
+
 ### Adicionado
 
 - `DatasetSpec.parallel` (padrão `True`): com `False`, o conversor por especificação lê o CSV com uma só thread (`LakeWriter.write_duckdb(parallel=False)`), o que o DuckDB exige para campo entre aspas com quebra de linha. Antes só quem chamava o `write_duckdb` direto podia pedir isso.

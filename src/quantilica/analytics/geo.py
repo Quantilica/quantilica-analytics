@@ -41,10 +41,13 @@ IBGE_DV_EXCEPTIONS: frozenset[int] = frozenset(
 """Official IBGE municipalities whose 7th check digit violates Módulo 10.
 
 These 9 codes are documented historical quirks in the IBGE territorial
-registry. For these municipalities, :func:`mun_7_to_6` safely derives the
-6-digit code, but :func:`mun_6_to_7` (which computes Módulo 10) produces a
-check digit that differs from the official registry.
+registry. :func:`calc_ibge_dv` keeps computing Módulo 10 and so differs from
+the registry for them; :func:`mun_6_to_7` looks them up here first and returns
+the official code, and :func:`mun_7_to_6` simply truncates.
 """
+
+_DV_EXCEPTIONS_BY_6: dict[int, int] = {code // 10: code for code in IBGE_DV_EXCEPTIONS}
+"""6-digit code -> official 7-digit code, for :data:`IBGE_DV_EXCEPTIONS`."""
 
 _IntStr = int | str
 
@@ -141,7 +144,10 @@ def mun_6_to_7(code_6: _IntStr) -> int:
     """Convert a 6-digit municipality code to the full 7-digit IBGE code.
 
     The 6-digit form (used by DATASUS, without the check digit) gains the
-    Módulo 10 check digit as the seventh digit.
+    Módulo 10 check digit as the seventh digit. The 9 municipalities of
+    :data:`IBGE_DV_EXCEPTIONS`, whose official code does not follow Módulo 10,
+    get the official 7-digit code instead, so the result always matches
+    ``get_dim_geo()``.
 
     Args:
         code_6 (int | str): Municipality code without the check digit.
@@ -152,7 +158,11 @@ def mun_6_to_7(code_6: _IntStr) -> int:
     Raises:
         ValueError: If ``code_6`` does not have exactly 6 numeric digits.
     """
-    return int(_validate_digits(code_6, 6, "code_6")) * 10 + calc_ibge_dv(code_6)
+    digits = _validate_digits(code_6, 6, "code_6")
+    official = _DV_EXCEPTIONS_BY_6.get(int(digits))
+    if official is not None:
+        return official
+    return int(digits) * 10 + calc_ibge_dv(digits)
 
 
 def mun_7_to_6(code_7: _IntStr) -> int:

@@ -172,6 +172,29 @@ class TestDimGeo:
         ):
             assert mun_6_to_7(code_6) == code_7
 
+    def test_mun_6_to_7_returns_the_official_code_of_the_9_exceptions(
+        self, dim_geo: pl.DataFrame
+    ) -> None:
+        exceptions = dim_geo.filter(
+            pl.col("ibge_mun_id").is_in(list(IBGE_DV_EXCEPTIONS))
+        )
+        assert exceptions.height == 9
+        for code_6, code_7 in zip(
+            exceptions["ibge_mun_id_6"], exceptions["ibge_mun_id"], strict=True
+        ):
+            # Módulo 10 alone would give another digit: that is the exception.
+            assert calc_ibge_dv(code_6) != code_7 % 10
+            assert mun_6_to_7(code_6) == code_7
+            assert mun_6_to_7(str(code_6)) == code_7
+            assert mun_7_to_6(mun_6_to_7(code_6)) == code_6
+
+    def test_mun_6_to_7_matches_the_whole_dimension(
+        self, dim_geo: pl.DataFrame
+    ) -> None:
+        # All 5.571 municipalities, the 9 exceptions included.
+        built = [mun_6_to_7(c) for c in dim_geo["ibge_mun_id_6"]]
+        assert built == dim_geo["ibge_mun_id"].to_list()
+
     def test_ibge_dv_exceptions_documented(self, dim_geo: pl.DataFrame) -> None:
         # Verify the 9 historical IBGE exceptions exist and have matching 6-digit prefix
         exceptions = dim_geo.filter(
