@@ -340,6 +340,237 @@ def test_unrepairable_geometry_keeps_the_original_when_it_can_be_built(shapely):
     assert sanitize_geometry(garbage).original_wkb is None
 
 
+# --- non-finite coordinates, number types, Z and M --------------------------
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize(
+    "geom",
+    [
+        # NaN/inf in the middle: the bounds ignore it, the geometry would be invented
+        {
+            "type": "Polygon",
+            "coordinates": [[[0, 0], [1, 0], [1, "X"], [0, 1], [0, 0]]],
+        },
+        {"type": "LineString", "coordinates": [[0, 0], [1, "X"], [2, 2]]},
+        {"type": "MultiPoint", "coordinates": [[0, 0], [1, "X"], [2, 2]]},
+        {
+            "type": "MultiLineString",
+            "coordinates": [[[0, 0], [1, 1]], [[2, "X"], [3, 3]]],
+        },
+        {
+            "type": "MultiPolygon",
+            "coordinates": [[SQUARE], [[[5, 5], [6, 5], [6, "X"], [5, 6], [5, 5]]]],
+        },
+        {"type": "Point", "coordinates": [1, "X"]},
+    ],
+    ids=["polygon", "line", "multipoint", "multiline", "multipolygon", "point"],
+)
+def test_non_finite_coordinate_anywhere_is_unrepairable(shapely, geom, bad):
+    # substitute the marker at any depth
+    def fill(node):
+        if node == "X":
+            return bad
+        if isinstance(node, list):
+            return [fill(n) for n in node]
+        if isinstance(node, dict):
+            return {k: fill(v) for k, v in node.items()}
+        return node
+
+    geom = fill(geom)
+
+    result = sanitize_geometry(geom)
+
+    assert result.status == GEOMETRY_STATUS_UNREPAIRABLE
+    assert result.wkb is None
+    assert result.bbox == (None, None, None, None)
+    assert result.original_wkb == geometry_to_wkb(geom)  # the source stays recoverable
+
+
+def test_nan_in_the_middle_of_a_ring_does_not_invent_a_triangle(shapely):
+    geom = {
+        "type": "Polygon",
+        "coordinates": [[[0, 0], [1, 0], [1, float("nan")], [0, 1], [0, 0]]],
+    }
+    assert sanitize_geometry(geom).status == GEOMETRY_STATUS_UNREPAIRABLE
+    df = extract_wkb_and_bbox([_feature(1, geom)], make_valid=True)
+    assert df[GEOMETRY_STATUS_COLUMN].to_list() == [GEOMETRY_STATUS_UNREPAIRABLE]
+    assert df[GEOMETRY_WKB_COLUMN].to_list() == [None]
+
+
+def test_decimal_and_numpy_coordinates_are_numbers(shapely):
+    np = pytest.importorskip("numpy")
+    from decimal import Decimal
+
+    expected = sanitize_geometry(POLYGON)
+    decimals = {
+        "type": "Polygon",
+        "coordinates": [[[Decimal(x), Decimal(y)] for x, y in SQUARE]],
+    }
+    int32 = {
+        "type": "Polygon",
+        "coordinates": [[[np.int32(x), np.int32(y)] for x, y in SQUARE]],
+    }
+    float32 = {
+        "type": "Polygon",
+        "coordinates": [[[np.float32(x), np.float32(y)] for x, y in SQUARE]],
+    }
+    as_array = {"type": "Polygon", "coordinates": [np.array(SQUARE, dtype="int64")]}
+    mixed = {
+        "type": "Polygon",
+        "coordinates": [[[0, Decimal(0)], [2.0, 0], [np.int16(2), 2], [0, 2], [0, 0]]],
+    }
+
+    for geom in (decimals, int32, float32, as_array, mixed):
+        result = sanitize_geometry(geom)
+        assert result.status == GEOMETRY_STATUS_VALID
+        assert result.wkb == expected.wkb
+        assert result.bbox == (0.0, 0.0, 2.0, 2.0)
+
+
+@pytest.mark.parametrize(
+    "geom",
+    [
+        # numeric strings are text, not numbers: never "vazia"
+        {"type": "Polygon", "coordinates": [[["0", "0"], ["2", "0"], ["2", "2"]]]},
+        {"type": "Point", "coordinates": ["1.5", "2.5"]},
+        {"type": "Point", "coordinates": [True, False]},
+        {"type": "Point", "coordinates": [None, 1]},
+        {"type": "LineString", "coordinates": [[0, 0], [None, 1]]},
+        {"type": "LineString", "coordinates": [[0, 0], [{"x": 1}, 1]]},
+        {"type": "MultiPoint", "coordinates": [[0, 0], "1,1"]},
+        {"type": "LineString", "coordinates": [0, 0, 1, 1]},  # a flat list of numbers
+        {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [], [0, 0]]]},
+    ],
+)
+def test_coordinates_that_are_not_numbers_are_unrepairable_not_empty(shapely, geom):
+    result = sanitize_geometry(geom)
+
+    assert result.status == GEOMETRY_STATUS_UNREPAIRABLE
+    assert result.wkb is None
+
+
+def test_unrepairable_non_numbers_keep_the_original_when_it_can_be_written(shapely):
+    # the plain writer reads "1.5" as a float, so there is an original to keep
+    result = sanitize_geometry({"type": "Point", "coordinates": ["1.5", "2.5"]})
+    assert result.original_wkb == geometry_to_wkb(
+        {"type": "Point", "coordinates": [1.5, 2.5]}
+    )
+
+
+def test_ring_closed_in_xy_but_not_in_xyz_is_valid_with_the_plain_bytes(shapely):
+    geom = {
+        "type": "Polygon",
+        "coordinates": [[[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0], [0, 0, 5]]],
+    }
+
+    result = sanitize_geometry(geom)
+
+    assert result.status == GEOMETRY_STATUS_VALID
+    assert result.wkb == geometry_to_wkb(geom)
+    assert _n_ring_points(result.wkb) == 5  # no repeated vertex
+
+
+@pytest.mark.parametrize(
+    "geom",
+    [
+        {"type": "Point", "coordinates": [1.0, 2.0, 3.0, 4.0]},  # XYZM
+        {"type": "LineString", "coordinates": [[0, 0, 1, 2], [1, 1, 1, 2]]},
+        {
+            "type": "Polygon",
+            "coordinates": [
+                [[0, 0, 1, 9], [2, 0, 1, 9], [2, 2, 1, 9], [0, 2, 1, 9], [0, 0, 1, 9]]
+            ],
+        },
+        # some positions with Z, some without
+        {"type": "LineString", "coordinates": [[0, 0], [1, 1, 5], [2, 0]]},
+    ],
+)
+def test_z_and_m_are_dropped_like_the_plain_writer(shapely, geom):
+    result = sanitize_geometry(geom)
+
+    assert result.status == GEOMETRY_STATUS_VALID
+    assert result.wkb == geometry_to_wkb(geom)
+
+
+# --- GeometryCollection keeps a recoverable original --------------------------
+
+
+def test_geometry_collection_is_unrepairable_but_recoverable(shapely):
+    geom = {"type": "GeometryCollection", "geometries": [POINT, LINE, POLYGON]}
+    assert geometry_to_wkb(geom) is None  # the plain writer does not know it
+
+    result = sanitize_geometry(geom)
+
+    assert result.status == GEOMETRY_STATUS_UNREPAIRABLE
+    assert result.wkb is None
+    assert result.original_wkb is not None
+    original = _wkb_geom(shapely, result.original_wkb)
+    assert original.geom_type == "GeometryCollection"
+    assert [g.geom_type for g in original.geoms] == ["Point", "LineString", "Polygon"]
+
+
+def test_geometry_collection_original_survives_extract(shapely):
+    geom = {"type": "GeometryCollection", "geometries": [POINT, POLYGON]}
+
+    df = extract_wkb_and_bbox([_feature(1, geom)], make_valid=True)
+
+    assert df[GEOMETRY_STATUS_COLUMN].to_list() == [GEOMETRY_STATUS_UNREPAIRABLE]
+    assert df[GEOMETRY_WKB_COLUMN].to_list() == [None]
+    original = df[GEOMETRY_ORIGINAL_WKB_COLUMN][0]
+    assert _wkb_geom(shapely, original).geom_type == "GeometryCollection"
+
+
+# --- shapely too old, name clashes ---------------------------------------------
+
+
+def test_shapely_older_than_2_1_is_an_import_error_not_silent_unrepairable(
+    shapely, monkeypatch
+):
+    monkeypatch.setattr(shapely, "__version__", "2.0.7")
+
+    with pytest.raises(ImportError, match=r"shapely >= 2\.1.*2\.0\.7"):
+        sanitize_geometry(BOWTIE)
+    with pytest.raises(ImportError, match="shapely >= 2.1"):
+        extract_wkb_and_bbox([], make_valid=True)
+
+
+def test_geos_older_than_3_10_is_an_import_error(shapely, monkeypatch):
+    monkeypatch.setattr(shapely, "geos_version", (3, 9, 4))
+
+    with pytest.raises(ImportError, match=r"GEOS >= 3\.10.*3\.9\.4"):
+        sanitize_geometry(POLYGON)
+
+
+def test_a_type_error_from_shapely_is_not_swallowed(shapely, monkeypatch):
+    # what an old shapely does with `method=`: it must surface, not become a status
+    def refuse(*args, **kwargs):
+        raise TypeError("make_valid() got an unexpected keyword argument 'method'")
+
+    monkeypatch.setattr(shapely, "make_valid", refuse)
+
+    with pytest.raises(TypeError, match="method"):
+        sanitize_geometry(BOWTIE)
+
+
+@pytest.mark.parametrize("name", [GEOMETRY_STATUS_COLUMN, GEOMETRY_ORIGINAL_WKB_COLUMN])
+def test_property_with_a_column_name_of_make_valid_is_an_error(shapely, name):
+    feature = _feature(1, POLYGON)
+    feature["properties"][name] = "fonte"
+
+    with pytest.raises(ValueError, match=name):
+        extract_wkb_and_bbox([feature], make_valid=True)
+
+
+def test_same_property_names_pass_through_without_make_valid():
+    feature = _feature(1, POLYGON)
+    feature["properties"][GEOMETRY_STATUS_COLUMN] = "da fonte"
+
+    df = extract_wkb_and_bbox([feature])
+
+    assert df[GEOMETRY_STATUS_COLUMN].to_list() == ["da fonte"]
+
+
 def test_statuses_are_the_documented_set(shapely):
     seen = {
         sanitize_geometry(g).status
@@ -511,6 +742,13 @@ def test_leading_features_without_geometry_do_not_break_the_dtypes(shapely, make
     assert df.schema[GEOMETRY_WKB_COLUMN] == pl.Binary
     assert df[GEOMETRY_WKB_COLUMN][150] == geometry_to_wkb(POLYGON)
     assert df["bbox_maxx"][150] == 2.0
+
+
+def test_all_null_geometries_still_give_typed_geometry_columns():
+    df = extract_wkb_and_bbox([_feature(1, None), _feature(2, None)])
+
+    assert df.schema[GEOMETRY_WKB_COLUMN] == pl.Binary
+    assert all(df.schema[c] == pl.Float64 for c in BBOX_COLUMNS)
 
 
 def test_extract_make_valid_logs_a_summary(shapely, caplog):

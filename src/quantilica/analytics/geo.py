@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import json
 import logging
-import math
+import numbers
 import re
 import struct
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
 
@@ -266,6 +268,8 @@ GEOMETRY_STATUS_UNREPAIRABLE = "irreparavel"
 """Não saiu geometria utilizável: tipo não suportado, coordenadas malformadas
 ou não finitas, ou uma geometria que colapsa (um polígono de área zero)."""
 
+_SANITIZE_COLUMNS = frozenset({GEOMETRY_STATUS_COLUMN, GEOMETRY_ORIGINAL_WKB_COLUMN})
+
 GEOMETRY_STATUSES = frozenset(
     {
         GEOMETRY_STATUS_VALID,
@@ -426,24 +430,116 @@ class SanitizedGeometry:
     bbox: tuple[float | None, float | None, float | None, float | None] = _NO_BBOX
 
 
+_MIN_SHAPELY: tuple[int, int] = (2, 1)  # make_valid(method="structure")
+_MIN_GEOS: tuple[int, int] = (3, 10)
+
+
+@lru_cache(maxsize=8)
+def _check_shapely_version(shapely_version: str, geos_version: tuple[int, ...]) -> None:
+    match = re.match(r"(\d+)\.(\d+)", shapely_version)
+    major, minor = (int(match[1]), int(match[2])) if match else (0, 0)
+    if (major, minor) < _MIN_SHAPELY:
+        raise ImportError(
+            f"repairing geometries (make_valid=True) needs shapely >= 2.1, found "
+            f"{shapely_version}; upgrade it (`uv lock --upgrade-package shapely`, or "
+            "`uv add 'quantilica-analytics[geo]'` in a new project)"
+        )
+    if (geos_version[0], geos_version[1]) < _MIN_GEOS:
+        geos = ".".join(str(n) for n in geos_version)
+        raise ImportError(
+            f"repairing geometries (make_valid=True) needs shapely built with "
+            f"GEOS >= 3.10, found GEOS {geos}"
+        )
+
+
 def _import_shapely() -> Any:
     try:
         # extra opcional "geo" (vem com o geopandas)
         import shapely  # pyright: ignore[reportMissingModuleSource]
+        import shapely.errors  # noqa: F401  # pyright: ignore[reportMissingModuleSource]
         import shapely.geometry  # noqa: F401  # pyright: ignore[reportMissingModuleSource]
     except ImportError:
         raise ImportError(
             "repairing geometries (make_valid=True) needs shapely; install it "
             "with `uv add 'quantilica-analytics[geo]'`"
         ) from None
+    _check_shapely_version(shapely.__version__, tuple(shapely.geos_version))
     return shapely
 
 
+def _to_float(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (numbers.Real, Decimal)):
+        raise ValueError(f"coordinate is not a number: {value!r}")
+    try:
+        return float(value)
+    except OverflowError:
+        raise ValueError(f"coordinate out of range: {value!r}") from None
+
+
+def _normalize_positions(seq: Any) -> list[list[float]]:
+    """A sequence of GeoJSON positions as ``[[x, y], ...]`` of finite floats.
+
+    Z and M are dropped, as :func:`geometry_to_wkb` does, so that a ring that is
+    closed in XY but not in XYZ is closed. Accepts ints, floats, ``Decimal`` and
+    numpy numbers; anything else (strings, booleans, ``None``) and any NaN or
+    infinity raise ``ValueError``.
+    """
+    import numpy as np  # shapely requires it
+
+    if not isinstance(seq, (list, tuple, np.ndarray)):
+        raise ValueError("coordinates must be a sequence of positions")
+    if len(seq) == 0:
+        return []
+    try:
+        arr: Any = np.asarray(seq)
+    except ValueError:  # positions of different sizes (XY next to XYZ)
+        arr = np.asarray([pos[:2] for pos in seq])
+    if arr.dtype.kind == "O":  # Decimal, numbers of mixed kinds, or not numbers
+        arr = np.array([_to_float(v) for v in arr.ravel()]).reshape(arr.shape)
+    elif arr.dtype.kind not in "iuf":
+        raise ValueError(f"coordinates must be numbers, got {arr.dtype}")
+    if arr.ndim != 2 or arr.shape[1] < 2:
+        raise ValueError("each position needs at least x and y")
+    xy = arr[:, :2].astype(np.float64)
+    if not np.isfinite(xy).all():
+        raise ValueError("coordinates must be finite")
+    return xy.tolist()
+
+
+_COORDINATE_DEPTH = {
+    "Point": 0,
+    "MultiPoint": 1,
+    "LineString": 1,
+    "MultiLineString": 2,
+    "Polygon": 2,
+    "MultiPolygon": 3,
+}
+
+
+def _normalize_coords(gtype: str, coords: Any) -> Any:
+    """The ``coordinates`` of a geometry with every position as ``[x, y]`` floats.
+
+    Raises:
+        ValueError: If the tree is not made of positions of finite numbers.
+    """
+    depth = _COORDINATE_DEPTH[gtype]
+    try:
+        if depth == 0:
+            return _normalize_positions([coords])[0]
+        if depth == 1:
+            return _normalize_positions(coords)
+        if depth == 2:
+            return [_normalize_positions(ring) for ring in coords]
+        return [[_normalize_positions(ring) for ring in rings] for rings in coords]
+    except (TypeError, IndexError, KeyError) as exc:  # not the shape of its type
+        raise ValueError(f"malformed {gtype} coordinates") from exc
+
+
 def _has_positions(coords: Any) -> bool:
-    """True when the GeoJSON coordinates tree holds at least one position."""
-    if not isinstance(coords, (list, tuple)):
+    """True when the normalized coordinates tree holds at least one position."""
+    if not isinstance(coords, list):
         return False
-    if coords and isinstance(coords[0], (int, float)):
+    if coords and isinstance(coords[0], float):
         return True
     return any(_has_positions(c) for c in coords)
 
@@ -503,11 +599,22 @@ def _to_wkb(shapely: Any, geom: Any) -> bytes:
     return shapely.to_wkb(geom, output_dimension=2, byte_order=1, include_srid=False)
 
 
-def _original_wkb(geom: Mapping[str, Any]) -> bytes | None:
-    """WKB of the geometry exactly as given; ``None`` if even that cannot be built."""
+def _original_wkb(shapely: Any, geom: Mapping[str, Any]) -> bytes | None:
+    """WKB of the geometry exactly as given; ``None`` if it cannot be built.
+
+    The plain writer covers the six types it supports, whatever their state
+    (open rings, NaN). Anything else it does not write (a ``GeometryCollection``)
+    goes through shapely, so the source geometry stays recoverable.
+    """
     try:
-        return geometry_to_wkb(geom)
-    except Exception:  # malformed coordinates of any kind: there is no original
+        wkb = geometry_to_wkb(geom)
+    except Exception:  # malformed coordinates of any kind
+        wkb = None
+    if wkb is not None:
+        return wkb
+    try:
+        return _to_wkb(shapely, shapely.geometry.shape(geom))
+    except Exception:  # not a geometry shapely can read either
         return None
 
 
@@ -543,14 +650,19 @@ def sanitize_geometry(geom: Mapping[str, Any] | None) -> SanitizedGeometry:
       triângulos). O resultado mantém a dimensão da entrada: o que colapsa (um
       espinho do anel, uma parte sem área) é descartado, não vira linha ou
       ponto.
-    - Tipo não suportado (incluindo ``GeometryCollection``), coordenadas
-      malformadas ou não finitas, anel com menos de 4 pontos e geometria que
-      colapsa por inteiro são ``irreparavel``: sem WKB nem bbox, com o WKB
-      original quando ele pode ser montado. Nenhum desses casos levanta erro.
+    - Tipo não suportado (incluindo ``GeometryCollection``), coordenadas que
+      não são números (texto, booleano, nulo) ou não são finitas (NaN, infinito),
+      anel com menos de 4 pontos e geometria que colapsa por inteiro são
+      ``irreparavel``: sem WKB nem bbox, com o WKB original quando ele pode ser
+      montado (para uma ``GeometryCollection``, pelo ``shapely``). Nenhum desses
+      casos levanta erro; uma geometria com coordenadas ``Decimal`` ou numpy é
+      lida normalmente.
 
     A geometria é lida no CRS em que está (a reprojeção é anterior, em
-    :func:`extract_wkb_and_bbox`), e as coordenadas Z são descartadas, como em
-    :func:`geometry_to_wkb`. O WKB não carrega SRID.
+    :func:`extract_wkb_and_bbox`). Só X e Y valem: Z e M são descartados antes
+    de qualquer verificação, como em :func:`geometry_to_wkb`, de modo que um
+    anel fechado em XY mas não em XYZ conta como fechado. O WKB não carrega
+    SRID.
 
     Args:
         geom (Mapping | None): Geometria GeoJSON (``type`` e ``coordinates``).
@@ -559,7 +671,8 @@ def sanitize_geometry(geom: Mapping[str, Any] | None) -> SanitizedGeometry:
         SanitizedGeometry: Status, WKB final, WKB original e bbox.
 
     Raises:
-        ImportError: Se o ``shapely`` não estiver instalado (extra ``geo``).
+        ImportError: Se o ``shapely`` não estiver instalado (extra ``geo``) ou
+            for mais velho que o 2.1 (o método ``structure`` do ``make_valid``).
     """
     shapely = _import_shapely()  # always, so the error does not depend on the data
     if not geom or not isinstance(geom, Mapping):
@@ -567,25 +680,22 @@ def sanitize_geometry(geom: Mapping[str, Any] | None) -> SanitizedGeometry:
     gtype = str(geom.get("type", "")).strip()
     if gtype not in _GEOJSON_TYPES:
         return SanitizedGeometry(
-            GEOMETRY_STATUS_UNREPAIRABLE, original_wkb=_original_wkb(geom)
+            GEOMETRY_STATUS_UNREPAIRABLE, original_wkb=_original_wkb(shapely, geom)
         )
     coords = geom.get("coordinates")
     if coords is None:
         return SanitizedGeometry(GEOMETRY_STATUS_MISSING)
-    if not isinstance(coords, (list, tuple)):
-        return SanitizedGeometry(
-            GEOMETRY_STATUS_UNREPAIRABLE, original_wkb=_original_wkb(geom)
-        )
-    if not _has_positions(coords):
+    if gtype == "Point" and isinstance(coords, (list, tuple)) and not coords:
         return SanitizedGeometry(GEOMETRY_STATUS_EMPTY)
 
     try:
+        coords = _normalize_coords(gtype, coords)
+        if not _has_positions(coords):
+            return SanitizedGeometry(GEOMETRY_STATUS_EMPTY)
         fixed, closed = _close_rings(gtype, coords)
         if fixed is None:
             return SanitizedGeometry(GEOMETRY_STATUS_EMPTY)
         shp = shapely.geometry.shape({"type": gtype, "coordinates": fixed})
-        if not all(math.isfinite(v) for v in shp.bounds):
-            raise ValueError("non-finite coordinates")
         if shp.is_valid and not closed:
             return SanitizedGeometry(
                 GEOMETRY_STATUS_VALID, _to_wkb(shapely, shp), None, shp.bounds
@@ -596,12 +706,16 @@ def sanitize_geometry(geom: Mapping[str, Any] | None) -> SanitizedGeometry:
         return SanitizedGeometry(
             GEOMETRY_STATUS_REPAIRED,
             _to_wkb(shapely, final),
-            _original_wkb(geom),
+            _original_wkb(shapely, geom),
             final.bounds,
         )
-    except Exception:  # any malformed input must not abort a whole conversion
+    except (ValueError, shapely.errors.ShapelyError):
+        # Malformed coordinates, a ring too short, or a geometry GEOS cannot
+        # repair must not abort a whole conversion. Anything else (an old
+        # shapely refusing `method=`, say) is a bug or a setup problem and
+        # propagates.
         return SanitizedGeometry(
-            GEOMETRY_STATUS_UNREPAIRABLE, original_wkb=_original_wkb(geom)
+            GEOMETRY_STATUS_UNREPAIRABLE, original_wkb=_original_wkb(shapely, geom)
         )
 
 
@@ -738,6 +852,9 @@ def extract_wkb_and_bbox(
       ``irreparavel`` (nulo nas outras), para o dado original continuar
       recuperável.
 
+    Uma propriedade da fonte com um desses dois nomes levanta ``ValueError`` (em
+    vez de ser sobrescrita em silêncio): renomeie-a antes.
+
     ``geom_wkb`` e o bbox descrevem a geometria final; ficam nulos quando não
     há geometria utilizável (``ausente``, ``vazia`` e ``irreparavel``). O resumo
     do saneamento sai no log (``warning`` se houver feição irreparável).
@@ -782,6 +899,13 @@ def extract_wkb_and_bbox(
         if transformer is not None:
             geom = _reproject_geometry(geom, transformer)
         if make_valid:
+            clash = props.keys() & _SANITIZE_COLUMNS
+            if clash:
+                raise ValueError(
+                    f"feature property {sorted(clash)[0]!r} has the name of a "
+                    "column that make_valid=True adds; rename it in the source "
+                    "or drop it before extracting"
+                )
             clean = sanitize_geometry(geom)
             status_counts[clean.status] = status_counts.get(clean.status, 0) + 1
             wkb = clean.wkb
