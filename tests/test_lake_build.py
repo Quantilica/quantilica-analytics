@@ -12,7 +12,7 @@ from collections import namedtuple
 from pathlib import Path
 
 import pytest
-from lake_build_fakes import FakeConverter, count_calls
+from lake_build_fakes import FakeConverter, GroupedConverter, count_calls
 
 from quantilica.analytics import lake_build as lb
 from quantilica.analytics.lake_build import (
@@ -855,6 +855,136 @@ def test_lake_build_datasets_filter(tmp_path):
     assert count_calls(control, "src", "ds_a") == 0
     assert count_calls(control, "src", "ds_b") == 1
     assert count_calls(control, "src", "ds_c") == 0
+
+
+# --- build units: a group and its variants are one task -----------------------
+
+UNITS = {
+    "grp": ["grp", "grp-a", "grp-b"],
+    "solo": ["solo"],
+}
+
+
+def test_build_units_plan_one_task_per_unit_not_per_dataset(tmp_path):
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = GroupedConverter("src", UNITS, control)
+
+    summary = _build(tmp_path, {"src": conv}, force=True)
+
+    assert not summary.has_errors
+    assert sorted(r["dataset"] for r in _task_lines(tmp_path / "lake")) == [
+        "grp",
+        "solo",
+    ]
+    assert summary.sources["src"].converted == 2
+    assert count_calls(control, "src", "grp") == 1
+    assert count_calls(control, "src", "grp-a") == 0
+    # Every fine dataset still reached the lake, once.
+    for member in ("grp", "grp-a", "grp-b", "solo"):
+        assert (tmp_path / "lake" / "src" / member / "part.txt").exists()
+
+
+def test_build_units_second_run_keeps_one_task_per_unit(tmp_path):
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = GroupedConverter("src", UNITS, control)
+
+    _build(tmp_path, {"src": conv})
+    second = _build(tmp_path, {"src": conv})
+
+    assert not second.has_errors
+    assert second.sources["src"].converted == 2  # not 4: units, not datasets
+
+
+@pytest.mark.parametrize("asked", ["grp", "grp-a", "grp-b"])
+def test_build_units_datasets_filter_maps_fine_id_to_its_unit(tmp_path, asked):
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = GroupedConverter("src", UNITS, control)
+
+    summary = _build(tmp_path, {"src": conv}, datasets=[asked])
+
+    assert not summary.has_errors
+    assert count_calls(control, "src", "grp") == 1
+    assert count_calls(control, "src", "solo") == 0
+    assert [r["dataset"] for r in _task_lines(tmp_path / "lake")] == ["grp"]
+
+
+def test_build_units_datasets_filter_dedups_ids_of_one_unit(tmp_path):
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = GroupedConverter("src", UNITS, control)
+
+    summary = _build(tmp_path, {"src": conv}, datasets=["grp-a", "grp-b", "grp"])
+
+    assert not summary.has_errors
+    assert count_calls(control, "src", "grp") == 1
+    assert summary.sources["src"].converted == 1
+
+
+def test_build_units_unit_without_build_unit_of_is_its_own_id(tmp_path):
+    # ``build_units`` alone: an id the converter does not map stays itself.
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+
+    conv = GroupedConverter("src", UNITS, control, hide=("build_unit_of",))
+    summary = _build(tmp_path, {"src": conv}, datasets=["solo", "grp-a"])
+
+    assert not summary.has_errors
+    assert count_calls(control, "src", "solo") == 1
+    assert count_calls(control, "src", "grp") == 0  # grp-a is not a unit
+
+
+def test_converter_without_the_hook_plans_every_dataset(tmp_path):
+    # A converter from before the hook: one task per ``datasets()`` id, as ever.
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = GroupedConverter(
+        "src", UNITS, control, hide=("build_units", "build_unit_of")
+    )
+
+    summary = _build(tmp_path, {"src": conv})
+
+    assert not summary.has_errors
+    assert sorted(r["dataset"] for r in _task_lines(tmp_path / "lake")) == [
+        "grp",
+        "grp-a",
+        "grp-b",
+        "solo",
+    ]
+    only = _build(tmp_path, {"src": conv}, datasets=["grp-a"])
+    assert only.sources["src"].converted == 1
+
+
+def test_datasets_filter_that_matches_nothing_logs_a_warning(tmp_path, caplog):
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = GroupedConverter("src", UNITS, control)
+
+    with caplog.at_level("WARNING", logger=lb.logger.name):
+        summary = _build(tmp_path, {"src": conv}, datasets=["nao-existe", "solo"])
+
+    assert not summary.has_errors
+    assert count_calls(control, "src", "solo") == 1
+    assert "nao-existe" in caplog.text
+    assert "solo" not in caplog.text.replace("nao-existe", "")
+
+
+def test_build_unit_of_failure_is_a_failed_source(tmp_path):
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+
+    conv = GroupedConverter("src", UNITS, control)
+
+    def boom(dataset_id):
+        raise RuntimeError("boom")
+
+    conv.build_unit_of = boom  # type: ignore[method-assign]
+    summary = _build(tmp_path, {"src": conv}, datasets=["grp-a"])
+
+    assert summary.has_errors
+    assert "build_unit_of() failed" in summary.failed_sources["src"]
 
 
 def test_lake_build_profiles(tmp_path, monkeypatch):

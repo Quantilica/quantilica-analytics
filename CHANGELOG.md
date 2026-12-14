@@ -7,6 +7,14 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+### Adicionado
+
+- **`lake_build`: ganchos opcionais do conversor `build_units()` e `build_unit_of(dataset_id)`.** O `datasets()` de um conversor pode listar saídas finas que uma só chamada de `convert` grava juntas (um grupo e as suas variantes, uma coleção e as suas tabelas). Sem o gancho, o build planeja uma tarefa por id do `datasets()`, e cada uma das variantes refaz o trabalho do grupo (escreve duas vezes com `force`, disputa a mesma pasta, infla os contadores e piora a ordem pelo tamanho). Agora:
+  - `build_units() -> list[str]` devolve os ids que o build converte, um por tarefa (cada tarefa chama `convert(..., datasets=[unidade])`). Sem o gancho vale o `datasets()`, como sempre.
+  - `build_unit_of(dataset_id) -> str` devolve a unidade que grava um dataset. `datasets=["<id fino>"]` (a opção `--datasets` do build) planeja a unidade certa, uma só tarefa por mais ids de uma mesma unidade que se peça; um id que já é unidade fica como está, sem consultar o conversor. Sem o gancho, o id vale por si.
+  - Id pedido em `datasets` que não vira tarefa em nenhuma fonte considerada sai num aviso do log (antes o build planejava zero tarefas em silêncio). Erro no `build_unit_of` aparece como fonte com falha (`failed_sources`).
+  - Nenhum conversor existente muda: os dois ganchos são opcionais. Compatibilidade para trás: um fetcher que declara os ganchos continua funcionando sob um `quantilica-analytics` anterior a esta versão, que só lê `datasets()` (planeja uma tarefa por dataset fino, como antes); as tarefas por unidade valem a partir desta versão.
+
 ## [0.20.0] - 2026-12-14
 
 ### Adicionado

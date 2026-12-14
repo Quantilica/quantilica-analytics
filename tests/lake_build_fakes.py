@@ -98,6 +98,56 @@ def count_calls(control_dir: Path, source: str, dataset: str) -> int:
     return len(list((Path(control_dir) / "calls").glob(f"{source}__{dataset}__*.json")))
 
 
+class GroupedConverter(FakeConverter):
+    """Converter whose ``datasets()`` lists fine-grained ids that one ``convert``
+    of their unit writes together (a group and its variants).
+
+    ``units`` maps each unit to the datasets it writes. ``hide`` names hook
+    methods to hide (both: a converter from before the hook).
+    """
+
+    def __init__(
+        self,
+        source_id: str,
+        units: dict[str, list[str]],
+        control_dir: Path,
+        behaviors: dict[str, str] | None = None,
+        *,
+        hide: tuple[str, ...] = (),
+    ) -> None:
+        super().__init__(
+            source_id,
+            [d for members in units.values() for d in members],
+            control_dir,
+            behaviors,
+        )
+        self.units = units
+        self.hide = hide
+
+    def __getattribute__(self, name):
+        if name in object.__getattribute__(self, "__dict__").get("hide", ()):
+            raise AttributeError(name)
+        return object.__getattribute__(self, name)
+
+    def build_units(self) -> list[str]:
+        return list(self.units)
+
+    def build_unit_of(self, dataset_id: str) -> str:
+        for unit, members in self.units.items():
+            if dataset_id == unit or dataset_id in members:
+                return unit
+        return dataset_id
+
+    def convert(self, input_dir, lake_dir, *, datasets=None, force=False):
+        (unit,) = datasets
+        outcome = super().convert(input_dir, lake_dir, datasets=[unit], force=force)
+        for member in self.units.get(unit, []):
+            marker = Path(lake_dir) / self.source_id / member / "part.txt"
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("x")
+        return outcome
+
+
 class EnvControlConverter(FakeConverter):
     """Importable by path (``"lake_build_fakes:IMPORTABLE"``); the control
     directory comes from the environment, which the task process inherits."""

@@ -3,10 +3,16 @@
 :func:`lake_build` converts a tree of raw files (``<input_dir>/<source>/...``)
 into the lake, one task per ``(source, dataset)``:
 
-* **Tasks come from the converter.** The datasets of a source are every id in
+* **Tasks come from the converter.** The tasks of a source are the ids of
+  ``converter.build_units()`` when the converter has it, else every id in
   ``converter.datasets()``, never the name of a raw folder (the ids do not
   always match the folders). Each task calls
-  ``converter.convert(input_dir/<source>, lake_dir, datasets=[id], force=...)``.
+  ``converter.convert(input_dir/<source>, lake_dir, datasets=[unit], force=...)``.
+  A converter whose ``datasets()`` lists fine-grained outputs that one
+  ``convert`` call writes together (a group and its variants) declares
+  ``build_units()`` (the ids to convert) and, optionally,
+  ``build_unit_of(dataset_id)`` (the unit that writes a given dataset), so the
+  build plans one task per unit and ``datasets=["<fine id>"]`` still finds it.
 * **One process per task.** A task runs in its own ``spawn`` process, so a
   ``MemoryError``, a crash or ``os._exit`` in one task never takes the others
   down. On interruption (Ctrl+C, SIGTERM, SIGHUP, Ctrl+Break) the parent ends
@@ -875,7 +881,11 @@ def lake_build(
             ``ignored_sources``). A name without folder or converter raises
             :class:`LakeBuildError`.
         datasets: Datasets to build (e.g. ``["sia-pa"]``). Filters tasks to
-            only matching dataset ids.
+            the units that write them: a converter with ``build_units()``
+            and ``build_unit_of()`` maps a fine-grained id to its unit (one
+            task however many of its datasets are asked for); otherwise an id
+            is its own task. An id that matches no task is logged as a
+            warning.
         profile: Resource allocation profile (``"batch"``: 6 workers x 14GB;
             ``"monolithic"``: 1 worker x 64GB). The old names ``"96gb-batch"``
             and ``"96gb-monolithic"`` still work but are deprecated. Explicit
@@ -1160,7 +1170,12 @@ def _plan(
     converters: dict[str, Any],
     summary: BuildSummary,
 ) -> list[_Task]:
-    """One task per ``(source, dataset)``, from ``converter.datasets()``."""
+    """One task per ``(source, unit)``: the ``converter.build_units()`` ids, or
+    ``converter.datasets()`` when the converter has no such hook.
+
+    ``datasets`` (the ids the caller asked for) may name any dataset the
+    converter writes: ``converter.build_unit_of(id)`` says which unit builds it.
+    """
     if sources is None:
         names = sorted(
             p.name
@@ -1171,6 +1186,7 @@ def _plan(
     else:
         names, explicit = list(dict.fromkeys(sources)), True
     tasks: list[_Task] = []
+    matched: set[str] = set()  # requested ids that reached a unit of some source
     for name in names:
         folder = input_dir / name
         ref = converters.get(name)
@@ -1187,7 +1203,7 @@ def _plan(
             summary.ignored_sources[name] = "no converter"
             continue
         try:
-            available = list(dict.fromkeys(converter.datasets()))
+            available = list(dict.fromkeys(_build_units(converter)))
         except Exception as exc:  # noqa: BLE001
             summary.failed_sources[name] = f"datasets() failed: {exc}"
             continue
@@ -1195,7 +1211,13 @@ def _plan(
             summary.ignored_sources[name] = "converter lists no datasets"
             continue
         if datasets is not None:
-            wanted_set = set(datasets)
+            try:
+                unit_of = {ds: _unit_of(converter, ds, available) for ds in datasets}
+            except Exception as exc:  # noqa: BLE001
+                summary.failed_sources[name] = f"build_unit_of() failed: {exc}"
+                continue
+            wanted_set = set(unit_of.values())
+            matched.update(ds for ds, unit in unit_of.items() if unit in available)
             available = [ds for ds in available if ds in wanted_set]
             if not available:
                 continue
@@ -1204,7 +1226,37 @@ def _plan(
         tasks.extend(
             _Task(name, ds, folder, sizes[ds], ref, source_size) for ds in available
         )
+    unmatched = [d for d in datasets or [] if d not in matched]
+    if unmatched:
+        logger.warning(
+            "lake build: no task for dataset(s) %s (not a build unit and not "
+            "mapped to one by the converters of the sources considered)",
+            ", ".join(sorted(set(unmatched))),
+        )
     return tasks
+
+
+def _build_units(converter: Any) -> list[str]:
+    """The ids the build converts, one task each.
+
+    ``converter.build_units()`` when the converter has it (a hook added after
+    ``datasets()``; older converters do not), else ``converter.datasets()``.
+    """
+    hook: Any = getattr(converter, "build_units", None)
+    return list(converter.datasets() if hook is None else hook())
+
+
+def _unit_of(converter: Any, dataset_id: str, units: list[str]) -> str:
+    """The build unit that writes ``dataset_id``.
+
+    An id that already is a unit stays itself without asking the converter;
+    otherwise ``converter.build_unit_of(dataset_id)`` when it has it, else the
+    id itself (a converter without the hook builds each dataset on its own).
+    """
+    if dataset_id in units:
+        return dataset_id
+    hook: Any = getattr(converter, "build_unit_of", None)
+    return dataset_id if hook is None else str(hook(dataset_id))
 
 
 def _run(
