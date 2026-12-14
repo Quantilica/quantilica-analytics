@@ -450,6 +450,136 @@ def test_coordinates_that_are_not_numbers_are_unrepairable_not_empty(shapely, ge
     assert result.wkb is None
 
 
+@pytest.mark.parametrize(
+    "geom",
+    [
+        # a boolean next to numbers: numpy would promote it to 1/0 and the
+        # geometry would be invented
+        {"type": "LineString", "coordinates": [[0, True], [1, 0]]},
+        {"type": "LineString", "coordinates": [[0.5, True], [1.5, 0.0]]},
+        {"type": "LineString", "coordinates": [[0, 0], [False, 1]]},
+        {"type": "Point", "coordinates": [True, 1]},
+        {"type": "Point", "coordinates": [1.5, True]},
+        {
+            "type": "Polygon",
+            "coordinates": [[[0, 0], [1, 0], [1, True], [0, 1], [0, 0]]],
+        },
+        {"type": "MultiPoint", "coordinates": [[0, 0], [1, True], [2, 2]]},
+        {
+            "type": "MultiLineString",
+            "coordinates": [[[0, 0], [1, 1]], [[2, True], [3, 3]]],
+        },
+        {
+            "type": "MultiPolygon",
+            "coordinates": [[SQUARE], [[[5, 5], [6, 5], [6, True], [5, 6], [5, 5]]]],
+        },
+        # a boolean in the X of a later position, next to a Z that is dropped
+        {"type": "LineString", "coordinates": [[0, 0, 1], [1, 1, 1], [True, 2, 1]]},
+    ],
+    ids=[
+        "line-int",
+        "line-float",
+        "line-first-position",
+        "point-x",
+        "point-y",
+        "polygon",
+        "multipoint",
+        "multiline",
+        "multipolygon",
+        "line-xyz",
+    ],
+)
+def test_boolean_mixed_with_numbers_is_unrepairable(shapely, geom):
+    result = sanitize_geometry(geom)
+
+    assert result.status == GEOMETRY_STATUS_UNREPAIRABLE
+    assert result.wkb is None
+    assert result.bbox == (None, None, None, None)
+    # the plain writer reads True as 1.0, so the source can still be recovered
+    assert result.original_wkb == geometry_to_wkb(geom)
+
+
+def test_numpy_boolean_mixed_with_numbers_is_unrepairable(shapely):
+    np = pytest.importorskip("numpy")
+    geoms = [
+        {"type": "LineString", "coordinates": [[0, np.True_], [1, 0]]},
+        {"type": "LineString", "coordinates": [[np.float64(0.5), np.True_], [1.5, 0]]},
+        {
+            "type": "Polygon",
+            "coordinates": [[[0, 0], [1, 0], [1, np.False_], [0, 1], [0, 0]]],
+        },
+        {"type": "MultiPoint", "coordinates": [[0, 0], [np.True_, 1]]},
+        {"type": "Point", "coordinates": np.array([True, False])},
+    ]
+    for geom in geoms:
+        assert sanitize_geometry(geom).status == GEOMETRY_STATUS_UNREPAIRABLE
+
+
+def test_boolean_in_z_is_dropped_with_the_z(shapely):
+    # only X and Y are read; what sits in Z or M never reaches the geometry
+    geom = {"type": "LineString", "coordinates": [[0, 0, True], [1, 1, False]]}
+
+    result = sanitize_geometry(geom)
+
+    assert result.status == GEOMETRY_STATUS_VALID
+    assert result.wkb == geometry_to_wkb(geom)
+
+
+def test_empty_shell_with_non_empty_holes_is_unrepairable(shapely):
+    hole = [[1, 1], [2, 1], [2, 2], [1, 1]]
+    geom = {"type": "Polygon", "coordinates": [[], hole]}
+
+    result = sanitize_geometry(geom)
+
+    # the hole must not become the feature: the area it excludes is not a polygon
+    assert result.status == GEOMETRY_STATUS_UNREPAIRABLE
+    assert result.wkb is None
+    assert result.bbox == (None, None, None, None)
+    assert result.original_wkb == geometry_to_wkb(geom)
+
+
+def test_empty_shell_in_one_part_of_a_multipolygon_is_unrepairable(shapely):
+    hole = [[1, 1], [2, 1], [2, 2], [1, 1]]
+    geom = {
+        "type": "MultiPolygon",
+        "coordinates": [[SQUARE], [[], hole]],
+    }
+
+    result = sanitize_geometry(geom)
+
+    assert result.status == GEOMETRY_STATUS_UNREPAIRABLE
+    assert result.wkb is None
+
+
+def test_empty_rings_alone_are_still_empty_and_empty_holes_still_dropped(shapely):
+    assert sanitize_geometry({"type": "Polygon", "coordinates": [[], []]}).status == (
+        GEOMETRY_STATUS_EMPTY
+    )
+    geom = {"type": "Polygon", "coordinates": [SQUARE, [], []]}
+    result = sanitize_geometry(geom)
+    assert result.status == GEOMETRY_STATUS_REPAIRED
+    assert _wkb_geom(shapely, result.wkb).area == pytest.approx(4.0)
+
+
+def test_empty_shell_with_holes_through_extract(shapely):
+    hole = [[1, 1], [2, 1], [2, 2], [1, 1]]
+    df = extract_wkb_and_bbox(
+        [_feature(1, {"type": "Polygon", "coordinates": [[], hole]})], make_valid=True
+    )
+
+    assert df[GEOMETRY_STATUS_COLUMN].to_list() == [GEOMETRY_STATUS_UNREPAIRABLE]
+    assert df[GEOMETRY_WKB_COLUMN].to_list() == [None]
+    assert df[GEOMETRY_ORIGINAL_WKB_COLUMN][0] is not None
+
+
+def test_empty_numpy_point_is_empty_like_an_empty_list(shapely):
+    np = pytest.importorskip("numpy")
+
+    result = sanitize_geometry({"type": "Point", "coordinates": np.array([])})
+
+    assert result == SanitizedGeometry(GEOMETRY_STATUS_EMPTY)
+
+
 def test_unrepairable_non_numbers_keep_the_original_when_it_can_be_written(shapely):
     # the plain writer reads "1.5" as a float, so there is an original to keep
     result = sanitize_geometry({"type": "Point", "coordinates": ["1.5", "2.5"]})

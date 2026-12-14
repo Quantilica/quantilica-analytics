@@ -467,15 +467,6 @@ def _import_shapely() -> Any:
     return shapely
 
 
-def _to_float(value: Any) -> float:
-    if isinstance(value, bool) or not isinstance(value, (numbers.Real, Decimal)):
-        raise ValueError(f"coordinate is not a number: {value!r}")
-    try:
-        return float(value)
-    except OverflowError:
-        raise ValueError(f"coordinate out of range: {value!r}") from None
-
-
 def _normalize_positions(seq: Any) -> list[list[float]]:
     """A sequence of GeoJSON positions as ``[[x, y], ...]`` of finite floats.
 
@@ -483,6 +474,10 @@ def _normalize_positions(seq: Any) -> list[list[float]]:
     closed in XY but not in XYZ is closed. Accepts ints, floats, ``Decimal`` and
     numpy numbers; anything else (strings, booleans, ``None``) and any NaN or
     infinity raise ``ValueError``.
+
+    The items are looked at as Python objects before any conversion: numpy
+    promotes a ``True`` that sits next to numbers to ``1``, and the geometry
+    would be invented from it.
     """
     import numpy as np  # shapely requires it
 
@@ -490,17 +485,27 @@ def _normalize_positions(seq: Any) -> list[list[float]]:
         raise ValueError("coordinates must be a sequence of positions")
     if len(seq) == 0:
         return []
-    try:
-        arr: Any = np.asarray(seq)
-    except ValueError:  # positions of different sizes (XY next to XYZ)
-        arr = np.asarray([pos[:2] for pos in seq])
-    if arr.dtype.kind == "O":  # Decimal, numbers of mixed kinds, or not numbers
-        arr = np.array([_to_float(v) for v in arr.ravel()]).reshape(arr.shape)
-    elif arr.dtype.kind not in "iuf":
-        raise ValueError(f"coordinates must be numbers, got {arr.dtype}")
+    check_types = True
+    if isinstance(seq, np.ndarray) and seq.dtype.kind in "iuf":
+        arr: Any = seq
+        check_types = False
+    else:
+        arr = np.asarray(seq, dtype=object)
+        if arr.ndim != 2:  # positions of different sizes (XY next to XYZ)
+            arr = np.asarray([pos[:2] for pos in seq], dtype=object)
     if arr.ndim != 2 or arr.shape[1] < 2:
         raise ValueError("each position needs at least x and y")
-    xy = arr[:, :2].astype(np.float64)
+    xy = arr[:, :2]  # Z and M are not looked at: they are dropped
+    if check_types:
+        for kind in set(map(type, xy.ravel().tolist())):
+            if issubclass(kind, (bool, np.bool_)) or not issubclass(
+                kind, (numbers.Real, Decimal)
+            ):
+                raise ValueError(f"coordinates must be numbers, got {kind.__name__}")
+    try:
+        xy = xy.astype(np.float64)
+    except OverflowError:
+        raise ValueError("coordinate out of range") from None
     if not np.isfinite(xy).all():
         raise ValueError("coordinates must be finite")
     return xy.tolist()
@@ -545,12 +550,17 @@ def _has_positions(coords: Any) -> bool:
 
 
 def _close_polygon(rings: Any) -> tuple[list[Any] | None, bool]:
-    """Polygon rings without empty rings and with every ring closed.
+    """Polygon rings without empty holes and with every ring closed.
 
     Returns the rings (``None`` if no ring is left) and whether anything was
-    changed. GEOS closes an open ring silently on read, so the repair is done
-    here, where it can be told apart from a geometry that was already valid.
+    changed. Raises ``ValueError`` for an empty shell with non-empty holes. GEOS
+    closes an open ring silently on read, so the repair is done here, where it
+    can be told apart from a geometry that was already valid.
     """
+    if rings and not rings[0] and any(rings[1:]):
+        # an empty hole is nothing, but holes without a shell would be taken
+        # for the polygon: the area they exclude must not become the feature
+        raise ValueError("polygon with an empty shell and non-empty holes")
     changed = False
     out: list[Any] = []
     for ring in rings:
@@ -643,8 +653,9 @@ def sanitize_geometry(geom: Mapping[str, Any] | None) -> SanitizedGeometry:
       coordenada (``[]``) é ``vazia``. As duas saem sem WKB e sem bbox.
     - Geometria que já é válida sai igual, ``valida`` (o WKB é o mesmo de
       :func:`geometry_to_wkb`) e sem WKB original.
-    - Um anel aberto é fechado repetindo o primeiro ponto, e anéis vazios são
-      descartados: ``reparada``.
+    - Um anel aberto é fechado repetindo o primeiro ponto, e buracos vazios são
+      descartados: ``reparada``. Um contorno vazio com buracos não vazios é
+      ``irreparavel`` (a área que os buracos excluem não pode virar a feição).
     - Uma geometria inválida passa pelo ``make_valid``: ``reparada``. Um
       polígono pode virar multipolígono (a gravata borboleta vira dois
       triângulos). O resultado mantém a dimensão da entrada: o que colapsa (um
@@ -662,7 +673,8 @@ def sanitize_geometry(geom: Mapping[str, Any] | None) -> SanitizedGeometry:
     :func:`extract_wkb_and_bbox`). Só X e Y valem: Z e M são descartados antes
     de qualquer verificação, como em :func:`geometry_to_wkb`, de modo que um
     anel fechado em XY mas não em XYZ conta como fechado. O WKB não carrega
-    SRID.
+    SRID. Coordenadas em escala extrema (da ordem de 1e300) podem sair
+    ``irreparavel`` por limitação do GEOS.
 
     Args:
         geom (Mapping | None): Geometria GeoJSON (``type`` e ``coordinates``).
@@ -685,7 +697,10 @@ def sanitize_geometry(geom: Mapping[str, Any] | None) -> SanitizedGeometry:
     coords = geom.get("coordinates")
     if coords is None:
         return SanitizedGeometry(GEOMETRY_STATUS_MISSING)
-    if gtype == "Point" and isinstance(coords, (list, tuple)) and not coords:
+    if gtype == "Point" and (
+        (isinstance(coords, (list, tuple)) and not coords)
+        or getattr(coords, "size", 1) == 0  # an empty numpy array
+    ):
         return SanitizedGeometry(GEOMETRY_STATUS_EMPTY)
 
     try:
