@@ -4,15 +4,19 @@ Provides the module-level contracts for the ``dim_geo`` and ``dim_uf``
 datasets, IBGE municipality code converters between 6 and 7 digit forms
 (checked digit per IBGE Módulo 10), accessors for the bundled
 municipality dimension, and helpers for converting GeoJSON geometry to WKB
-and extracting bounding boxes for the Lake.
+(optionally repairing invalid geometry, like ``ST_MakeValid``) and extracting
+bounding boxes for the Lake.
 """
 
 from __future__ import annotations
 
 import json
+import logging
+import math
 import re
 import struct
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
@@ -24,8 +28,17 @@ __all__ = [
     "BBOX_COLUMNS",
     "DIM_GEO_CONTRACT",
     "DIM_UF_CONTRACT",
+    "GEOMETRY_ORIGINAL_WKB_COLUMN",
+    "GEOMETRY_STATUSES",
+    "GEOMETRY_STATUS_COLUMN",
+    "GEOMETRY_STATUS_EMPTY",
+    "GEOMETRY_STATUS_MISSING",
+    "GEOMETRY_STATUS_REPAIRED",
+    "GEOMETRY_STATUS_UNREPAIRABLE",
+    "GEOMETRY_STATUS_VALID",
     "GEOMETRY_WKB_COLUMN",
     "IBGE_DV_EXCEPTIONS",
+    "SanitizedGeometry",
     "calc_ibge_dv",
     "extract_wkb_and_bbox",
     "geometry_to_wkb",
@@ -33,7 +46,10 @@ __all__ = [
     "get_dim_uf",
     "mun_6_to_7",
     "mun_7_to_6",
+    "sanitize_geometry",
 ]
+
+logger = logging.getLogger(__name__)
 
 IBGE_DV_EXCEPTIONS: frozenset[int] = frozenset(
     {2201919, 2201988, 2202251, 2611533, 3117836, 3152131, 4305871, 5203939, 5203962}
@@ -224,6 +240,43 @@ GEOMETRY_WKB_COLUMN = "geom_wkb"
 BBOX_COLUMNS = ("bbox_minx", "bbox_miny", "bbox_maxx", "bbox_maxy")
 """Nomes canônicos das colunas escalares de bounding box no Lake."""
 
+GEOMETRY_STATUS_COLUMN = "geom_status"
+"""Coluna de texto com o resultado do saneamento (``make_valid=True``)."""
+
+GEOMETRY_ORIGINAL_WKB_COLUMN = "geom_wkb_original"
+"""Coluna binária com o WKB da geometria como veio da fonte.
+
+Só é preenchida nas feições que o saneamento alterou (``reparada``) ou não
+conseguiu reparar (``irreparavel``); é nula nas demais.
+"""
+
+GEOMETRY_STATUS_VALID = "valida"
+"""A geometria já era válida e saiu sem alteração."""
+
+GEOMETRY_STATUS_REPAIRED = "reparada"
+"""A geometria era inválida (ou tinha anel aberto) e foi reparada."""
+
+GEOMETRY_STATUS_EMPTY = "vazia"
+"""A fonte trouxe a geometria sem nenhuma coordenada."""
+
+GEOMETRY_STATUS_MISSING = "ausente"
+"""A feição não tem geometria (``null``, sem ``coordinates``)."""
+
+GEOMETRY_STATUS_UNREPAIRABLE = "irreparavel"
+"""Não saiu geometria utilizável: tipo não suportado, coordenadas malformadas
+ou não finitas, ou uma geometria que colapsa (um polígono de área zero)."""
+
+GEOMETRY_STATUSES = frozenset(
+    {
+        GEOMETRY_STATUS_VALID,
+        GEOMETRY_STATUS_REPAIRED,
+        GEOMETRY_STATUS_EMPTY,
+        GEOMETRY_STATUS_MISSING,
+        GEOMETRY_STATUS_UNREPAIRABLE,
+    }
+)
+"""Os valores possíveis de :data:`GEOMETRY_STATUS_COLUMN`."""
+
 
 def _coord_to_wkb_point(coords: list[Any] | tuple[Any, ...]) -> bytes:
     return struct.pack("<BIdd", 1, 1, float(coords[0]), float(coords[1]))
@@ -266,12 +319,23 @@ def _coords_to_wkb_multipolygon(polys: list[Any]) -> bytes:
     return b"".join(parts)
 
 
-def geometry_to_wkb(geom: Mapping[str, Any] | None) -> bytes | None:
+def geometry_to_wkb(
+    geom: Mapping[str, Any] | None, *, make_valid: bool = False
+) -> bytes | None:
     """Converte um dicionário de geometria GeoJSON para bytes WKB (little-endian).
 
     Suporta Point, LineString, Polygon, MultiPoint, MultiLineString, MultiPolygon.
     Retorna None se a geometria for nula, inválida ou de tipo não suportado.
+
+    Por padrão as coordenadas são gravadas como vieram: um polígono com
+    auto-interseção ou com anel aberto sai como está. Com ``make_valid=True`` a
+    geometria é saneada antes (ver :func:`sanitize_geometry`) e o resultado é o
+    WKB da geometria reparada, ou ``None`` se não há geometria utilizável
+    (feição sem geometria, vazia ou irreparável). Exige ``shapely``, do extra
+    ``quantilica-analytics[geo]``.
     """
+    if make_valid:
+        return sanitize_geometry(geom).wkb
     if not geom or not isinstance(geom, Mapping):
         return None
     gtype = str(geom.get("type", "")).strip()
@@ -322,6 +386,219 @@ def _calc_bbox(
     xs = [p[0] for p in pts]
     ys = [p[1] for p in pts]
     return (min(xs), min(ys), max(xs), max(ys))
+
+
+# --- Saneamento de geometria (equivalente ao ST_MakeValid) ---
+
+_NO_BBOX: tuple[None, None, None, None] = (None, None, None, None)
+
+_GEOJSON_TYPES = frozenset(
+    {
+        "Point",
+        "MultiPoint",
+        "LineString",
+        "MultiLineString",
+        "Polygon",
+        "MultiPolygon",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SanitizedGeometry:
+    """Resultado de :func:`sanitize_geometry` para uma geometria.
+
+    Attributes:
+        status (str): Um de :data:`GEOMETRY_STATUSES`.
+        wkb (bytes | None): WKB (little-endian, 2D, sem SRID) da geometria final.
+            Nulo quando não há geometria utilizável (``ausente``, ``vazia`` e
+            ``irreparavel``).
+        original_wkb (bytes | None): WKB da geometria como veio da fonte; só
+            preenchido em ``reparada`` e ``irreparavel``, para que o dado
+            original continue recuperável. Um anel aberto sai aberto aqui.
+        bbox (tuple): ``(minx, miny, maxx, maxy)`` da geometria final, ou
+            quatro ``None`` quando ``wkb`` é nulo.
+    """
+
+    status: str
+    wkb: bytes | None = None
+    original_wkb: bytes | None = None
+    bbox: tuple[float | None, float | None, float | None, float | None] = _NO_BBOX
+
+
+def _import_shapely() -> Any:
+    try:
+        # extra opcional "geo" (vem com o geopandas)
+        import shapely  # pyright: ignore[reportMissingModuleSource]
+        import shapely.geometry  # noqa: F401  # pyright: ignore[reportMissingModuleSource]
+    except ImportError:
+        raise ImportError(
+            "repairing geometries (make_valid=True) needs shapely; install it "
+            "with `uv add 'quantilica-analytics[geo]'`"
+        ) from None
+    return shapely
+
+
+def _has_positions(coords: Any) -> bool:
+    """True when the GeoJSON coordinates tree holds at least one position."""
+    if not isinstance(coords, (list, tuple)):
+        return False
+    if coords and isinstance(coords[0], (int, float)):
+        return True
+    return any(_has_positions(c) for c in coords)
+
+
+def _close_polygon(rings: Any) -> tuple[list[Any] | None, bool]:
+    """Polygon rings without empty rings and with every ring closed.
+
+    Returns the rings (``None`` if no ring is left) and whether anything was
+    changed. GEOS closes an open ring silently on read, so the repair is done
+    here, where it can be told apart from a geometry that was already valid.
+    """
+    changed = False
+    out: list[Any] = []
+    for ring in rings:
+        if not ring:
+            changed = True
+            continue
+        if list(ring[0][:2]) != list(ring[-1][:2]):
+            ring = [*ring, ring[0]]
+            changed = True
+        out.append(ring)
+    return (out or None), changed
+
+
+def _close_rings(gtype: str, coords: Any) -> tuple[Any, bool]:
+    if gtype == "Polygon":
+        return _close_polygon(coords)
+    if gtype == "MultiPolygon":
+        polygons: list[Any] = []
+        changed = False
+        for rings in coords:
+            fixed, ring_changed = _close_polygon(rings)
+            changed = changed or ring_changed
+            if fixed is None:
+                changed = True
+            else:
+                polygons.append(fixed)
+        return (polygons or None), changed
+    return coords, False
+
+
+def _make_valid(shapely: Any, geom: Any) -> Any:
+    """GEOS ``MakeValid`` as PostGIS's ``method=structure keepcollapsed=false``.
+
+    ``structure`` repairs a polygon from the structure of its rings (holes are
+    subtracted from shells, overlapping parts are merged); the older
+    ``linework`` method nodes the rings and keeps every resulting face, so the
+    overlap of two parts is lost and a hole sticking out of its shell turns into
+    a polygon of its own. ``keep_collapsed=False`` drops what collapses (a
+    spike, a flat ring) instead of returning a collection with a line or a
+    point, so the result keeps the dimension of the input.
+    """
+    return shapely.make_valid(geom, method="structure", keep_collapsed=False)
+
+
+def _to_wkb(shapely: Any, geom: Any) -> bytes:
+    return shapely.to_wkb(geom, output_dimension=2, byte_order=1, include_srid=False)
+
+
+def _original_wkb(geom: Mapping[str, Any]) -> bytes | None:
+    """WKB of the geometry exactly as given; ``None`` if even that cannot be built."""
+    try:
+        return geometry_to_wkb(geom)
+    except (TypeError, ValueError, IndexError, KeyError):
+        return None
+
+
+def sanitize_geometry(geom: Mapping[str, Any] | None) -> SanitizedGeometry:
+    """Sanea uma geometria GeoJSON no estilo do ``ST_MakeValid`` do PostGIS e do DuckDB.
+
+    Bases cadastrais e de limites trazem polígonos que bancos espaciais e
+    funções de área ou interseção rejeitam: auto-interseção ("gravata
+    borboleta"), anel aberto, buraco que sai do contorno, multipolígono com
+    partes sobrepostas. O saneamento usa o ``make_valid`` do ``shapely`` (GEOS),
+    método ``structure`` sem manter o que colapsa, o equivalente de
+    ``ST_MakeValid(geom, 'method=structure keepcollapsed=false')`` do PostGIS
+    (3.2 ou mais novo). Devolve o WKB da geometria reparada, o WKB original
+    (para o dado de origem continuar recuperável) e a bounding box da geometria
+    final.
+
+    O método ``structure`` e não o ``linework`` (o padrão do ``ST_MakeValid``)
+    porque, em cadastros de imóveis, o ``linework`` perde a sobreposição de duas
+    partes de um multipolígono (dois quadrados de área 4 que se sobrepõem numa
+    área 1 dão área 6, não 7) e vira polígono avulso o buraco que sai do
+    contorno; o ``structure`` junta as partes e recorta o buraco no contorno.
+
+    Regras:
+
+    - Geometria nula ou sem ``coordinates`` é ``ausente``; sem nenhuma
+      coordenada (``[]``) é ``vazia``. As duas saem sem WKB e sem bbox.
+    - Geometria que já é válida sai igual, ``valida`` (o WKB é o mesmo de
+      :func:`geometry_to_wkb`) e sem WKB original.
+    - Um anel aberto é fechado repetindo o primeiro ponto, e anéis vazios são
+      descartados: ``reparada``.
+    - Uma geometria inválida passa pelo ``make_valid``: ``reparada``. Um
+      polígono pode virar multipolígono (a gravata borboleta vira dois
+      triângulos). O resultado mantém a dimensão da entrada: o que colapsa (um
+      espinho do anel, uma parte sem área) é descartado, não vira linha ou
+      ponto.
+    - Tipo não suportado (incluindo ``GeometryCollection``), coordenadas
+      malformadas ou não finitas, anel com menos de 4 pontos e geometria que
+      colapsa por inteiro são ``irreparavel``: sem WKB nem bbox, com o WKB
+      original quando ele pode ser montado. Nenhum desses casos levanta erro.
+
+    A geometria é lida no CRS em que está (a reprojeção é anterior, em
+    :func:`extract_wkb_and_bbox`), e as coordenadas Z são descartadas, como em
+    :func:`geometry_to_wkb`. O WKB não carrega SRID.
+
+    Args:
+        geom (Mapping | None): Geometria GeoJSON (``type`` e ``coordinates``).
+
+    Returns:
+        SanitizedGeometry: Status, WKB final, WKB original e bbox.
+
+    Raises:
+        ImportError: Se o ``shapely`` não estiver instalado (extra ``geo``).
+    """
+    shapely = _import_shapely()  # always, so the error does not depend on the data
+    if not geom or not isinstance(geom, Mapping):
+        return SanitizedGeometry(GEOMETRY_STATUS_MISSING)
+    gtype = str(geom.get("type", "")).strip()
+    if gtype not in _GEOJSON_TYPES:
+        return SanitizedGeometry(
+            GEOMETRY_STATUS_UNREPAIRABLE, original_wkb=_original_wkb(geom)
+        )
+    coords = geom.get("coordinates")
+    if coords is None:
+        return SanitizedGeometry(GEOMETRY_STATUS_MISSING)
+    if not _has_positions(coords):
+        return SanitizedGeometry(GEOMETRY_STATUS_EMPTY)
+
+    try:
+        fixed, closed = _close_rings(gtype, coords)
+        if fixed is None:
+            return SanitizedGeometry(GEOMETRY_STATUS_EMPTY)
+        shp = shapely.geometry.shape({"type": gtype, "coordinates": fixed})
+        if not all(math.isfinite(v) for v in shp.bounds):
+            raise ValueError("non-finite coordinates")
+        if shp.is_valid and not closed:
+            return SanitizedGeometry(
+                GEOMETRY_STATUS_VALID, _to_wkb(shapely, shp), None, shp.bounds
+            )
+        final = shp if shp.is_valid else _make_valid(shapely, shp)
+        if final.is_empty or not final.is_valid:
+            raise ValueError("geometry collapses when repaired")
+        return SanitizedGeometry(
+            GEOMETRY_STATUS_REPAIRED,
+            _to_wkb(shapely, final),
+            _original_wkb(geom),
+            final.bounds,
+        )
+    except Exception:  # any malformed input must not abort a whole conversion
+        return SanitizedGeometry(
+            GEOMETRY_STATUS_UNREPAIRABLE, original_wkb=_original_wkb(geom)
+        )
 
 
 _VECTOR_SUFFIXES = frozenset(
@@ -425,6 +702,7 @@ def extract_wkb_and_bbox(
     *,
     target_epsg: int = 4674,
     source_epsg: int | None = None,
+    make_valid: bool = False,
 ) -> pl.DataFrame:
     """Extrai feições para DataFrame com geom_wkb e colunas escalares de BBox.
 
@@ -441,8 +719,27 @@ def extract_wkb_and_bbox(
     do arquivo vetorial; senão WGS 84 (4326, o padrão do GeoJSON). Quando os dois
     coincidem (4326 e 4674, WGS 84 e SIRGAS 2000, contam como o mesmo), nada é
     reprojetado; nos demais casos a reprojeção usa ``pyproj`` e, se ele não
-    estiver instalado, levanta ``ImportError`` explicando como instalar.
+    estiver instalado, levanta ``ImportError`` explicando como instalar. O WKB
+    não carrega SRID: o CRS da coluna é ``target_epsg`` e quem grava o Lake o
+    registra nos metadados.
+
+    Por padrão a geometria é gravada como veio (``geom_wkb`` e as quatro colunas
+    de bbox). Com ``make_valid=True`` cada geometria é saneada depois da
+    reprojeção, pelo equivalente do ``ST_MakeValid`` (:func:`sanitize_geometry`,
+    que exige ``shapely``, do extra ``geo``), e o resultado ganha duas colunas:
+
+    - ``geom_status``: ``valida``, ``reparada``, ``vazia``, ``ausente`` ou
+      ``irreparavel`` (ver :data:`GEOMETRY_STATUSES`);
+    - ``geom_wkb_original``: o WKB da fonte, só nas feições ``reparada`` e
+      ``irreparavel`` (nulo nas outras), para o dado original continuar
+      recuperável.
+
+    ``geom_wkb`` e o bbox descrevem a geometria final; ficam nulos quando não
+    há geometria utilizável (``ausente``, ``vazia`` e ``irreparavel``). O resumo
+    do saneamento sai no log (``warning`` se houver feição irreparável).
     """
+    if make_valid:
+        _import_shapely()  # fail before reading anything if it is not installed
     feature_list: list[dict[str, Any]] = []
     file_source_epsg: int | None = None
     vector = False
@@ -472,6 +769,7 @@ def extract_wkb_and_bbox(
             transformer = _make_transformer(src_epsg, target_epsg)
 
     rows: list[dict[str, Any]] = []
+    status_counts: dict[str, int] = {}
     for feat in feature_list:
         if not isinstance(feat, dict):
             continue
@@ -479,25 +777,57 @@ def extract_wkb_and_bbox(
         geom = feat.get("geometry")
         if transformer is not None:
             geom = _reproject_geometry(geom, transformer)
-        wkb = geometry_to_wkb(geom)
-        minx, miny, maxx, maxy = _calc_bbox(geom)
+        if make_valid:
+            clean = sanitize_geometry(geom)
+            status_counts[clean.status] = status_counts.get(clean.status, 0) + 1
+            wkb = clean.wkb
+            minx, miny, maxx, maxy = clean.bbox
+        else:
+            wkb = geometry_to_wkb(geom)
+            minx, miny, maxx, maxy = _calc_bbox(geom)
 
         props[GEOMETRY_WKB_COLUMN] = wkb
         props[BBOX_COLUMNS[0]] = minx
         props[BBOX_COLUMNS[1]] = miny
         props[BBOX_COLUMNS[2]] = maxx
         props[BBOX_COLUMNS[3]] = maxy
+        if make_valid:
+            props[GEOMETRY_STATUS_COLUMN] = clean.status
+            props[GEOMETRY_ORIGINAL_WKB_COLUMN] = clean.original_wkb
         rows.append(props)
 
+    if make_valid:
+        _log_sanitize_summary(status_counts)
+
+    # The geometry columns are typed up front: inferring them from the first rows
+    # fails (or gives a null dtype) when those rows have no geometry.
+    schema: dict[str, Any] = {
+        GEOMETRY_WKB_COLUMN: pl.Binary,
+        BBOX_COLUMNS[0]: pl.Float64,
+        BBOX_COLUMNS[1]: pl.Float64,
+        BBOX_COLUMNS[2]: pl.Float64,
+        BBOX_COLUMNS[3]: pl.Float64,
+    }
+    if make_valid:
+        schema[GEOMETRY_STATUS_COLUMN] = pl.String
+        schema[GEOMETRY_ORIGINAL_WKB_COLUMN] = pl.Binary
+
     if not rows:
-        schema = {
-            GEOMETRY_WKB_COLUMN: pl.Binary,
-            BBOX_COLUMNS[0]: pl.Float64,
-            BBOX_COLUMNS[1]: pl.Float64,
-            BBOX_COLUMNS[2]: pl.Float64,
-            BBOX_COLUMNS[3]: pl.Float64,
-        }
         return pl.DataFrame(schema=schema)
 
-    df = pl.DataFrame(rows)
-    return df
+    return pl.DataFrame(rows, schema_overrides=schema)
+
+
+def _log_sanitize_summary(counts: Mapping[str, int]) -> None:
+    changed = {
+        status: n
+        for status, n in counts.items()
+        if n and status != GEOMETRY_STATUS_VALID
+    }
+    if not changed:
+        return
+    total = sum(counts.values())
+    detail = ", ".join(f"{n} {status}" for status, n in sorted(changed.items()))
+    unrepairable = counts.get(GEOMETRY_STATUS_UNREPAIRABLE, 0)
+    level = logging.WARNING if unrepairable else logging.INFO
+    logger.log(level, "make_valid: %d feições, das quais %s", total, detail)

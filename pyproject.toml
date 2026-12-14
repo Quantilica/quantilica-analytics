@@ -41,7 +41,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Reprojeção e leitura de shapefile/GeoPackage em geo.extract_wkb_and_bbox().
+# Reprojeção, leitura de shapefile/GeoPackage e saneamento de geometria
+# (make_valid) em geo.extract_wkb_and_bbox().
 geo = [
     "geopandas>=1.0",
     "pyogrio>=0.9",
@@ -50,6 +51,9 @@ geo = [
     "pyproj>=3.6.1",
     "pyproj>=3.7.0; python_version >= '3.13'",
     "pyproj>=3.7.2; python_version >= '3.14'",
+    # make_valid(method="structure") pede o shapely 2.1.
+    "shapely>=2.1.0",
+    "shapely>=2.1.2; python_version >= '3.14'",
 ]
 
 [project.urls]
