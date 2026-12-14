@@ -46,7 +46,8 @@ Motor do lake Hive em Parquet.
 - `lake_publish`: marcador de atualização, manifesto do build e arquivo de estado.
 
 ### 5. `quantilica.analytics.geo`
-Dimensões geográficas canônicas (`get_dim_geo`, `get_dim_uf`), conversão de código de município IBGE entre 6 e 7 dígitos e utilitários de geometria (WKB e bbox; o extra `geo` traz geopandas, pyogrio e pyproj).
+Dimensões geográficas canônicas (`get_dim_geo`, `get_dim_uf`), conversão de código de município IBGE entre 6 e 7 dígitos e utilitários de geometria (WKB e bbox; o extra `geo` traz geopandas, pyogrio, pyproj e shapely).
+`extract_wkb_and_bbox(..., make_valid=True)` sanea polígonos inválidos (auto-interseção, anel aberto, partes sobrepostas) no estilo do `ST_MakeValid`, mantém o WKB original das feições alteradas (`geom_wkb_original`) e registra o resultado em `geom_status`.
 
 ## Benefícios
 
@@ -62,7 +63,7 @@ O `quantilica-analytics` **não está no PyPI**: é distribuído pelo índice es
 uv add quantilica-analytics --index https://index.quantilica.com/simple/
 ```
 
-As dependências (`quantilica-core`, `polars`, `pyarrow`, `duckdb`) vêm do PyPI. Para reprojeção e leitura de shapefile/GeoPackage, use o extra `geo`:
+As dependências (`quantilica-core`, `polars`, `pyarrow`, `duckdb`) vêm do PyPI. Para reprojeção, leitura de shapefile/GeoPackage e saneamento de geometria, use o extra `geo`:
 
 ```bash
 uv add "quantilica-analytics[geo]" --index https://index.quantilica.com/simple/
