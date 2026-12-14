@@ -507,12 +507,12 @@ def _original_wkb(geom: Mapping[str, Any]) -> bytes | None:
     """WKB of the geometry exactly as given; ``None`` if even that cannot be built."""
     try:
         return geometry_to_wkb(geom)
-    except (TypeError, ValueError, IndexError, KeyError):
+    except Exception:  # malformed coordinates of any kind: there is no original
         return None
 
 
 def sanitize_geometry(geom: Mapping[str, Any] | None) -> SanitizedGeometry:
-    """Sanea uma geometria GeoJSON no estilo do ``ST_MakeValid`` do PostGIS e do DuckDB.
+    """Sanea uma geometria GeoJSON no estilo do ``ST_MakeValid`` do PostGIS.
 
     Bases cadastrais e de limites trazem polígonos que bancos espaciais e
     funções de área ou interseção rejeitam: auto-interseção ("gravata
@@ -572,6 +572,10 @@ def sanitize_geometry(geom: Mapping[str, Any] | None) -> SanitizedGeometry:
     coords = geom.get("coordinates")
     if coords is None:
         return SanitizedGeometry(GEOMETRY_STATUS_MISSING)
+    if not isinstance(coords, (list, tuple)):
+        return SanitizedGeometry(
+            GEOMETRY_STATUS_UNREPAIRABLE, original_wkb=_original_wkb(geom)
+        )
     if not _has_positions(coords):
         return SanitizedGeometry(GEOMETRY_STATUS_EMPTY)
 

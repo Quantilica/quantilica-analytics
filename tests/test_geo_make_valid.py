@@ -312,6 +312,9 @@ def test_missing_and_empty_geometries_have_no_wkb_and_no_bbox(shapely, geom, sta
         {"type": "Point", "coordinates": [float("inf"), 1.0]},
         {"type": "Polygon", "coordinates": [[["a", "b"], [1, 1], [2, 2], ["a", "b"]]]},
         {"type": "Polygon", "coordinates": [[[0], [1], [2], [0]]]},
+        {"type": "Point", "coordinates": {"x": 1, "y": 2}},
+        {"type": "Polygon", "coordinates": "POLYGON ((0 0, 1 0, 1 1, 0 0))"},
+        {"type": "Point", "coordinates": [10**400, 1]},
         {"type": "GeometryCollection", "geometries": [POINT]},
         {"type": "GeometryCollection", "coordinates": [[0, 0]]},
         {"type": "Circle", "coordinates": [0, 0]},
@@ -601,6 +604,7 @@ def _write_vector(tmp_path: Path, name: str, driver: str, crs: str, geoms: list[
     return path
 
 
+@pytest.mark.filterwarnings("ignore:GeoSeries.notna:UserWarning")  # from pyogrio
 def test_geopackage_with_invalid_geometries(shapely, tmp_path):
     geoms = [
         shapely.geometry.shape(POLYGON),
