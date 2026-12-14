@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+## [0.20.0] - 2026-12-14
+
 ### Adicionado
 
 - `DatasetSpec.parallel` (padrão `True`): com `False`, o conversor por especificação lê o CSV com uma só thread (`LakeWriter.write_duckdb(parallel=False)`), o que o DuckDB exige para campo entre aspas com quebra de linha. Antes só quem chamava o `write_duckdb` direto podia pedir isso.
