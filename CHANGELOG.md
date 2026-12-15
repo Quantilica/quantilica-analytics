@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+## [0.21.0] - 2026-12-15
+
 ### Adicionado
 
 - **`lake_build`: ganchos opcionais do conversor `build_units()` e `build_unit_of(dataset_id)`.** O `datasets()` de um conversor pode listar saídas finas que uma só chamada de `convert` grava juntas (um grupo e as suas variantes, uma coleção e as suas tabelas). Sem o gancho, o build planeja uma tarefa por id do `datasets()`, e cada uma das variantes refaz o trabalho do grupo (escreve duas vezes com `force`, disputa a mesma pasta, infla os contadores e piora a ordem pelo tamanho). Agora:
