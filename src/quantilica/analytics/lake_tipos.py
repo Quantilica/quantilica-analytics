@@ -18,6 +18,18 @@ same rules, so that ``LakeWriter.write_duckdb`` (SQL over a CSV read as text) an
   becomes null and is counted (``quantilica.cast_nulls`` in the footer).
 * :func:`conform_polars` does it all for a Polars frame.
 
+Public API (stable, in ``__all__``; fetchers and ``infra/lake_paridade_tipos.py``
+rely on it, so a change of signature or of the rules is a breaking change and
+goes through the CHANGELOG): ``sql_clean(field, ident)``, ``sql_parse(field, c)``
+and ``sql_type(field)`` build DuckDB expressions (``sql_parse`` takes the text
+that ``sql_clean`` returns); ``polars_clean(field, col)`` and
+``polars_parse(field, c)`` are their Polars twins; ``match_columns``,
+``check_failures``, ``cast_report`` and ``conform_polars(data, contract,
+partition_keys=())`` (returning :class:`Conformed`) apply a whole contract.
+Everything with a leading underscore is internal. ``field`` is a
+:class:`~quantilica.analytics.schema.Field` of a typed contract (``tipo`` as a
+string, ``formato`` for dates and instants).
+
 Parsers (every one accepts only what it recognises; anything else is a failure,
 never a guess):
 
@@ -68,6 +80,7 @@ __all__ = [
     "Conformed",
     "Match",
     "TiposError",
+    "cast_report",
     "check_failures",
     "conform_polars",
     "match_columns",
@@ -75,6 +88,7 @@ __all__ = [
     "polars_parse",
     "sql_clean",
     "sql_parse",
+    "sql_type",
 ]
 
 TRIM_CHARS = " \t\r\n "

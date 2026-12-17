@@ -710,3 +710,16 @@ def test_formato_mmaaaa_no_contrato_e_na_mensagem() -> None:
     assert DataContract.from_toml(ok).fields[0].formato == "mmaaaa"
     with pytest.raises(ContratoInvalido, match="mmaaaa"):
         DataContract.from_toml(ok.replace("mmaaaa", "mmaa"))
+
+
+def test_api_publica_do_modulo_de_tipos() -> None:
+    publico = {
+        "Conformed", "Match", "TiposError", "cast_report", "check_failures",
+        "conform_polars", "match_columns", "polars_clean", "polars_parse",
+        "sql_clean", "sql_parse", "sql_type",
+    }  # fmt: skip
+    assert set(lake_tipos.__all__) == publico
+    assert all(callable(getattr(lake_tipos, n)) for n in publico)
+    f = _field("date", formato="mmaaaa")
+    assert lake_tipos.sql_type(f) == "DATE"
+    assert "regexp_matches" in lake_tipos.sql_parse(f, lake_tipos.sql_clean(f, "v"))

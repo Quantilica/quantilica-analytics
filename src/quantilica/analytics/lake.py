@@ -6121,7 +6121,17 @@ class DatasetSpec:
     rename: Mapping[str, str] = field(default_factory=dict)
     required: tuple[str, ...] = ()
     members: str | None = None
-    contract: DataContract | None = None
+    contract: DataContract | Callable[[], DataContract] | None = None
+    """Column contract of the dataset, or a function that builds it.
+
+    A :class:`DataContract` (Python or, typed, from :meth:`DataContract.from_toml`)
+    goes to ``write_duckdb``/``write_polars`` as ``contract=``, with its
+    semantics (header matched by ``nome_na_fonte``, ``colunas_extras``,
+    ``conformado``, cast failures, footer ``quantilica.contract.*``). A function
+    without arguments is called once per conversion run, so a fetcher can load
+    its TOML lazily (``lambda: DataContract.from_toml(path)``). ``None`` keeps
+    the untyped conversion.
+    """
     normalize: Callable[[Path], Iterable[bytes]] | None = None
     fallback: bool = True
     """Tolerate a wrong guess about the file.
@@ -6141,6 +6151,23 @@ class DatasetSpec:
     that span lines (a description with a line break, say); it is the same switch
     as :meth:`LakeWriter.write_duckdb`'s ``parallel``. Slower on large files.
     """
+
+    def resolved_contract(self) -> DataContract | None:
+        """The contract as an object: calls ``contract`` when it is a function."""
+        c = self.contract
+        if c is None or isinstance(c, DataContract):
+            return c
+        if not callable(c):
+            raise LakeError(
+                f"{self.dataset_id}: contract deve ser DataContract, função ou None"
+            )
+        built = c()
+        if not isinstance(built, DataContract):
+            raise LakeError(
+                f"{self.dataset_id}: a função de contract devolveu "
+                f"{type(built).__name__}, esperava DataContract"
+            )
+        return built
 
     @property
     def alias(self) -> str:
@@ -6242,6 +6269,10 @@ def _is_encoding_error(exc: Exception) -> bool:
     return any(hint in text for hint in _ENCODING_ERROR_HINTS)
 
 
+def _is_typed(contract: object) -> bool:
+    return isinstance(contract, DataContract) and contract.conformado
+
+
 def _convert_spec_file(
     writer: LakeWriter,
     spec: DatasetSpec,
@@ -6255,6 +6286,8 @@ def _convert_spec_file(
     that fails to decode (the sniff only sees the first 64 KB) is retried as
     Latin-1.
     """
+    if spec.contract is not None and not isinstance(spec.contract, DataContract):
+        spec = replace(spec, contract=spec.resolved_contract())
     detect = spec.encoding == "detect"
     enc = _detect_encoding(path, spec.members) if detect else spec.encoding
     candidates = [enc]
@@ -6323,6 +6356,9 @@ def _convert_spec_file_with(
         separator = spec.separator
         if spec.fallback:
             separator = _sniff_separator(path, codec, 0, separator)
+        # A typed contract parses text: type inference would lose leading zeros
+        # (``007``) and the sentinels before the contract sees them.
+        as_text = {"infer_schema": False} if _is_typed(spec.contract) else {}
         if codec in ("utf-8", "utf-8-sig"):
             return writer.write_polars(
                 pl.scan_csv(
@@ -6330,6 +6366,7 @@ def _convert_spec_file_with(
                     separator=separator,
                     encoding="utf8",
                     has_header=spec.header,
+                    **as_text,
                 ),
                 path,
                 partitions=partitions,
@@ -6343,6 +6380,7 @@ def _convert_spec_file_with(
                 separator=separator,
                 encoding=codec,
                 has_header=spec.header,
+                **as_text,
             )
         )
 
@@ -6458,6 +6496,12 @@ def convert_with_specs(
         return p.stem.lower().endswith("_layout") or p.name.lower() == "layout.txt"
 
     for spec in specs_to_run:
+        try:  # a function is called once per dataset, not once per file
+            spec = replace(spec, contract=spec.resolved_contract())
+        except Exception as exc:
+            first_line = (str(exc).strip().splitlines() or [repr(exc)])[0]
+            result.errors.append(f"{spec.dataset_id}: contrato: {first_line}")
+            continue
         # Locate files for this spec
         candidate_dirs = [input_dir / spec.dataset_id]
         if spec.alias != spec.dataset_id:

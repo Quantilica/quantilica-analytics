@@ -1,5 +1,6 @@
 """Unit tests for DatasetSpec, SpecLakeConverter, and convert_with_specs."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -277,3 +278,200 @@ def test_dataset_spec_parallel_false_le_campo_entre_aspas_com_quebra_de_linha(
         "primeira linha\nsegunda linha",
         "simples",
     ]
+
+
+# --- spec com contrato tipado (TOML) ----------------------------------------------
+
+_TOML_TIPADO = """
+[dataset]
+id = "titulos"
+contract_version = 3
+
+[[coluna]]
+nome = "data_vencimento"
+nome_na_fonte = ["Data Vencimento", "DT_VENC"]
+tipo = "date"
+formato = "dmy"
+sentinelas = ["-"]
+
+[[coluna]]
+nome = "competencia"
+nome_na_fonte = ["Mes"]
+tipo = "date"
+formato = "mmaaaa"
+
+[[coluna]]
+nome = "valor_unitario"
+nome_na_fonte = ["PU"]
+tipo = "decimal(18,2)"
+separador_decimal = ","
+
+[[coluna]]
+nome = "ativo"
+nome_na_fonte = ["Ativo"]
+tipo = "bool"
+verdadeiro = ["S"]
+falso = ["N"]
+
+[[coluna]]
+nome = "codigo_titulo"
+nome_na_fonte = ["Codigo"]
+tipo = "string"
+"""
+
+
+def _raw_tipado(tmp_path: Path) -> tuple[Path, Path]:
+    raw_dir = tmp_path / "raw"
+    (raw_dir / "titulos").mkdir(parents=True)
+    (raw_dir / "titulos" / "titulos_2024@20261025.csv").write_text(
+        "Data Vencimento;Mes;PU;Ativo;Codigo;Extra\n"
+        "31/12/2030;01/2024;1.234,56;S;007;x\n"
+        "-;12-2024;10,5;N;010;y\n",
+        encoding="utf-8",
+    )
+    return raw_dir, tmp_path / "lake"
+
+
+def _spec_tipado(contract) -> DatasetSpec:
+    return DatasetSpec(
+        dataset_id="titulos",
+        partition_keys=("ano",),
+        partitions_from=lambda p: {"ano": 2024},
+        contract=contract,
+    )
+
+
+def test_spec_com_contrato_tipado_toml(tmp_path: Path):
+    from quantilica.analytics.lake import META_SCHEMA_VERSION
+    from quantilica.analytics.schema import DataContract
+
+    raw_dir, lake_dir = _raw_tipado(tmp_path)
+    contract = DataContract.from_toml(_TOML_TIPADO)
+    # a coluna "Extra" não é declarada: erro por padrão
+    res = convert_with_specs(
+        "demo", {"titulos": _spec_tipado(contract)}, raw_dir, lake_dir
+    )
+    assert res.converted == 0 and "Extra" in res.errors[0]
+
+    toml_manter = _TOML_TIPADO.replace(
+        "contract_version = 3",
+        'contract_version = 3\ncolunas_extras = "manter_normalizada"',
+    )
+    contract = DataContract.from_toml(toml_manter)
+    res = convert_with_specs(
+        "demo", {"titulos": _spec_tipado(contract)}, raw_dir, lake_dir
+    )
+    assert res.converted == 1 and not res.errors, res.errors
+
+    path = lake_dir / "demo" / "titulos" / "ano=2024" / "titulos_2024.parquet"
+    file = pq.ParquetFile(path)
+    schema = file.schema_arrow
+    assert str(schema.field("data_vencimento").type) == "date32[day]"
+    assert str(schema.field("competencia").type) == "date32[day]"
+    assert str(schema.field("valor_unitario").type) == "decimal128(18, 2)"
+    assert str(schema.field("ativo").type) == "bool"
+    assert str(schema.field("codigo_titulo").type) == "string"
+    assert str(schema.field("extra").type) == "string"
+    rows = file.read().to_pylist()
+    import datetime as dt
+    from decimal import Decimal
+
+    assert rows[0]["data_vencimento"] == dt.date(2030, 12, 31)
+    assert rows[1]["data_vencimento"] is None
+    assert [r["competencia"] for r in rows] == [
+        dt.date(2024, 1, 1),
+        dt.date(2024, 12, 1),
+    ]
+    assert [r["valor_unitario"] for r in rows] == [Decimal("1234.56"), Decimal("10.50")]
+    assert [r["ativo"] for r in rows] == [True, False]
+    assert [r["codigo_titulo"] for r in rows] == ["007", "010"]
+    meta = {k.decode(): v.decode() for k, v in file.schema_arrow.metadata.items()}
+    assert meta[META_SCHEMA_VERSION] == "2"
+    assert meta["quantilica.contract.version"] == "3"
+    assert meta["quantilica.contract.sha256"] == contract.sha256()
+
+    # nova rodada: pulada; a mesma coisa vale com o contrato dado por função
+    res = convert_with_specs(
+        "demo", {"titulos": _spec_tipado(lambda: contract)}, raw_dir, lake_dir
+    )
+    assert res.skipped == 1 and res.converted == 0
+
+
+def test_spec_com_contrato_por_funcao_e_chamada_uma_vez(tmp_path: Path):
+    from quantilica.analytics.schema import DataContract
+
+    raw_dir, lake_dir = _raw_tipado(tmp_path)
+    (raw_dir / "titulos" / "titulos_2025@20261025.csv").write_text(
+        "Data Vencimento;Mes;PU;Ativo;Codigo;Extra\n01/01/2031;02/2025;1,0;S;1;z\n",
+        encoding="utf-8",
+    )
+    chamadas = []
+
+    def carregar() -> DataContract:
+        chamadas.append(1)
+        return DataContract.from_toml(
+            _TOML_TIPADO.replace(
+                "contract_version = 3",
+                'contract_version = 3\ncolunas_extras = "manter_normalizada"',
+            )
+        )
+
+    spec = DatasetSpec(
+        dataset_id="titulos",
+        partition_keys=("ano",),
+        partitions_from=lambda p: {"ano": 2025 if "2025" in p.name else 2024},
+        contract=carregar,
+    )
+    res = convert_with_specs("demo", {"titulos": spec}, raw_dir, lake_dir)
+    assert res.converted == 2 and not res.errors, res.errors
+    assert len(chamadas) == 1
+
+
+def test_spec_com_funcao_de_contrato_que_falha(tmp_path: Path):
+    raw_dir, lake_dir = _raw_tipado(tmp_path)
+
+    def quebrada():
+        raise ValueError("TOML ausente")
+
+    res = convert_with_specs(
+        "demo", {"titulos": _spec_tipado(quebrada)}, raw_dir, lake_dir
+    )
+    assert res.converted == 0
+    assert res.errors == ["titulos: contrato: TOML ausente"]
+    res = convert_with_specs(
+        "demo", {"titulos": _spec_tipado(lambda: "x")}, raw_dir, lake_dir
+    )
+    assert "esperava DataContract" in res.errors[0]
+
+
+def test_spec_com_contrato_tipado_reader_polars(tmp_path: Path):
+    from quantilica.analytics.schema import DataContract
+
+    raw_dir, lake_dir = _raw_tipado(tmp_path)
+    contract = DataContract.from_toml(
+        _TOML_TIPADO.replace(
+            "contract_version = 3",
+            'contract_version = 3\ncolunas_extras = "manter_normalizada"',
+        )
+    )
+    spec = DatasetSpec(
+        dataset_id="titulos",
+        partition_keys=("ano",),
+        partitions_from=lambda p: {"ano": 2024},
+        reader="polars",
+        contract=contract,
+    )
+    res = convert_with_specs("demo", {"titulos": spec}, raw_dir, lake_dir)
+    assert res.converted == 1 and not res.errors, res.errors
+    path = lake_dir / "demo" / "titulos" / "ano=2024" / "titulos_2024.parquet"
+    table = pq.read_table(path)
+    assert table.column("codigo_titulo").to_pylist() == ["007", "010"]
+    assert str(table.schema.field("competencia").type) == "date32[day]"
+    # codificação não UTF-8: leitura eager, mesmo resultado
+    csv = raw_dir / "titulos" / "titulos_2024@20261025.csv"
+    csv.write_bytes(csv.read_text("utf-8").replace(";x", ";é").encode("cp1252"))
+    spec = replace(spec, encoding="cp1252")
+    res = convert_with_specs("demo", {"titulos": spec}, raw_dir, lake_dir, force=True)
+    assert res.converted == 1 and not res.errors, res.errors
+    table = pq.read_table(path)
+    assert table.column("codigo_titulo").to_pylist() == ["007", "010"]
