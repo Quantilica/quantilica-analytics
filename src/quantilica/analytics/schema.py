@@ -40,6 +40,7 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -346,6 +347,14 @@ class DataContract:
         except tomllib.TOMLDecodeError as exc:
             raise ContratoInvalido(f"TOML inválido: {exc}") from exc
         return _contract_from_mapping(data)
+
+    def sha256(self) -> str:
+        """SHA-256 of :meth:`to_toml` (the normalised text of a typed contract).
+
+        Recorded in the footer (``quantilica.contract.sha256``) so that a contract
+        edited without bumping ``contract_version`` still reconverts the dataset.
+        """
+        return hashlib.sha256(self.to_toml().encode("utf-8")).hexdigest()
 
     def to_toml(self) -> str:
         """The contract as TOML text (:meth:`from_toml` reads it back)."""

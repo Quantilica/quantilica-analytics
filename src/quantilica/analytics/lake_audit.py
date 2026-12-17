@@ -164,8 +164,10 @@ from quantilica.core.manifests import MANIFEST_SIDECAR_SUFFIX, read_manifest_sid
 from quantilica.analytics.lake import (
     DESCRIPTOR_FILENAME,
     META_CAST_NULLS,
+    META_CAST_REPORT,
     META_FILE_KEY,
     META_MEMBERS,
+    META_MISSING_COLUMNS,
     META_ORIGIN_OUTPUTS,
     META_ORIGIN_SHA,
     TMP_DIRNAME,
@@ -1604,6 +1606,7 @@ def _check_columns(
             by_dataset[(source, dataset)].append(info)
     findings: list[AuditFinding] = []
     warned: dict[str, list[str]] = {}
+    absent: dict[str, int] = {}
     for (source, dataset), infos in sorted(by_dataset.items()):
         with_schema = [i for i in infos if i.columns]
         total = len(with_schema)
@@ -1655,6 +1658,7 @@ def _check_columns(
                     ranked[-1][1][0][1],  # a file of the rarest type
                 )
         findings += _cast_null_findings(source, dataset, with_schema, max_cast_frac)
+        absent[f"{source}/{dataset}"] = _missing_column_units(with_schema)
         missing = [
             "/".join(i.parts)
             for i in infos
@@ -1674,7 +1678,94 @@ def _check_columns(
             f"colunas: {n} aviso(s) de nome em {len(warned)} dataset(s), por exemplo "
             f"{first_dataset}: {first[0]}"
         )
+    if total_absent := sum(absent.values()):
+        where = sorted(d for d, n in absent.items() if n)
+        notes.append(
+            f"colunas declaradas no contrato e ausentes na fonte "
+            f"(quantilica.missing_columns): {total_absent} arquivo(s) ou membro(s) "
+            f"em {len(where)} dataset(s), por exemplo {where[0]}"
+        )
     return findings, notes
+
+
+def _json_or_none(raw: Any) -> Any:
+    """A footer or entry value, JSON text or already parsed (``None`` if neither)."""
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return None
+    return raw
+
+
+def _cast_units(info: _FileInfo) -> list[tuple[str, int, Any, Any, Any]]:
+    """``(label, rows, cast_nulls, cast_report, missing_columns)`` per member.
+
+    A grouped file is judged member by member (each entry carries its own
+    ``cast_nulls``, ``cast_report`` and ``missing_columns``); any other file as
+    one unit, from its footer. ``label`` is ``""`` for a file and ``membro 'k'``
+    for a member.
+    """
+    footer = info.footer
+    if META_MEMBERS in footer:
+        members = _json_or_none(footer[META_MEMBERS])
+        if not isinstance(members, dict):
+            return []
+        return [
+            (
+                f"membro {key!r}",
+                int(m.get("rows") or 0) if isinstance(m, dict) else 0,
+                _json_or_none(m.get("cast_nulls")) if isinstance(m, dict) else None,
+                _json_or_none(m.get("cast_report")) if isinstance(m, dict) else None,
+                _json_or_none(m.get("missing_columns"))
+                if isinstance(m, dict)
+                else None,
+            )
+            for key, m in members.items()
+        ]
+    return [
+        (
+            "",
+            info.num_rows,
+            _json_or_none(footer.get(META_CAST_NULLS)),
+            _json_or_none(footer.get(META_CAST_REPORT)),
+            _json_or_none(footer.get(META_MISSING_COLUMNS)),
+        )
+    ]
+
+
+def _failure_rates(
+    rows: int, nulls: Any, report: Any, max_frac: float
+) -> list[tuple[str, float, int, int, float, bool]]:
+    """``(column, fraction, failures, denominator, limit, from_report)`` of a unit.
+
+    ``quantilica.cast_report`` wins when it has the column (the denominator is the
+    values tried and the limit the contract's); otherwise ``cast_nulls`` is divided
+    by the rows and held to ``max_frac``. A malformed value is skipped.
+    """
+    out: list[tuple[str, float, int, int, float, bool]] = []
+    reported: set[str] = set()
+    if isinstance(report, dict):
+        for name, item in report.items():
+            try:
+                failures, tried = int(item["falhas"]), int(item["tentados"])
+                limit = float(item["limite"])
+            except (KeyError, ValueError, TypeError):
+                continue
+            if tried <= 0:
+                continue
+            reported.add(str(name))
+            out.append((str(name), failures / tried, failures, tried, limit, True))
+    if isinstance(nulls, dict) and rows:
+        for name, n in nulls.items():
+            if str(name) in reported:
+                continue
+            try:
+                failures = int(n)
+            except (ValueError, TypeError):
+                continue
+            out.append((str(name), failures / rows, failures, rows, max_frac, False))
+    return out
 
 
 def _cast_null_findings(
@@ -1683,36 +1774,65 @@ def _cast_null_findings(
     infos: Iterable[_FileInfo],
     max_frac: float,
 ) -> list[AuditFinding]:
-    """``cast_nulls_alto``: per column, the worst file of the dataset."""
-    worst: dict[str, tuple[float, int, int, str]] = {}
+    """``cast_nulls_alto``: per column, the worst file or member of the dataset.
+
+    The failure rate of a unit (a file, or a member of a grouped file) is
+    ``falhas / tentados`` against the column's own ``limite`` when the unit has a
+    ``quantilica.cast_report``, and ``cast_nulls / rows`` against ``max_frac``
+    when it only has ``quantilica.cast_nulls``.
+    """
+    worst: dict[str, tuple[float, int, int, float, bool, str, str]] = {}
     files: Counter[str] = Counter()
     for info in infos:
-        raw = info.footer.get(META_CAST_NULLS)
-        if not raw or not info.num_rows:
-            continue
-        try:
-            counts = json.loads(raw)
-            items = [(str(k), int(v)) for k, v in counts.items()]
-        except (ValueError, AttributeError, TypeError):
-            continue
-        for name, n in items:
-            frac = n / info.num_rows
-            if frac > max_frac:
-                files[name] += 1
-                rel = "/".join(info.parts)
-                if name not in worst or frac > worst[name][0]:
-                    worst[name] = (frac, n, info.num_rows, rel)
-    return [
-        AuditFinding(
-            "cast_nulls_alto",
-            f"coluna {name!r}: {n} de {rows} valores ({frac:.3%}) viraram nulo no "
-            f"cast, acima de {max_frac:.3%} (pior de {files[name]} arquivo(s))",
-            rel,
-            source,
-            dataset,
+        rel = "/".join(info.parts)
+        for label, rows, nulls, report, _missing in _cast_units(info):
+            for name, frac, failures, denom, limit, reported in _failure_rates(
+                rows, nulls, report, max_frac
+            ):
+                if frac > limit:
+                    files[name] += 1
+                    if name not in worst or frac > worst[name][0]:
+                        worst[name] = (
+                            frac,
+                            failures,
+                            denom,
+                            limit,
+                            reported,
+                            rel,
+                            label,
+                        )
+    findings = []
+    for name, (frac, failures, denom, limit, reported, rel, label) in sorted(
+        worst.items()
+    ):
+        what = "valores tentados" if reported else "valores"
+        where = f" ({label})" if label else ""
+        findings.append(
+            AuditFinding(
+                "cast_nulls_alto",
+                f"coluna {name!r}: {failures} de {denom} {what} ({frac:.3%}) viraram "
+                f"nulo no cast, acima de {limit:.3%}{where} (pior de "
+                f"{files[name]} arquivo(s) ou membro(s))"
+                if reported
+                else f"coluna {name!r}: {failures} de {denom} valores ({frac:.3%}) "
+                f"viraram nulo no cast, acima de {limit:.3%}{where} (pior de "
+                f"{files[name]} arquivo(s))",
+                rel,
+                source,
+                dataset,
+            )
         )
-        for name, (frac, n, rows, rel) in sorted(worst.items())
-    ]
+    return findings
+
+
+def _missing_column_units(infos: Iterable[_FileInfo]) -> int:
+    """How many files or members declare ``missing_columns`` (informative only)."""
+    return sum(
+        1
+        for info in infos
+        for *_, missing in _cast_units(info)
+        if isinstance(missing, list) and missing
+    )
 
 
 def _places(group: list[_Origin]) -> int:

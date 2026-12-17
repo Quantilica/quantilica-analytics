@@ -133,6 +133,12 @@ SCHEMA_VERSION = 2
 META_SCHEMA_VERSION = "quantilica.schema_version"
 # JSON list of the columns a typed contract declares and the source lacked.
 META_MISSING_COLUMNS = "quantilica.missing_columns"
+# ``{column: {"falhas": n, "tentados": m, "limite": f}}``: what ``cast_nulls`` lacks
+# for the audit (the values tried are the denominator, the limit is the contract's).
+META_CAST_REPORT = "quantilica.cast_report"
+# SHA-256 of the typed contract's TOML: a contract edited without a new
+# ``contract_version`` still reconverts.
+META_CONTRACT_SHA256 = "quantilica.contract.sha256"
 META_FILE_KEY = "quantilica.file_key"
 META_CONVERTED_AT = "quantilica.converted_at"
 # Grouped files (one Parquet per partition holding several raw files): the
@@ -338,6 +344,18 @@ class GroupMember:
             (the answer is about the raw file, and members with different
             lists make it ``False``); a raw file that feeds two datasets needs
             ``origin_complete`` in the writer of each one.
+        contract: The typed contract (:meth:`DataContract.from_toml`) the member's
+            ``data`` was already conformed to (with
+            :func:`quantilica.analytics.lake_tipos.conform_polars`, say). Its
+            version is the member's ``contract_version`` unless ``write_group`` is
+            given one, and the entry records ``schema_version``, ``contract_id``
+            and ``contract_sha256``; a member counts as current only if its entry
+            has them. The file is stamped (``quantilica.schema_version`` and the
+            contract id and SHA-256) only when **every** member is typed by the same
+            contract; a mix is a :class:`LakeError`.
+        cast_nulls: ``Conformed.cast_nulls`` of the member (recorded in its entry).
+        cast_report: ``Conformed.cast_report`` of the member (idem).
+        missing_columns: ``Conformed.missing`` of the member (idem).
     """
 
     src: Path
@@ -346,6 +364,10 @@ class GroupMember:
     columns: Mapping[str, str] = field(default_factory=dict)
     sha256: str | None = None
     origin_outputs: Collection[str] | None = None
+    contract: DataContract | None = None
+    cast_nulls: Mapping[str, int] = field(default_factory=dict)
+    cast_report: Mapping[str, Any] = field(default_factory=dict)
+    missing_columns: Sequence[str] = ()
 
 
 @dataclass
@@ -380,6 +402,12 @@ ENTRY_FIELDS = frozenset(
         "converter_revision",
         "outputs",
         "null_counts",
+        "contract_id",
+        "contract_sha256",
+        "schema_version",
+        "cast_nulls",
+        "cast_report",
+        "missing_columns",
     }
 )
 
@@ -1136,6 +1164,106 @@ def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _typed_meta_ok(meta: Mapping[str, str], contract: DataContract) -> bool:
+    """Whether a footer says it was written from this typed contract."""
+    return (
+        meta.get(META_SCHEMA_VERSION) == str(SCHEMA_VERSION)
+        and meta.get(META_CONTRACT_ID) == contract.dataset_id
+        and meta.get(META_CONTRACT_SHA256) == contract.sha256()
+    )
+
+
+def _check_typed_mix(
+    path: Path,
+    others: Mapping[str, Mapping[str, Any]],
+    contract: DataContract | None,
+) -> None:
+    """Refuse a grouped file whose members are not all typed by one contract.
+
+    ``others`` are the members that stay in the file; ``contract`` types the member
+    being written (``None``: untyped). A typed file carries ``schema_version``,
+    and that stamp means every member is typed, so a mix is an error: rebuild the
+    group (``force``) or type every member.
+    """
+    if not others:
+        return
+    typed = [e.get("schema_version") == SCHEMA_VERSION for e in others.values()]
+    mine = contract is not None and contract.conformado
+    if mine != all(typed) or (any(typed) and not all(typed)):
+        raise LakeError(
+            f"{path.name}: o arquivo mistura membros tipados por contrato e "
+            "membros sem tipo; reconstrua o grupo (force) com todos os membros "
+            "no mesmo contrato"
+        )
+    if mine:
+        assert contract is not None
+        wanted = _typed_entry_fields(contract)
+        if any(
+            e.get("contract_id") != wanted["contract_id"]
+            or e.get("contract_sha256") != wanted["contract_sha256"]
+            for e in others.values()
+        ):
+            raise LakeError(
+                f"{path.name}: os outros membros foram escritos com outro "
+                f"contrato (id ou sha256 diferente de {contract.dataset_id!r}); "
+                "reconstrua o grupo (force) com o contrato atual"
+            )
+
+
+def _member_contract_version(
+    member: GroupMember, contract_version: int | None
+) -> int | None:
+    """The version a group member records: the call's, else its typed contract's."""
+    if contract_version is None and member.contract is not None:
+        if member.contract.conformado:
+            return member.contract.version
+    return contract_version
+
+
+def _check_typed_entries(
+    group_key: str, entries: Mapping[str, Mapping[str, Any]]
+) -> None:
+    """A grouped file holds either typed members only or untyped members only."""
+    flags = {e.get("schema_version") == SCHEMA_VERSION for e in entries.values()}
+    if len(flags) > 1:
+        raise LakeError(
+            f"grupo {group_key!r}: mistura membros tipados por contrato e membros "
+            "sem tipo; reconstrua o grupo (force) com todos os membros no mesmo "
+            "contrato"
+        )
+
+
+def _typed_footer(members: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
+    """Footer stamp of a grouped file: only when every member is typed."""
+    entries = list(members.values())
+    if not entries or any(e.get("schema_version") != SCHEMA_VERSION for e in entries):
+        return {}
+    first = entries[0]
+    if any(
+        e.get("contract_id") != first.get("contract_id")
+        or e.get("contract_sha256") != first.get("contract_sha256")
+        for e in entries
+    ):
+        raise LakeError("os membros do arquivo foram escritos com contratos diferentes")
+    out = {META_SCHEMA_VERSION: str(SCHEMA_VERSION)}
+    if first.get("contract_id"):
+        out[META_CONTRACT_ID] = str(first["contract_id"])
+    if first.get("contract_sha256"):
+        out[META_CONTRACT_SHA256] = str(first["contract_sha256"])
+    return out
+
+
+def _typed_entry_fields(contract: DataContract | None) -> dict[str, Any]:
+    """The fields that identify a typed contract in a ``quantilica.members`` entry."""
+    if contract is None or not contract.conformado:
+        return {}
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "contract_id": contract.dataset_id,
+        "contract_sha256": contract.sha256(),
+    }
+
+
 def origin_matches(
     directory: Path,
     key: str,
@@ -1145,6 +1273,7 @@ def origin_matches(
     contract_version: int | None = None,
     origin_outputs: Collection[str] | None = None,
     min_converter_revision: int | None = None,
+    contract: DataContract | None = None,
 ) -> bool:
     """Whether ``key`` is already in ``directory`` for this origin.
 
@@ -1158,6 +1287,11 @@ def origin_matches(
     With ``min_converter_revision`` every part must also record a
     ``quantilica.converter_revision`` at least that high (a part without one
     counts as 0); ``None`` does not compare it.
+
+    With a typed ``contract`` (``contract.conformado``) every part must also
+    record ``quantilica.schema_version`` = 2, the contract's id and the SHA-256
+    of its TOML, besides the version: a contract edited without a new version
+    reconverts. A Python contract is compared by version only.
     """
     declared = None if origin_outputs is None else _normalize_outputs(origin_outputs)
     parts = _part_files(directory, key)
@@ -1182,6 +1316,12 @@ def origin_matches(
             meta.get(META_ORIGIN_SHA) != sha256
             or meta.get(META_LAYOUT) != str(layout_version)
             or meta.get(META_CONTRACT_VERSION) != expected_contract
+        ):
+            return False
+        if (
+            contract is not None
+            and contract.conformado
+            and not _typed_meta_ok(meta, contract)
         ):
             return False
         if declared is not None and (
@@ -1234,6 +1374,7 @@ def _entry_is_current(
     origin_outputs: Collection[str] | None = None,
     require_null_counts: bool = False,
     min_converter_revision: int | None = None,
+    contract: DataContract | None = None,
 ) -> bool:
     """Whether a ``quantilica.members`` entry is up to date for the raw file.
 
@@ -1246,10 +1387,14 @@ def _entry_is_current(
     ``require_null_counts`` makes an entry without ``null_counts`` stale (see
     ``member_stats`` in :meth:`LakeWriter.write_group`). With
     ``min_converter_revision`` an entry whose ``converter_revision`` is lower
-    (absent counts as 0) is stale.
+    (absent counts as 0) is stale. With a typed ``contract`` the entry must also
+    carry ``schema_version`` 2, the contract's id and the SHA-256 of its TOML.
     """
     if not isinstance(entry, Mapping) or entry.get("origin_sha256") != sha256:
         return False
+    if contract is not None and contract.conformado:
+        if any(entry.get(k) != v for k, v in _typed_entry_fields(contract).items()):
+            return False
     if min_converter_revision is not None and (
         _revision_of(entry.get("converter_revision")) < min_converter_revision
     ):
@@ -1282,6 +1427,7 @@ def member_matches(
     converter_version: str | None = None,
     origin_outputs: Collection[str] | None = None,
     min_converter_revision: int | None = None,
+    contract: DataContract | None = None,
 ) -> bool:
     """Whether member ``key`` is in the grouped file ``path`` with ``sha256``.
 
@@ -1304,6 +1450,7 @@ def member_matches(
         converter_version=converter_version,
         origin_outputs=origin_outputs,
         min_converter_revision=min_converter_revision,
+        contract=contract,
     )
 
 
@@ -3374,6 +3521,7 @@ class LakeWriter:
         contract_version: int | None = None,
         converter_version: str | None = None,
         origin_outputs: Collection[str] | None = None,
+        contract: DataContract | None = None,
     ) -> bool:
         """Whether ``src`` is already a member of the grouped file with its ``sha256``.
 
@@ -3385,7 +3533,8 @@ class LakeWriter:
         only if it was written with the same versions; a member written
         without versions (an older footer, or a caller that did not pass any)
         is then stale. Without them, versions are not compared. The same holds
-        for ``origin_outputs`` (see :meth:`write_member`).
+        for ``origin_outputs`` (see :meth:`write_member`). A typed ``contract`` also
+        requires the entry's ``schema_version``, contract id and contract SHA-256.
         """
         if self.force:
             return False
@@ -3401,6 +3550,7 @@ class LakeWriter:
             converter_version=converter_version,
             origin_outputs=origin_outputs,
             min_converter_revision=self._min_revision,
+            contract=contract,
         )
 
     def write_member(
@@ -3479,6 +3629,7 @@ class LakeWriter:
                 converter_version=converter_version,
                 origin_outputs=declared,
                 min_converter_revision=self._min_revision,
+                contract=contract,
             ):
                 return LakeWriteResult(src, [path], "skipped")
             staging = self._staging_dir()
@@ -3535,8 +3686,10 @@ class LakeWriter:
             except lake_tipos.TiposError as exc:
                 raise LakeError(str(exc)) from exc
             frame = cast(pl.DataFrame, conformed.data)
+            typed.update(_typed_entry_fields(contract))
             if conformed.cast_nulls:
                 typed["cast_nulls"] = conformed.cast_nulls
+                typed["cast_report"] = conformed.cast_report
             if conformed.missing:
                 typed["missing_columns"] = conformed.missing
         reserved = [*member_columns, ORIGIN_COLUMN]
@@ -3573,6 +3726,9 @@ class LakeWriter:
                     f"(file key {owner!r}); refusing to overwrite it"
                 )
             members = found
+            _check_typed_mix(
+                path, {k: e for k, e in found.items() if k != key}, contract
+            )
             existing = path
             # The members of the footer account for every row of the file: only
             # then can each be read back by its ``_origem`` (see below).
@@ -3595,9 +3751,7 @@ class LakeWriter:
             **typed,
         }
         meta = self._metadata(group_key, None, None, None, converter)
-        if contract is not None:
-            meta[META_CONTRACT_ID] = contract.dataset_id
-            meta[META_SCHEMA_VERSION] = str(SCHEMA_VERSION)
+        meta.update(_typed_footer(members))
         meta[META_MEMBERS] = json.dumps(members, sort_keys=True, ensure_ascii=False)
         meta[META_MEMBER_COLUMNS] = json.dumps(list(member_columns))
         if renamed := _renamed_footer(
@@ -4083,7 +4237,8 @@ class LakeWriter:
                 state.members.get(key),
                 digest,
                 columns=member.columns,
-                contract_version=contract_version,
+                contract=member.contract,
+                contract_version=_member_contract_version(member, contract_version),
                 converter_version=converter_version,
                 origin_outputs=declared.get(key),
                 require_null_counts=member_stats,
@@ -4216,7 +4371,25 @@ class LakeWriter:
                         "converted_at": datetime.now(UTC).isoformat(timespec="seconds"),
                         **member.columns,
                         **_version_fields(
-                            contract_version, converter_version, self.converter_revision
+                            _member_contract_version(member, contract_version),
+                            converter_version,
+                            self.converter_revision,
+                        ),
+                        **_typed_entry_fields(member.contract),
+                        **(
+                            {"cast_nulls": dict(member.cast_nulls)}
+                            if member.cast_nulls
+                            else {}
+                        ),
+                        **(
+                            {"cast_report": dict(member.cast_report)}
+                            if member.cast_report
+                            else {}
+                        ),
+                        **(
+                            {"missing_columns": list(member.missing_columns)}
+                            if member.missing_columns
+                            else {}
                         ),
                         **_outputs_field(member.origin_outputs),
                         **_renamed_field(found),
@@ -4308,7 +4481,9 @@ class LakeWriter:
                     return tuple(entries[k].get(c) for c in plan.columns), k
 
                 order_new = sorted(staged, key=order_of)
+                _check_typed_entries(group_key, entries)
                 meta = self._metadata(group_key, None, None, None, converter)
+                meta.update(_typed_footer(entries))
                 meta[META_MEMBER_COLUMNS] = json.dumps(plan.columns)
                 meta[META_MEMBERS] = json.dumps(
                     entries, sort_keys=True, ensure_ascii=False
@@ -4586,6 +4761,7 @@ class LakeWriter:
             contract_version=version,
             origin_outputs=origin_outputs,
             min_converter_revision=self._min_revision,
+            contract=contract,
         ):
             return LakeWriteResult(src, _part_files(target, key), "skipped")
         return None
@@ -4623,6 +4799,7 @@ class LakeWriter:
             meta[META_CONTRACT_VERSION] = str(contract.version)
             if contract.conformado:
                 meta[META_SCHEMA_VERSION] = str(SCHEMA_VERSION)
+                meta[META_CONTRACT_SHA256] = contract.sha256()
         if origin_outputs is not None:
             meta[META_ORIGIN_OUTPUTS] = json.dumps(
                 list(_normalize_outputs(origin_outputs)), ensure_ascii=False
@@ -4759,10 +4936,17 @@ class LakeWriter:
                     partitions.keys()
                 )
                 cast_nulls: dict[str, int] = {}
+                cast_report: dict[str, Any] = {}
                 missing: list[str] = []
                 clashes: list[_PartitionClash] = []
                 if contract is not None and contract.conformado:
-                    select, cast_nulls, missing, clashes = self._typed_select(
+                    (
+                        select,
+                        cast_nulls,
+                        cast_report,
+                        missing,
+                        clashes,
+                    ) = self._typed_select(
                         conn,
                         read,
                         header,
@@ -4810,6 +4994,8 @@ class LakeWriter:
                 )
                 if cast_nulls:
                     meta[META_CAST_NULLS] = json.dumps(cast_nulls, sort_keys=True)
+                if cast_report:
+                    meta[META_CAST_REPORT] = json.dumps(cast_report, sort_keys=True)
                 if missing:
                     meta[META_MISSING_COLUMNS] = json.dumps(missing)
                 if renamed := _renamed_footer([_renamed_record(clashes)]):
@@ -4870,11 +5056,11 @@ class LakeWriter:
         partitions: dict[str, Any],
         partition_keys: set[str],
         key: str,
-    ) -> tuple[str, dict[str, int], list[str], list[_PartitionClash]]:
+    ) -> tuple[str, dict[str, int], dict[str, Any], list[str], list[_PartitionClash]]:
         """Query that conforms the CSV to a typed contract, and what it found.
 
-        Returns ``(query, cast_nulls, missing, partition clashes)``. The columns
-        are matched to the contract by ``nome_na_fonte``; each is cleaned
+        Returns ``(query, cast_nulls, cast_report, missing, partition clashes)``.
+        The columns are matched to the contract by ``nome_na_fonte``; each is cleaned
         (sentinels), parsed and counted for failures (one extra pass over the
         input) before anything is written, and a column over its
         ``max_invalid_frac`` raises :class:`LakeError`.
@@ -4944,6 +5130,7 @@ class LakeWriter:
             )
         base = f"(SELECT {', '.join(inner)} FROM {read})"
         cast_nulls: dict[str, int] = {}
+        report: dict[str, Any] = {}
         if tried:
             counts = ", ".join(
                 f"count(*) FILTER (WHERE {_ident(a)} IS NOT NULL AND "
@@ -4971,8 +5158,13 @@ class LakeWriter:
                 cast_nulls = lake_tipos.check_failures(contract, stats, examples)
             except lake_tipos.TiposError as exc:
                 raise LakeError(str(exc)) from exc
+            report = {
+                k: v
+                for k, v in lake_tipos.cast_report(contract, stats).items()
+                if k in cast_nulls
+            }
         query = f"SELECT {', '.join(outer)} FROM {base}"
-        return query, cast_nulls, list(match.missing), clashes
+        return query, cast_nulls, report, list(match.missing), clashes
 
     def _columns(
         self,
@@ -5086,6 +5278,7 @@ class LakeWriter:
         if partitions:
             partition_keys.update(partitions.keys())
         cast_nulls: dict[str, int] = {}
+        cast_report: dict[str, Any] = {}
         missing: list[str] = []
         if contract is not None and contract.conformado:
             try:
@@ -5094,9 +5287,10 @@ class LakeWriter:
                 )
             except lake_tipos.TiposError as exc:
                 raise LakeError(str(exc)) from exc
-            data, cast_nulls, missing = (
+            data, cast_nulls, cast_report, missing = (
                 conformed.data,
                 conformed.cast_nulls,
+                conformed.cast_report,
                 conformed.missing,
             )
         clashes: list[_PartitionClash] = []
@@ -5117,6 +5311,8 @@ class LakeWriter:
         meta = self._metadata(key, src, digest, contract, converter, origin_outputs)
         if cast_nulls:
             meta[META_CAST_NULLS] = json.dumps(cast_nulls, sort_keys=True)
+        if cast_report:
+            meta[META_CAST_REPORT] = json.dumps(cast_report, sort_keys=True)
         if missing:
             meta[META_MISSING_COLUMNS] = json.dumps(missing)
         if renamed := _renamed_footer([_renamed_record(clashes)]):
