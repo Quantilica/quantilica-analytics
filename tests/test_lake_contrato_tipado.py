@@ -204,6 +204,10 @@ CASES = [
      [D(2024, 12, 31), D(2024, 1, 2), D(2024, 12, 31), None, None]),
     ("date", {"formato": "aaaamm"}, ["202412", "2024-12", "2024/13", "12/2024"],
      [D(2024, 12, 1), D(2024, 12, 1), None, None]),
+    ("date", {"formato": "aaaamm"}, ["2024/12", "2024.01", "2024-00", "202400", "2024-1", "24-12", "0999-12"],
+     [D(2024, 12, 1), D(2024, 1, 1), None, None, None, None, None]),
+    ("date", {"formato": "mmaaaa"}, ["12/2024", "01-2024", "03.2025", "00/2024", "13/2024", "12/24", "1/2024", "12/0999", "12/10000", "2024/12", "12 2024", "x", " 06/2020 "],
+     [D(2024, 12, 1), D(2024, 1, 1), D(2025, 3, 1), None, None, None, None, None, None, None, None, None, D(2020, 6, 1)]),
     ("date", {"formato": "mmm-aaaa"}, ["Jan-2024", "dez/2024", "MAR 2024", "Março-2024", "fev.2024", "xyz-2024", "may-2024"],
      [D(2024, 1, 1), D(2024, 12, 1), D(2024, 3, 1), D(2024, 3, 1), D(2024, 2, 1), None, D(2024, 5, 1)]),
     ("date", {"formato": "serial_excel"}, ["45000", "45000,5", "44927.9", "0", "abc", "3000000"],
@@ -696,3 +700,13 @@ tipo = "int64"
         frame, raw, partitions=PARTS, contract=contract
     )
     assert pq.read_schema(other.outputs[0]).names == ["quantidade"]
+
+
+def test_formato_mmaaaa_no_contrato_e_na_mensagem() -> None:
+    ok = (
+        '[dataset]\nid = "t"\n[[coluna]]\nnome = "competencia"\n'
+        'tipo = "date"\nformato = "mmaaaa"\n'
+    )
+    assert DataContract.from_toml(ok).fields[0].formato == "mmaaaa"
+    with pytest.raises(ContratoInvalido, match="mmaaaa"):
+        DataContract.from_toml(ok.replace("mmaaaa", "mmaa"))

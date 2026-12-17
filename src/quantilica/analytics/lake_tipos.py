@@ -23,7 +23,9 @@ never a guess):
 
 * ``date``: ``dmy`` (``31/12/2024``, also ``-`` and ``.``), ``ymd``
   (``2024-12-31``, ``2024/12/31``, ``20241231``), ``aaaamm`` (``202412``,
-  ``2024-12``, day 1), ``mmm-aaaa`` (``Dez-2024``, ``dez/2024``, month names in
+  ``2024-12``, ``2024/12``, ``2024.12``, day 1), ``mmaaaa`` (``12/2024``,
+  ``12-2024``, ``12.2024``: two-digit month 01-12, four-digit year, day 1;
+  ``12/24`` is a failure), ``mmm-aaaa`` (``Dez-2024``, ``dez/2024``, month names in
   Portuguese or English, only the first three letters count, so with or without
   accent) and ``serial_excel`` (days since 1899-12-30; the 1900 leap-year quirk
   of Excel for serials below 61 is not reproduced). An impossible date
@@ -275,6 +277,7 @@ _DATE_RX: dict[str, tuple[str, tuple[int | None, int | None, int | None]]] = {
     "ymd": (rf"^({_YEAR})[/.-]([0-9]{{1,2}})[/.-]([0-9]{{1,2}})$", (1, 2, 3)),
     "ymd8": (rf"^({_YEAR})([0-9]{{2}})([0-9]{{2}})$", (1, 2, 3)),
     "aaaamm": (rf"^({_YEAR})[/.-]?([0-9]{{2}})$", (1, 2, None)),
+    "mmaaaa": (rf"^([0-9]{{2}})[/.-]({_YEAR})$", (2, 1, None)),
     "mmm-aaaa": (rf"(?i)^({_MONTH_WORDS})[/. -]+({_YEAR})$", (2, 1, None)),
 }
 _SERIAL_RX = r"^[0-9]+([.,][0-9]+)?$"
