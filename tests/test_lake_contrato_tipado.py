@@ -450,6 +450,71 @@ DATAS_LISTA = [
         ],
     ),
     _pares(
+        "timestamp",
+        {"formato": "dmy_mmm2_opt"},
+        [
+            ("01/mar/12", T(2012, 3, 1)),
+            ("01-mar-12", T(2012, 3, 1)),
+            ("01/MAR/12", T(2012, 3, 1)),
+            ("1/Mar/49", T(2049, 3, 1)),
+            ("15/mai/50", T(1950, 5, 15)),
+            ("15/MAY/99", T(1999, 5, 15)),
+            ("31/dez/00", T(2000, 12, 31)),
+            ("01/mar/12 01:00:00", T(2012, 3, 1, 1)),
+            ("01-mar-12 23:59:59", T(2012, 3, 1, 23, 59, 59)),
+            ("15/set/24 08:05:09.5", T(2024, 9, 15, 8, 5, 9, 500000)),
+            ("15/set/24 00:00:00.123456", T(2024, 9, 15, 0, 0, 0, 123456)),
+            (" 01/mar/12 13:45:30 ", T(2012, 3, 1, 13, 45, 30)),
+            ("01/mar/12 24:00:00", _N),
+            ("01/mar/12 25:00:00", _N),
+            ("01/mar/12 12:60:00", _N),
+            ("01/mar/12 12:00:60", _N),
+            ("01/mar/12 12:00", _N),
+            ("01/mar/12 12:00:00.1234567", _N),
+            ("01/mar/12 12:00:00Z", _N),
+            ("01/mar/12 12:00:00-03:00", _N),
+            ("01/mar/12T12:00:00", _N),
+            ("30/fev/12", _N),
+            ("30/fev/12 10:00:00", _N),
+            ("29/fev/12", T(2012, 2, 29)),
+            ("29/fev/13", _N),
+            ("32/mar/12", _N),
+            ("01/xyz/12", _N),
+            ("01/março/12", _N),
+            ("01/mar/2012", _N),
+            ("01/mar/2012 10:00:00", _N),
+            ("01/03/12", _N),
+            ("27MAR2024", _N),
+            ("", _N),
+        ],
+    ),
+    _pares(
+        "timestamp_utc",
+        {"formato": "dmy_mmm2_opt"},
+        [
+            ("01/mar/12", T(2012, 3, 1)),
+            ("01-mar-12 01:00:00", T(2012, 3, 1, 1)),
+            ("15/mai/50 10:11:12", T(1950, 5, 15, 10, 11, 12)),
+        ],
+    ),
+    # a coluna de defesa do capes: formatos misturados, 7 linhas com hora real
+    _pares(
+        "timestamp",
+        {"formato": ["dmy_opt_hms", "dmy_mmm2_opt", "sas_opt"]},
+        [
+            ("15/01/2020", T(2020, 1, 15)),
+            ("15/01/2020 00:00:00", T(2020, 1, 15)),
+            ("15/01/2020 01:00:00", T(2020, 1, 15, 1)),
+            ("01FEB2012", T(2012, 2, 1)),
+            ("01/mar/12", T(2012, 3, 1)),
+            ("01/mar/12 01:00:00", T(2012, 3, 1, 1)),
+            ("27MAR2024:00:00:00", T(2024, 3, 27)),
+            ("27MAR2024:01:00:00", T(2024, 3, 27, 1)),
+            ("01/mar/2012", _N),
+            ("x", _N),
+        ],
+    ),
+    _pares(
         "timestamp_utc",
         {"formato": "dmy_opt_hms"},
         [
@@ -1358,3 +1423,13 @@ def test_formato_lista_nos_dois_motores_no_parquet(tmp_path: Path) -> None:
         got = pq.read_table(next((tmp_path / motor).rglob("*.parquet")))
         assert got["data_defesa"].to_pylist() == esperado_d
         assert got["data_hora_situacao"].to_pylist() == esperado_t
+
+
+def test_formato_dmy_mmm2_opt_no_contrato() -> None:
+    for tipo in ("timestamp", "timestamp_utc"):
+        c = DataContract.from_toml(_toml_col(tipo, '"dmy_mmm2_opt"'))
+        assert c.fields[0].formato == "dmy_mmm2_opt"
+    with pytest.raises(ContratoInvalido, match="dmy_mmm2_opt"):
+        DataContract.from_toml(_toml_col("date", '"dmy_mmm2_opt"'))
+    with pytest.raises(ContratoInvalido, match="dmy_mmm2"):
+        DataContract.from_toml(_toml_col("timestamp", '"dmy_mmm2"'))

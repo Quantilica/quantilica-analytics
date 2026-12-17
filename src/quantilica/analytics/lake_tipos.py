@@ -59,7 +59,9 @@ never a guess):
   offset. Microsecond precision. ``sas`` (``15JAN2020:13:45:30``, seconds
   required, no offset) reads the SAS datetime with the same hour, minute and second
   limits. ``dmy_opt_hms`` (``15/01/2020`` or ``15/01/2020 13:45:30``),
-  ``ymd_opt_hms`` (``2024-01-15`` or ``2024-01-15 13:45:30``) and ``sas_opt``
+  ``ymd_opt_hms`` (``2024-01-15`` or ``2024-01-15 13:45:30``), ``dmy_mmm2_opt``
+  (``01/mar/12`` or ``01-mar-12 13:45:30``: the ``dmy_mmm2`` date, with its year
+  pivot, and an optional `` HH:MM:SS``, no offset) and ``sas_opt``
   (``15JAN2020`` or ``15JAN2020:13:45:30``) make the time optional (a date alone is
   midnight) for columns that are instants because some rows carry a real time.
 * a list of formats (``formato = ["dmy_zero", "sas_zero"]``) is tried in order and
@@ -373,6 +375,7 @@ _DATE_RX["dmy_mmm2"] = (
     (3, 2, 1),
 )
 _YEAR_PIVOT = "50"
+_DMY_MMM2_DATE = rf"(?i)^([0-9]{{1,2}})[/-]({_SAS_MONTHS})[/-]([0-9]{{2}})"
 _SERIAL_RX = r"^[0-9]+([.,][0-9]+)?$"
 _SERIAL_MAX = 2958465  # 9999-12-31
 
@@ -385,6 +388,7 @@ _TS_TIME = _TS_TIME_BODY + "$"
 # DuckDB's regexp_extract takes at most 9 groups, so the pieces are read apart:
 # the date at the start, the time after the separator, the offset at the end.
 _TS_DATE_X = {
+    "dmy_mmm2_opt": _DMY_MMM2_DATE,
     "sas": _SAS_DATE,
     "sas_opt": _SAS_DATE,
     "ymd_opt_hms": rf"^({_YEAR})-([0-9]{{1,2}})-([0-9]{{1,2}})",
@@ -398,7 +402,13 @@ _TS_TIME_X = (
 _TS_TIME_X_SAS = rf":{_HOUR}:([0-5][0-9]):([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?"
 _TS_OFF_X = r"(?: *(Z)| *([+-])(0[0-9]|1[0-4]):?([0-5][0-9])?)$"
 _SAS_TIME = rf":{_HOUR}:([0-5][0-9]):([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?"
+_TS_TIME_X_DMM2 = rf" {_HOUR}:([0-5][0-9]):([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?"
 _TS_RX = {
+    "dmy_mmm2_opt": (
+        _DMY_MMM2_DATE
+        + rf"(?: {_HOUR}:([0-5][0-9]):([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?)?$",
+        (3, 2, 1),
+    ),
     "sas_opt": (_SAS_DATE + rf"(?:{_SAS_TIME})?$", (3, 2, 1)),
     "ymd_opt_hms": (
         rf"^({_YEAR})-([0-9]{{1,2}})-([0-9]{{1,2}})(?:[T ]{_TS_TIME_BODY})?$",
@@ -421,7 +431,13 @@ _TS_RX = {
 }
 
 
+# Instant formats whose month is a word, and the one whose year has two digits.
+_TS_WORD_MONTH = ("sas", "sas_opt", "dmy_mmm2_opt")
+
+
 def _ts_time_x(fmt: str) -> str:
+    if fmt == "dmy_mmm2_opt":
+        return _TS_TIME_X_DMM2
     return _TS_TIME_X_SAS if fmt in ("sas", "sas_opt") else _TS_TIME_X
 
 
@@ -541,10 +557,15 @@ def _sql_timestamp_one(f: Field, fmt: str, c: str) -> str:
             return f"CASE WHEN {t(1)} = '' THEN '' ELSE {found} END"
         return found
 
-    word = fmt in ("sas", "sas_opt")
+    word = fmt in _TS_WORD_MONTH
     month = _sql_month_word(d(gm)) if word else f"lpad({d(gm)}, 2, '0')"
+    if fmt == "dmy_mmm2_opt":  # two-digit year, pivot 50
+        y = d(gy)
+        year = f"CASE WHEN {y} < '{_YEAR_PIVOT}' THEN '20' || {y} ELSE '19' || {y} END"
+    else:
+        year = f"lpad({d(gy)}, 4, '0')"
     iso = (
-        f"lpad({d(gy)}, 4, '0') || '-' || {month} || '-' || "
+        f"{year} || '-' || {month} || '-' || "
         f"lpad({d(gd)}, 2, '0') || ' ' || lpad({t(1)}, 2, '0') || ':' || "
         f"lpad({t(2)}, 2, '0') "
         f"|| ':' || COALESCE(NULLIF({t(3)}, ''), '00') || '.' || "
@@ -754,11 +775,18 @@ def _pl_timestamp_one(f: Field, fmt: str, c: pl.Expr) -> pl.Expr:
             return pl.when(t(1) == "").then(pl.lit("")).otherwise(found)
         return found
 
+    if fmt == "dmy_mmm2_opt":  # two-digit year, pivot 50
+        y = d(gy)
+        year = (
+            pl.when(y < _YEAR_PIVOT).then(pl.lit("20") + y).otherwise(pl.lit("19") + y)
+        )
+    else:
+        year = d(gy).str.zfill(4)
     iso = pl.concat_str(
         [
-            d(gy).str.zfill(4),
+            year,
             pl.lit("-"),
-            _pl_month_word(d(gm)) if fmt in ("sas", "sas_opt") else d(gm).str.zfill(2),
+            _pl_month_word(d(gm)) if fmt in _TS_WORD_MONTH else d(gm).str.zfill(2),
             pl.lit("-"),
             d(gd).str.zfill(2),
             pl.lit(" "),
