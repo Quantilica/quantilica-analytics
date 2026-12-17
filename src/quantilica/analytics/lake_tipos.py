@@ -770,6 +770,33 @@ def _pl_rules(c: pl.Expr, rules: _Rules) -> pl.Expr:
     return chain.otherwise(None)
 
 
+# With a declared separator every rule of a number normalises the same way, so the
+# chain of rules is one validity regex (the rules joined) and one pass of literal
+# replaces: the result is that of ``_pl_rules``, with a fraction of its passes.
+_UNIFIED_OPS: dict[tuple[bool, str], tuple[_Op, ...]] = {
+    (False, ","): (_DROP_DOT, _COMMA_TO_DOT),
+    (False, "."): (_DROP_COMMA,),
+    (False, "ambos"): (_COMMA_TO_DOT,),
+    (True, ","): (_DROP_DOT, ("rx", ",0+$", "")),
+    (True, "."): (_DROP_COMMA, ("rx", r"\.0+$", "")),
+}
+
+
+def _pl_norm(f: Field, c: pl.Expr) -> pl.Expr:
+    """Normalised text of a number (the rules of :func:`_rules_for`, in Polars)."""
+    rules = _rules_for(f)
+    sep = f.separador_decimal
+    key = (f.tipo in ("int32", "int64"), sep or "")
+    ops = _UNIFIED_OPS.get(key)
+    if ops is None or any(o is None for _, o in rules):
+        return _pl_rules(c, rules)
+    out = c
+    for kind, old, new in ops:
+        out = out.str.replace_all(old, new, literal=kind == "lit")
+    valid = c.str.contains("|".join(rx for rx, _ in rules))
+    return pl.when(valid).then(out).otherwise(None)
+
+
 def _pl_month_word(word: pl.Expr) -> pl.Expr:
     return (
         word.str.slice(0, 3)
@@ -960,7 +987,7 @@ def polars_parse(f: Field, c: pl.Expr, *, exponent: bool = True) -> pl.Expr:
         return _pl_time(f, c)
     if tipo in ("timestamp", "timestamp_utc"):
         return _pl_timestamp(f, c)
-    norm = _pl_rules(c, _rules_for(f))
+    norm = _pl_norm(f, c)
     if tipo == "float64":
         value = norm.cast(pl.Float64, strict=False)
         return pl.when(value.is_finite()).then(value).otherwise(None)
@@ -981,7 +1008,7 @@ def _pl_decimal(
     dtype = parse_type(f.tipo or "")
     shape = _decimal_shape(f)
     if norm is None:
-        norm = _pl_rules(c, _rules_for(f))
+        norm = _pl_norm(f, c)
     plain = (
         pl.when(norm.str.contains(shape or ""))
         .then(norm.cast(dtype, strict=False))

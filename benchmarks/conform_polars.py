@@ -101,6 +101,11 @@ tipo = "int64"
 separador_decimal = ","
 
 [[coluna]]
+nome = "int_ponto"
+tipo = "int32"
+separador_decimal = "."
+
+[[coluna]]
 nome = "fl_virgula"
 tipo = "float64"
 separador_decimal = ","
@@ -257,6 +262,18 @@ _POOLS = {
         "",
         "9223372036854775807",
         "9223372036854775808",
+    ],
+    "int_ponto": [
+        "12",
+        "1,234",
+        "12.0",
+        "12.000",
+        "12,5",
+        "3000000000",
+        "-4",
+        "x",
+        "",
+        "1,234,567",
     ],
     "fl_virgula": [
         "1.234,56",
