@@ -187,6 +187,10 @@ _RX_DE = rf"^{_SIGN}([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$"
 # is a failure, never a guess. ``0.123`` is not ambiguous (a thousand cannot start
 # with 0).
 _RX_AMBIGUOUS = rf"^{_SIGN}{_LEAD}[.,][0-9]{{3}}$"
+MICRO_HINT = (
+    "o instante tem precisão de microssegundos: uma fração com mais de 6 dígitos só "
+    "vale quando os dígitos além do 6º são zeros"
+)
 AMBIGUOUS_HINT = (
     "valores como 1,000 ou 15.000 são ambíguos (milhar ou decimal): declare "
     "separador_decimal na coluna"
@@ -222,13 +226,16 @@ def _integer_rules(sep: str | None) -> _Rules:
     rules: _Rules = []
     if sep is None:
         rules.append((_RX_AMBIGUOUS, None))
+    # With a declared separator the fraction is not ambiguous (``1,000`` with "," is
+    # 1): any run of zeros is dropped. Automatic mode takes one or two zeros only.
+    zeros = "{1,2}" if sep is None else "+"
     rules.append((rf"^{_SIGN}[0-9]+$", ()))
     if sep in (None, ","):
         rules.append((rf"^{_SIGN}{_LEAD}(\.[0-9]{{3}})+$", (_DROP_DOT,)))
-        rules.append((rf"^{_SIGN}[0-9]+,0{{1,2}}$", (("rx", ",0+$", ""),)))
+        rules.append((rf"^{_SIGN}[0-9]+,0{zeros}$", (("rx", ",0+$", ""),)))
     if sep in (None, "."):
         rules.append((rf"^{_SIGN}{_LEAD}(,[0-9]{{3}})+$", (_DROP_COMMA,)))
-        rules.append((rf"^{_SIGN}[0-9]+\.0{{1,2}}$", (("rx", r"\.0+$", ""),)))
+        rules.append((rf"^{_SIGN}[0-9]+\.0{zeros}$", (("rx", r"\.0+$", ""),)))
     return rules
 
 
@@ -275,7 +282,7 @@ _SERIAL_MAX = 2958465  # 9999-12-31
 
 _HOUR = "([01]?[0-9]|2[0-3])"
 _TS_TIME = (
-    rf"{_HOUR}:([0-5][0-9])(?::([0-5][0-9])(?:[.,]([0-9]{{1,6}}))?)?"
+    rf"{_HOUR}:([0-5][0-9])(?::([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?)?"
     r"(?: *(Z)| *([+-])(0[0-9]|1[0-4]):?([0-5][0-9])?)?$"
 )
 # DuckDB's regexp_extract takes at most 9 groups, so the pieces are read apart:
@@ -284,7 +291,9 @@ _TS_DATE_X = {
     "iso": rf"^({_YEAR})-([0-9]{{1,2}})-([0-9]{{1,2}})",
     "dmy_hms": rf"^([0-9]{{1,2}})/([0-9]{{1,2}})/({_YEAR})",
 }
-_TS_TIME_X = rf"[T ]{_HOUR}:([0-5][0-9])(?::([0-5][0-9])(?:[.,]([0-9]{{1,6}}))?)?"
+_TS_TIME_X = (
+    rf"[T ]{_HOUR}:([0-5][0-9])(?::([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?)?"
+)
 _TS_OFF_X = r"(?: *(Z)| *([+-])(0[0-9]|1[0-4]):?([0-5][0-9])?)$"
 _TS_RX = {
     "iso": (rf"^({_YEAR})-([0-9]{{1,2}})-([0-9]{{1,2}})[T ]" + _TS_TIME, (1, 2, 3)),
@@ -659,7 +668,10 @@ def check_failures(
         limit = _limit(contract, f)
         if failures / max(tried, 1) > limit:
             sample = examples(name)[:EXAMPLES]
-            hint = (
+            micro = (
+                f"; {MICRO_HINT}" if f.tipo in ("timestamp", "timestamp_utc") else ""
+            )
+            hint = micro or (
                 f"; {AMBIGUOUS_HINT}"
                 if f.separador_decimal is None
                 and (

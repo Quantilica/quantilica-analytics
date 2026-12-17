@@ -113,13 +113,20 @@ def normalizar_nome(texto: str) -> str:
     com mais de 63 caracteres é truncado entre palavras (no último ``_`` que deixe
     ao menos 16 caracteres) ou, sem fronteira, em 63.
 
-    Para um cabeçalho que não começa por dígito e cabe em 63 caracteres o
-    resultado é o de ``quantilica.analytics.lake._normalize_name``.
+    ``%``, ``$``, ``°``, ``º`` e ``ª`` são escritos (``pct``, ``cifrao``, ``o``,
+    ``o``, ``a``) antes da limpeza: ``"Taxa (%)"`` dá ``taxa_pct``, e a chave de
+    casamento do nome proposto bate com a do cabeçalho original. É a única
+    divergência deliberada do motor legado.
+
+    Para um cabeçalho sem esses sinais, que não começa por dígito e cabe em 63
+    caracteres, o resultado é o de ``quantilica.analytics.lake._normalize_name``
+    (o motor sem contrato não muda).
 
     Normalizar não é conformar ao glossário: ``"UF"`` dá ``uf``, e o nome do
     glossário (``sigla_uf``) vem de :func:`sugerir_nome_glossario` e do contrato.
     """
-    texto = re.sub(r"[^0-9a-zA-Z]+", "_", _ascii(texto)).strip("_").lower()
+    texto = re.sub(r"[^0-9a-zA-Z]+", "_", _ascii(_trocar_simbolos(texto)))
+    texto = texto.strip("_").lower()
     if not texto:
         return NOME_VAZIO
     if texto[0].isdigit():
@@ -156,8 +163,15 @@ def normalizar_nomes_unicos(nomes: list[str]) -> list[str]:
 
 
 # Sinais que mudam o sentido de um cabeçalho e por isso não são descartados:
-# ``Valor (%)`` é outra coluna que ``Valor``.
-_SIMBOLOS = {"%": "pct", "$": "s", "°": "o", "º": "o", "ª": "a"}
+# ``Valor (%)`` é outra coluna que ``Valor``. ``$`` é ``cifrao`` (e não ``s``) para
+# que ``R$`` e ``RS`` não colidam.
+_SIMBOLOS = {"%": "pct", "$": "cifrao", "°": "o", "º": "o", "ª": "a"}
+
+
+def _trocar_simbolos(texto: str) -> str:
+    for sinal, palavra in _SIMBOLOS.items():
+        texto = texto.replace(sinal, palavra)
+    return texto
 
 
 def chave_de_casamento(texto: str) -> str:
@@ -170,9 +184,7 @@ def chave_de_casamento(texto: str) -> str:
     (``valorpct``) não casa com ``Valor``. É a chave que
     :func:`quantilica.analytics.schema.fold_name` usa.
     """
-    for sinal, palavra in _SIMBOLOS.items():
-        texto = texto.replace(sinal, palavra)
-    return re.sub(r"[^0-9a-z]+", "", _ascii(texto).lower())
+    return re.sub(r"[^0-9a-z]+", "", _ascii(_trocar_simbolos(texto)).lower())
 
 
 # --- glossário ------------------------------------------------------------------------

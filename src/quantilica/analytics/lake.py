@@ -1177,37 +1177,61 @@ def _check_typed_mix(
     path: Path,
     others: Mapping[str, Mapping[str, Any]],
     contract: DataContract | None,
-) -> None:
-    """Refuse a grouped file whose members are not all typed by one contract.
+    force: bool = False,
+) -> bool:
+    """Decide what a member write does with the members that stay in the file.
 
-    ``others`` are the members that stay in the file; ``contract`` types the member
-    being written (``None``: untyped). A typed file carries ``schema_version``,
-    and that stamp means every member is typed, so a mix is an error: rebuild the
-    group (``force``) or type every member.
+    ``others`` are the members of the existing grouped file other than the one
+    being written; ``contract`` types that one (``None``: untyped). A typed file
+    carries ``schema_version``, and that stamp means every member is typed, so:
+
+    * every member typed with the same contract id: fine, even with another
+      ``contract_sha256`` (a contract edited; ``member_matches`` makes the
+      out-of-date members be rewritten on their own calls, and the file is not
+      stamped until the hashes agree again);
+    * a mix of typed and untyped members, or typed members of another contract id:
+      an error, unless ``force``, which returns ``True``: the caller drops the
+      other members (they come back in their own calls) and rewrites the file with
+      this member alone.
+
+    Returns:
+        Whether the other members must be dropped.
+
+    Raises:
+        LakeError: The mix is not acceptable and ``force`` is off; the message says
+            what to do.
     """
     if not others:
-        return
+        return False
     typed = [e.get("schema_version") == SCHEMA_VERSION for e in others.values()]
     mine = contract is not None and contract.conformado
+    problem = None
     if mine != all(typed) or (any(typed) and not all(typed)):
-        raise LakeError(
-            f"{path.name}: o arquivo mistura membros tipados por contrato e "
-            "membros sem tipo; reconstrua o grupo (force) com todos os membros "
-            "no mesmo contrato"
-        )
-    if mine:
+        problem = "mistura membros tipados por contrato e membros sem tipo"
+    elif mine:
         assert contract is not None
-        wanted = _typed_entry_fields(contract)
-        if any(
-            e.get("contract_id") != wanted["contract_id"]
-            or e.get("contract_sha256") != wanted["contract_sha256"]
-            for e in others.values()
-        ):
-            raise LakeError(
-                f"{path.name}: os outros membros foram escritos com outro "
-                f"contrato (id ou sha256 diferente de {contract.dataset_id!r}); "
-                "reconstrua o grupo (force) com o contrato atual"
+        if any(e.get("contract_id") != contract.dataset_id for e in others.values()):
+            problem = (
+                f"tem membros tipados por outro contrato (id diferente de "
+                f"{contract.dataset_id!r})"
             )
+    if problem is None:
+        return False
+    if force:
+        logger.warning(
+            "lake: %s %s: com force, os outros %d membro(s) saem do arquivo e "
+            "voltam nas próprias chamadas",
+            path.name,
+            problem,
+            len(others),
+        )
+        return True
+    raise LakeError(
+        f"{path.name} {problem}. Para reescrever o arquivo só com este membro, "
+        "chame com LakeWriter(force=True): os outros membros saem do arquivo e "
+        "devem ser gravados de novo, cada um na sua chamada, com o mesmo contrato. "
+        "Ou grave todos os membros com o mesmo contrato (ou todos sem contrato)."
+    )
 
 
 def _member_contract_version(
@@ -1239,12 +1263,10 @@ def _typed_footer(members: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
     if not entries or any(e.get("schema_version") != SCHEMA_VERSION for e in entries):
         return {}
     first = entries[0]
-    if any(
-        e.get("contract_id") != first.get("contract_id")
-        or e.get("contract_sha256") != first.get("contract_sha256")
-        for e in entries
-    ):
+    if any(e.get("contract_id") != first.get("contract_id") for e in entries):
         raise LakeError("os membros do arquivo foram escritos com contratos diferentes")
+    if any(e.get("contract_sha256") != first.get("contract_sha256") for e in entries):
+        return {}  # a contract edited: stamped again when every member is rewritten
     out = {META_SCHEMA_VERSION: str(SCHEMA_VERSION)}
     if first.get("contract_id"):
         out[META_CONTRACT_ID] = str(first["contract_id"])
@@ -3726,17 +3748,22 @@ class LakeWriter:
                     f"(file key {owner!r}); refusing to overwrite it"
                 )
             members = found
-            _check_typed_mix(
-                path, {k: e for k, e in found.items() if k != key}, contract
-            )
-            existing = path
-            # The members of the footer account for every row of the file: only
-            # then can each be read back by its ``_origem`` (see below).
-            complete = (
-                sum(int(e.get("rows", -1)) for e in members.values())
-                == pq.ParquetFile(path).metadata.num_rows
-            )
-            replaces = key in members
+            if _check_typed_mix(
+                path,
+                {k: e for k, e in found.items() if k != key},
+                contract,
+                self.force,
+            ):
+                members = {}  # forced: this member alone, the file starts over
+            else:
+                existing = path
+                # The members of the footer account for every row of the file:
+                # only then can each be read back by its ``_origem`` (see below).
+                complete = (
+                    sum(int(e.get("rows", -1)) for e in members.values())
+                    == pq.ParquetFile(path).metadata.num_rows
+                )
+                replaces = key in members
         members[key] = {
             "origin_file": src.name,
             "origin_sha256": digest,

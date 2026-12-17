@@ -1474,7 +1474,7 @@ def _digest(foot: _Footprint, info: _FileInfo) -> None:
     try:
         members = json.loads(kv[META_MEMBERS])
         member_rows = sum(int(m.get("rows", 0)) for m in members.values())
-    except (ValueError, AttributeError, TypeError) as exc:
+    except (ValueError, AttributeError, TypeError, OverflowError) as exc:
         foot.findings.append(
             AuditFinding(
                 "parquet_corrompido",
@@ -1698,6 +1698,14 @@ def _json_or_none(raw: Any) -> Any:
     return raw
 
 
+def _as_int(value: Any) -> int:
+    """``int(value)``, or 0 for a footer value that is not a number."""
+    try:
+        return int(value or 0)
+    except (ValueError, TypeError, OverflowError):
+        return 0
+
+
 def _cast_units(info: _FileInfo) -> list[tuple[str, int, Any, Any, Any]]:
     """``(label, rows, cast_nulls, cast_report, missing_columns)`` per member.
 
@@ -1714,7 +1722,7 @@ def _cast_units(info: _FileInfo) -> list[tuple[str, int, Any, Any, Any]]:
         return [
             (
                 f"membro {key!r}",
-                int(m.get("rows") or 0) if isinstance(m, dict) else 0,
+                _as_int(m.get("rows")) if isinstance(m, dict) else 0,
                 _json_or_none(m.get("cast_nulls")) if isinstance(m, dict) else None,
                 _json_or_none(m.get("cast_report")) if isinstance(m, dict) else None,
                 _json_or_none(m.get("missing_columns"))
@@ -1750,7 +1758,7 @@ def _failure_rates(
             try:
                 failures, tried = int(item["falhas"]), int(item["tentados"])
                 limit = float(item["limite"])
-            except (KeyError, ValueError, TypeError):
+            except (KeyError, ValueError, TypeError, OverflowError):
                 continue
             if tried <= 0:
                 continue
@@ -1762,7 +1770,7 @@ def _failure_rates(
                 continue
             try:
                 failures = int(n)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, OverflowError):
                 continue
             out.append((str(name), failures / rows, failures, rows, max_frac, False))
     return out

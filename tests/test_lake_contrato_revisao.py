@@ -165,9 +165,9 @@ def test_contrato_editado_sem_nova_versao_reconverte(tmp_path: Path) -> None:
     raw = _csv(tmp_path, "a.csv", GOOD)
     first = writer.write_duckdb(raw, partitions=PARTS, contract=_contract())
     footer = _footer(first.outputs[0])
-    assert (
-        footer[META_SCHEMA_VERSION] == "2" and len(footer[META_CONTRACT_SHA256]) == 64
-    )
+    assert footer[META_SCHEMA_VERSION] == "2" and footer[
+        META_CONTRACT_SHA256
+    ].startswith("h1:")
     assert (
         writer.write_duckdb(raw, partitions=PARTS, contract=_contract()).status
         == "skipped"
@@ -236,7 +236,7 @@ def test_skip_do_write_member_exige_o_mesmo_contrato(tmp_path: Path) -> None:
         raw, group_key="g", partitions=PARTS, contract=_contract()
     )
     editado = _contract(
-        TOML.replace('nome = "valor"', 'nome = "valor"\nunidade = "R$"')
+        TOML.replace('nome = "valor"', 'nome = "valor"\nsentinelas = ["-"]')
     )
     assert not writer.is_current_member(
         raw, group_key="g", partitions=PARTS, contract=editado
@@ -311,7 +311,7 @@ def test_hora_e_segundo_de_borda() -> None:
 def test_simbolos_nao_somem_na_chave() -> None:
     assert fold_name("Valor (%)") != fold_name("Valor")
     assert fold_name("Valor (%)") == "valorpct"
-    assert fold_name("Preço ($)") == "precos"
+    assert fold_name("Preço ($)") == "precocifrao"
     assert fold_name("Ângulo °") == "anguloo"
     for texto in (
         "Valor (%)",
@@ -386,11 +386,8 @@ def test_write_member_recusa_mistura(tmp_path: Path) -> None:
     # o arquivo sem tipo não ganha schema_version
     path = next((tmp_path / "lake").rglob("h.parquet"))
     assert META_SCHEMA_VERSION not in _footer(path)
-    # outro contrato (sha256 diferente) no mesmo arquivo também é recusado
-    outro = _contract(
-        TOML.replace("unidade", "unidade")
-        + '\n[[coluna]]\nnome="extra"\ntipo="string"\n'
-    )
+    # outro contrato (id diferente) no mesmo arquivo também é recusado
+    outro = _contract(TOML.replace('id = "rev"', 'id = "outro"'))
     with pytest.raises(LakeError, match="outro contrato"):
         writer.write_member(
             frame,
@@ -441,7 +438,7 @@ def test_write_group_grava_relatorio_e_carimba_so_se_todos_tipados(
     assert writer.write_group("g", members, partitions=PARTS).status == "skipped"
     # contrato editado sem nova versão: o grupo é reescrito
     editado = _contract(
-        TOML.replace('nome = "valor"', 'nome = "valor"\nunidade = "R$"')
+        TOML.replace('nome = "valor"', 'nome = "valor"\nsentinelas = ["-"]')
     )
     again = writer.write_group("g", _typed_members(tmp_path, editado), partitions=PARTS)
     assert again.status == "converted"
@@ -682,3 +679,261 @@ def test_nomes_de_medida_nao_viram_texto() -> None:
     assert tipos_logicos_esperados("cnpj_matriz") == frozenset({"string"})
     assert tipos_logicos_esperados("data_hora") == frozenset({"timestamp"})
     assert tipos_logicos_esperados("data_hora_evento") == frozenset({"timestamp"})
+
+
+# === segunda rodada ===============================================================
+
+
+def _writer_f(lake: Path, force: bool = False) -> LakeWriter:
+    return LakeWriter(
+        lake / "src" / "ds",
+        DatasetDescriptor(
+            source_id="src",
+            dataset_id="ds",
+            alias="ds",
+            partition_keys=["ano"],
+            partition_types={"ano": "varchar"},
+        ),
+        force=force,
+    )
+
+
+def _two_members(tmp_path: Path, writer: LakeWriter, contract: DataContract):
+    a = _csv(tmp_path, "a.csv", GOOD)
+    b = _csv(tmp_path, "b.csv", GOOD)
+    frame = pl.read_csv(a, separator=";", infer_schema=False)
+    kw = {"group_key": "g", "partitions": PARTS, "contract": contract}
+    writer.write_member(frame, a, member_columns={"uf": "sp"}, **kw)
+    writer.write_member(frame, b, member_columns={"uf": "rj"}, **kw)
+    return a, b, frame
+
+
+def test_contrato_editado_nao_trava_o_grupo(tmp_path: Path) -> None:
+    writer = _writer_f(tmp_path / "lake")
+    a, b, frame = _two_members(tmp_path, writer, _contract())
+    editado = _contract(
+        TOML.replace('nome_na_fonte = ["Qtd"]', 'nome_na_fonte = ["Qtd", "Quantidade"]')
+    )
+    # sem force: o mesmo id com outro sha é aceito; o arquivo perde o carimbo até todos voltarem
+    res = writer.write_member(
+        frame,
+        a,
+        group_key="g",
+        partitions=PARTS,
+        contract=editado,
+        member_columns={"uf": "sp"},
+    )
+    assert res.status == "converted"
+    assert META_SCHEMA_VERSION not in _footer(res.outputs[0])
+    assert (
+        writer.write_member(
+            frame,
+            b,
+            group_key="g",
+            partitions=PARTS,
+            contract=editado,
+            member_columns={"uf": "rj"},
+        ).status
+        == "converted"
+    )
+    footer = _footer(res.outputs[0])
+    assert (
+        footer[META_SCHEMA_VERSION] == "2"
+        and footer[META_CONTRACT_SHA256] == editado.sha256()
+    )
+
+
+def test_force_destrava_outro_id_e_a_mensagem_diz_o_que_fazer(tmp_path: Path) -> None:
+    lake = tmp_path / "lake"
+    a, b, frame = _two_members(tmp_path, _writer_f(lake), _contract())
+    outro = _contract(TOML.replace('id = "rev"', 'id = "novo"'))
+    kw = {
+        "group_key": "g",
+        "partitions": PARTS,
+        "contract": outro,
+        "member_columns": {"uf": "sp"},
+    }
+    with pytest.raises(LakeError, match=r"force=True.*cada um na sua chamada"):
+        _writer_f(lake).write_member(frame, a, **kw)
+    res = _writer_f(lake, force=True).write_member(frame, a, **kw)
+    entries = json.loads(_footer(res.outputs[0])["quantilica.members"])
+    assert list(entries) == ["a"]  # os outros voltam nas próprias chamadas
+    assert pq.ParquetFile(res.outputs[0]).metadata.num_rows == 2
+    footer = _footer(res.outputs[0])
+    assert (
+        footer[META_SCHEMA_VERSION] == "2"
+        and footer["quantilica.contract.id"] == "novo"
+    )
+    again = _writer_f(lake).write_member(
+        frame, b, **{**kw, "member_columns": {"uf": "rj"}}
+    )
+    assert again.status == "converted"
+    assert sorted(json.loads(_footer(again.outputs[0])["quantilica.members"])) == [
+        "a",
+        "b",
+    ]
+
+
+def test_adocao_de_grupo_antigo_sem_tipo(tmp_path: Path) -> None:
+    lake = tmp_path / "lake"
+    a = _csv(tmp_path, "a.csv", GOOD)
+    b = _csv(tmp_path, "b.csv", GOOD)
+    frame = pl.read_csv(a, separator=";", infer_schema=False)
+    old = _writer_f(lake)
+    old.write_member(
+        frame, a, group_key="g", partitions=PARTS, member_columns={"uf": "sp"}
+    )
+    old.write_member(
+        frame, b, group_key="g", partitions=PARTS, member_columns={"uf": "rj"}
+    )
+    kw = {"group_key": "g", "partitions": PARTS, "contract": _contract()}
+    with pytest.raises(LakeError, match="force=True"):
+        old.write_member(frame, a, member_columns={"uf": "sp"}, **kw)
+    res = _writer_f(lake, force=True).write_member(
+        frame, a, member_columns={"uf": "sp"}, **kw
+    )
+    assert list(json.loads(_footer(res.outputs[0])["quantilica.members"])) == ["a"]
+    assert _footer(res.outputs[0])[META_SCHEMA_VERSION] == "2"
+    assert pq.read_schema(res.outputs[0]).field("valor").type.precision == 18
+
+
+def test_sha256_so_olha_o_que_muda_os_dados() -> None:
+    base = _contract()
+    assert base.sha256().startswith("h1:") and len(base.sha256()) == 67
+    doc = _contract(
+        TOML.replace(
+            'nome = "valor"',
+            'nome = "valor"\ndescricao = "x"\nunidade = "R$"\nchave_cruzamento = true',
+        )
+    )
+    assert doc.sha256() == base.sha256()  # documentação não reconverte
+    assert (
+        _contract(TOML.replace("decimal(18,2)", "decimal(18, 2)")).sha256()
+        == base.sha256()
+    )
+    assert _contract(TOML.replace('"int32"', '"int64"')).sha256() != base.sha256()
+    assert (
+        _contract(
+            TOML.replace('nome = "valor"', 'nome = "valor"\nsentinelas = ["-"]')
+        ).sha256()
+        != base.sha256()
+    )
+    assert (
+        _contract(
+            TOML.replace(
+                "contract_version = 1",
+                'contract_version = 1\ncolunas_extras = "manter_normalizada"',
+            )
+        ).sha256()
+        != base.sha256()
+    )
+    # a ordem das chaves do TOML não conta
+    reordered = """
+[dataset]
+contract_version = 1
+id = "rev"
+[[coluna]]
+tipo = "int32"
+nome_na_fonte = ["Qtd"]
+nome = "quantidade"
+[[coluna]]
+tipo = "decimal(18,2)"
+nome_na_fonte = ["Valor"]
+nome = "valor"
+"""
+    assert _contract(reordered).sha256() == base.sha256()
+    assert _contract(base.to_toml()).sha256() == base.sha256()
+
+
+def test_inteiro_com_separador_declarado_aceita_qualquer_zeros() -> None:
+    _check(
+        "int32",
+        ["1,000", "15,0", "1.000", "12,5"],
+        [1, 15, 1000, None],
+        separador_decimal=",",
+    )
+    _check(
+        "int32",
+        ["1.000", "15.00", "1,000", "12.5"],
+        [1, 15, 1000, None],
+        separador_decimal=".",
+    )
+    _check(
+        "int32", ["1,000", "15,000", "15,0", "15.00"], [None, None, 15, 15]
+    )  # modo automático
+
+
+def test_fracao_de_segundo_com_zeros_alem_do_sexto_digito() -> None:
+    entradas = [
+        "2024-12-31 10:00:00.1234560",
+        "2024-12-31 10:00:00.123456000",
+        "2024-12-31 10:00:00.1234567",
+        "2024-12-31 10:00:00.123456789",
+        "2024-12-31 10:00:00.1234560000",
+    ]
+    base = 1735639200000000 + 123456
+    _check("timestamp_utc", entradas, [base, base, None, None, None], formato="iso")
+    _check(
+        "timestamp",
+        ["31/12/2024 10:00:00,1234560", "31/12/2024 10:00:00.1234561"],
+        [T(2024, 12, 31, 10, 0, 0, 123456), None],
+        formato="dmy_hms",
+    )
+    c = DataContract.from_toml(
+        '[dataset]\nid="t"\n[[coluna]]\nnome="data_hora_x"\ntipo="timestamp"\nformato="iso"\n'
+    )
+    with pytest.raises(lake_tipos.TiposError, match="microssegundos"):
+        lake_tipos.conform_polars(
+            pl.DataFrame({"data_hora_x": ["2024-12-31 10:00:00.1234567"]}), c
+        )
+
+
+def test_auditoria_nao_aborta_com_rodape_adulterado(tmp_path: Path) -> None:
+    lake = tmp_path / "lake"
+    writer = LakeWriter(
+        lake / "fonte" / "dados",
+        DatasetDescriptor(
+            source_id="fonte",
+            dataset_id="dados",
+            alias="d",
+            partition_keys=["ano"],
+            partition_types={"ano": "varchar"},
+        ),
+    )
+    out = writer.write_group(
+        "g", _typed_members(tmp_path, _contract(), n=1), partitions=PARTS
+    ).outputs[0]
+    table = pq.read_table(out)
+    meta = {k.decode(): v.decode() for k, v in table.schema.metadata.items()}
+    for rows in ('"abc"', "Infinity", "null", '{"a": 1}'):
+        members = json.loads(meta["quantilica.members"])
+        members["m0"]["rows"] = json.loads(rows)
+        members["m0"]["cast_report"] = {
+            "quantidade": {"falhas": "x", "tentados": 1e999, "limite": "y"}
+        }
+        tampered = {**meta, "quantilica.members": json.dumps(members)}
+        pq.write_table(table.replace_schema_metadata(tampered), out)
+        _audit(lake)  # não levanta
+
+
+def test_normalizar_nome_escreve_os_simbolos_como_a_chave() -> None:
+    from quantilica.analytics.lake_nomes import normalizar_nome
+
+    assert normalizar_nome("Taxa (%)") == "taxa_pct"
+    assert normalizar_nome("Preço (R$)") == "preco_rcifrao"
+    assert normalizar_nome("Nº") == "no"
+    assert normalizar_nome("1ª vez") == "col_1a_vez"
+    assert fold_name("R$") == "rcifrao" != fold_name("RS")
+    for cabecalho in (
+        "Taxa (%)",
+        "Preço (R$)",
+        "Valor %",
+        "Nº",
+        "Ângulo °",
+        "Código do Município",
+        "R$ total",
+    ):
+        # a chave do nome proposto bate com a do cabeçalho original
+        assert chave_de_casamento(normalizar_nome(cabecalho)) == chave_de_casamento(
+            cabecalho
+        ), cabecalho

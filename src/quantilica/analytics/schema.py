@@ -114,9 +114,9 @@ def fold_name(text: str) -> str:
     """Name without case, accents, spaces or punctuation (``"Dt. X"`` -> ``dtx``).
 
     Source headers are matched to contract columns through this key. ``%``, ``$``
-    and the ordinal signs are spelled out first (``"Valor (%)"`` -> ``valorpct``),
-    so a ``Valor (%)`` column does not match ``Valor``. The same function as
-    :func:`quantilica.analytics.lake_nomes.chave_de_casamento`.
+    and the ordinal signs are spelled out first (``"Valor (%)"`` -> ``valorpct``,
+    ``"R$"`` -> ``rcifrao``), so a ``Valor (%)`` column does not match ``Valor``.
+    The same function as :func:`quantilica.analytics.lake_nomes.chave_de_casamento`.
     """
     return chave_de_casamento(text)
 
@@ -349,12 +349,43 @@ class DataContract:
         return _contract_from_mapping(data)
 
     def sha256(self) -> str:
-        """SHA-256 of :meth:`to_toml` (the normalised text of a typed contract).
+        """``"h1:"`` and the SHA-256 of what in the contract changes the data.
 
-        Recorded in the footer (``quantilica.contract.sha256``) so that a contract
-        edited without bumping ``contract_version`` still reconverts the dataset.
+        The hash is over canonical JSON (sorted keys, no blanks) of the dataset's
+        ``id``, ``colunas_extras`` and ``max_invalid_frac`` and, for each column in
+        order, ``nome``, ``nome_na_fonte``, ``tipo`` (normalised: ``decimal(18, 2)``
+        is ``decimal(18,2)``), ``formato``, ``sentinelas``, ``verdadeiro``,
+        ``falso``, ``separador_decimal``, ``max_invalid_frac`` and ``obrigatoria``.
+        ``descricao``, ``unidade`` and ``chave_cruzamento`` are documentation: they
+        do not enter, so editing them does not reconvert. The TOML key order does
+        not matter. Recorded in the footer (``quantilica.contract.sha256``) so that
+        a contract edited without a new ``contract_version`` still reconverts the
+        dataset.
         """
-        return hashlib.sha256(self.to_toml().encode("utf-8")).hexdigest()
+        payload = {
+            "id": self.dataset_id,
+            "colunas_extras": self.colunas_extras,
+            "max_invalid_frac": self.max_invalid_frac,
+            "colunas": [
+                {
+                    "nome": f.name,
+                    "nome_na_fonte": list(f.nome_na_fonte),
+                    "tipo": type_name(parse_type(f.tipo or type_name(f.dtype))),
+                    "formato": f.formato,
+                    "sentinelas": list(f.sentinelas),
+                    "verdadeiro": list(f.verdadeiro),
+                    "falso": list(f.falso),
+                    "separador_decimal": f.separador_decimal,
+                    "max_invalid_frac": f.max_invalid_frac,
+                    "obrigatoria": f.required,
+                }
+                for f in self.fields
+            ],
+        }
+        text = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        )
+        return "h1:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     def to_toml(self) -> str:
         """The contract as TOML text (:meth:`from_toml` reads it back)."""
