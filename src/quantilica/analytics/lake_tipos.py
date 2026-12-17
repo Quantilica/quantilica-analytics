@@ -16,7 +16,12 @@ same rules, so that ``LakeWriter.write_duckdb`` (SQL over a CSV read as text) an
 * :func:`check_failures` applies ``max_invalid_frac``: above it the conversion
   fails with the column, the count and up to five examples; below it the value
   becomes null and is counted (``quantilica.cast_nulls`` in the footer).
-* :func:`conform_polars` does it all for a Polars frame.
+* :func:`conform_polars` does it all for a Polars frame. It is the fast path of
+  ``LakeWriter.write_polars(contract=)``: about 0.5 s per million rows for a
+  ``decimal(18,2)`` with a declared separator, and the whole contract of
+  ``benchmarks/conform_polars.py`` (seven columns) on a par with or faster than the
+  DuckDB writer; the notation ``2,99E-2`` and the automatic separator cost more
+  (see :func:`polars_parse`).
 
 Public API (stable, in ``__all__``; fetchers and ``infra/lake_paridade_tipos.py``
 rely on it, so a change of signature or of the rules is a breaking change and
