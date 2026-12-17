@@ -126,10 +126,13 @@ __all__ = [
     "TiposError",
     "cast_report",
     "check_failures",
+    "check_reserved_dtype",
     "conform_polars",
     "match_columns",
     "polars_clean",
     "polars_parse",
+    "reserved_field",
+    "reserved_key",
     "sql_clean",
     "sql_parse",
     "sql_type",
@@ -157,17 +160,77 @@ class Match:
             does not declare, kept as text (``colunas_extras="manter_normalizada"``).
         missing: names of the declared columns the source lacks (the ones a
             partition key supplies are not listed).
-        reserved: source columns named like the engine's reserved columns
-            (:data:`quantilica.analytics.lake_nomes.RESERVADOS`: ``geom_wkb``,
-            ``bbox_*``, ``_origem``...). They are neither declared nor extras:
-            they pass through untouched (type and value), after the contract's
-            columns, in the source order.
+        reserved: ``(source name, reserved name)`` of the source columns that are
+            the engine's own (:data:`quantilica.analytics.lake_nomes.RESERVADOS`:
+            ``geom_wkb``, ``bbox_*``, ``_origem``...), recognised ignoring case and
+            punctuation (``GEOM_WKB``, ``Geom WKB``). They are neither declared nor
+            extras: they pass through after the contract's columns, in the source
+            order, under the reserved name, and their type is checked
+            (:func:`reserved_field`, :func:`check_reserved_dtype`).
     """
 
     pairs: list[tuple[str | None, Field]]
     extras: list[tuple[str, str]] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
-    reserved: list[str] = field(default_factory=list)
+    reserved: list[tuple[str, str]] = field(default_factory=list)
+
+
+def reserved_key(source: str) -> str | None:
+    """The reserved name a source column stands for, ignoring case and punctuation.
+
+    ``GEOM_WKB``, ``Geom WKB`` and ``Bbox_MinX`` are ``geom_wkb`` and ``bbox_minx``;
+    ``_ORIGEM`` is ``_origem``. ``None``: an ordinary column.
+    """
+    low = source.lower()
+    if low in RESERVADOS:
+        return low
+    named = normalizar_nome(source)
+    return named if named in RESERVADOS else None
+
+
+_BINARY_RESERVED = ("geom_wkb", "geom_wkb_original")
+
+
+def reserved_field(name: str) -> Field | None:
+    """The field that reads a reserved column: ``float64`` for ``bbox_*``, or ``None``.
+
+    The other reserved columns need no parser: ``geom_wkb`` and ``geom_wkb_original``
+    are binary, ``geom_status`` and ``_origem`` are text. A ``bbox_*`` from text is
+    read as ``float64`` with the point as decimal separator and the contract's
+    ``max_invalid_frac``.
+    """
+    if RESERVADOS.get(name) != "float64":
+        return None
+    return Field(name, pl.Float64, tipo="float64", separador_decimal=".")
+
+
+def check_reserved_dtype(name: str, source: str, dtype: Any) -> None:
+    """Refuse a reserved column whose Polars type cannot be what the lake stores.
+
+    ``geom_wkb``/``geom_wkb_original`` must be binary (a text column is a WKB nobody
+    decoded); ``bbox_*`` numeric or text (it becomes ``float64``); ``geom_status``
+    and ``_origem`` anything that has a text form (not binary, list or struct).
+
+    Raises:
+        TiposError: The type is impossible for that column.
+    """
+    kind = RESERVADOS[name]
+    if kind == "binary":
+        if dtype not in (pl.Binary, pl.Null):
+            raise TiposError(
+                f"{name} precisa ser binário; o conversor deve decodificar o WKB "
+                f"antes (a coluna {source!r} da fonte é {dtype})"
+            )
+    elif kind == "float64":
+        if not (dtype.is_numeric() or dtype in (pl.String, pl.Null)):
+            raise TiposError(
+                f"{name} precisa ser numérico ou texto com ponto decimal "
+                f"(float64); a coluna {source!r} da fonte é {dtype}"
+            )
+    elif dtype in (pl.Binary, pl.Object) or dtype.is_nested():
+        raise TiposError(
+            f"{name} precisa ser texto; a coluna {source!r} da fonte é {dtype}"
+        )
 
 
 def match_columns(
@@ -190,13 +253,22 @@ def match_columns(
             index.setdefault(fold_name(name), f)
     found: dict[str, str] = {}  # contract name -> source name
     extras: list[str] = []
-    reserved: list[str] = []
+    reserved: list[tuple[str, str]] = []
     for source in source_names:
         f = index.get(fold_name(source))
         if f is None:
             # A reserved column is the engine's own (geometry, bbox, origin): the
-            # contract does not declare it and it is not converted to text.
-            (reserved if source in RESERVADOS else extras).append(source)
+            # contract does not declare it and it is never converted to text.
+            key = reserved_key(source)
+            if key is None:
+                extras.append(source)
+                continue
+            if clash := next((s for s, k in reserved if k == key), None):
+                raise TiposError(
+                    f"as colunas {clash!r} e {source!r} da fonte são a mesma coluna "
+                    f"reservada {key!r}"
+                )
+            reserved.append((source, key))
         elif f.name in found:
             raise TiposError(
                 f"as colunas {found[f.name]!r} e {source!r} da fonte casam com a "
@@ -224,7 +296,7 @@ def match_columns(
             f"o contrato {contract.dataset_id!r} exige as colunas {required}, "
             "ausentes na fonte"
         )
-    taken = {f.name for f in contract.fields} | set(reserved)
+    taken = {f.name for f in contract.fields} | set(RESERVADOS)
     out: list[tuple[str, str]] = []
     for source in extras:
         base = normalizar_nome(source)
@@ -1082,6 +1154,7 @@ def check_failures(
     contract: DataContract,
     stats: Mapping[str, tuple[int, int]],
     examples: Callable[[str], list[str]],
+    extra_fields: Mapping[str, Field] | None = None,
 ) -> dict[str, int]:
     """Apply ``max_invalid_frac``; the failures that remain are the ``cast_nulls``.
 
@@ -1091,6 +1164,8 @@ def check_failures(
             is neither empty nor a sentinel.
         examples: ``examples(column)`` gives up to five failing values (only
             called for a column that goes over the limit).
+        extra_fields: Fields of columns the contract does not declare (the
+            reserved ``bbox_*``), held to the contract's ``max_invalid_frac``.
 
     Returns:
         ``{column: failures}`` of the columns with failures within the limit.
@@ -1099,7 +1174,7 @@ def check_failures(
         TiposError: One or more columns are over their limit; the message lists
             each with its count and examples.
     """
-    by_name = {f.name: f for f in contract.fields}
+    by_name = {**(extra_fields or {}), **{f.name: f for f in contract.fields}}
     over: list[str] = []
     kept: dict[str, int] = {}
     for name, (failures, tried) in stats.items():
@@ -1140,14 +1215,16 @@ def check_failures(
 
 
 def cast_report(
-    contract: DataContract, stats: Mapping[str, tuple[int, int]]
+    contract: DataContract,
+    stats: Mapping[str, tuple[int, int]],
+    extra_fields: Mapping[str, Field] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """``{column: {"falhas", "tentados", "limite"}}`` of the columns with failures.
 
     The footer entry ``quantilica.cast_report``: the audit needs the denominator
     (the values tried, not the rows) and the limit the column was held to.
     """
-    by_name = {f.name: f for f in contract.fields}
+    by_name = {**(extra_fields or {}), **{f.name: f for f in contract.fields}}
     return {
         name: {
             "falhas": int(failures),
@@ -1278,6 +1355,21 @@ def conform_polars(
             c.x = f"__quantilica_x{len(cols)}"
             stage.append(polars_clean(f, _to_text(src_type, col)).alias(c.q))
         cols.append(c)
+    extra_fields: dict[str, Field] = {}
+    for source, name in match.reserved:
+        check_reserved_dtype(name, source, schema[source])
+        rf = reserved_field(name)
+        if rf is None:
+            continue
+        extra_fields[name] = rf
+        col = pl.col(source)
+        c = _Col(rf, source, _direct_cast(rf, schema[source], col))
+        if c.direct is None:
+            c.q = f"__quantilica_q{len(cols)}"
+            c.v = f"__quantilica_v{len(cols)}"
+            c.x = f"__quantilica_x{len(cols)}"
+            stage.append(polars_clean(rf, _to_text(schema[source], col)).alias(c.q))
+        cols.append(c)
     staged = data.with_columns(stage) if stage else data
     exp_on: set[str] = set()  # decimal columns parsed with the exponent branch
 
@@ -1376,9 +1468,11 @@ def conform_polars(
             )
             return out["v"].to_list()
 
-        cast_nulls = check_failures(contract, stats, examples)
+        cast_nulls = check_failures(contract, stats, examples, extra_fields)
         report = {
-            k: v for k, v in cast_report(contract, stats).items() if k in cast_nulls
+            k: v
+            for k, v in cast_report(contract, stats, extra_fields).items()
+            if k in cast_nulls
         }
     typed: list[pl.Expr] = []
     by_source = {c.f.name: c for c in cols}
@@ -1390,8 +1484,23 @@ def conform_polars(
         typed.append(value_of(by_source[f.name], mat).alias(f.name))
     for source, out in match.extras:
         typed.append(pl.col(source).cast(pl.String).alias(out))
-    typed.extend(pl.col(source) for source in match.reserved)
-    result = frame.select(typed)
+    for source, name in match.reserved:
+        if name in extra_fields:  # bbox_*: float64
+            typed.append(value_of(by_source[name], mat).alias(name))
+        elif RESERVADOS[name] == "string" and schema[source] not in (
+            pl.String,
+            pl.Null,
+        ):
+            typed.append(pl.col(source).cast(pl.String).alias(name))
+        else:  # geometry (binary) and text pass through under the reserved name
+            typed.append(pl.col(source).alias(name))
+    try:
+        result = frame.select(typed)
+    except pl.exceptions.PolarsError as exc:
+        raise TiposError(
+            f"o contrato {contract.dataset_id!r}: a conversão das colunas falhou "
+            f"({exc})"
+        ) from exc
     return Conformed(result, cast_nulls, match.missing, report)
 
 

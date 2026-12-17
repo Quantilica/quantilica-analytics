@@ -80,7 +80,9 @@ def test_reservadas_sao_passagem_nem_extra_nem_erro() -> None:
     contract = _contract()  # colunas_extras = "erro"
     names = ["geom_wkb", "CD_MUN", "bbox_minx", "AREA", "bbox_maxy", "geom_status"]
     m = lake_tipos.match_columns(contract, names)
-    assert m.reserved == ["geom_wkb", "bbox_minx", "bbox_maxy", "geom_status"]
+    assert m.reserved == [
+        (n, n) for n in ("geom_wkb", "bbox_minx", "bbox_maxy", "geom_status")
+    ]
     assert m.extras == [] and m.missing == []
     assert [s for s, _ in m.pairs] == ["CD_MUN", "AREA"]
     with pytest.raises(lake_tipos.TiposError, match="Outra"):
@@ -89,14 +91,15 @@ def test_reservadas_sao_passagem_nem_extra_nem_erro() -> None:
 
 def test_todas_as_reservadas_passam() -> None:
     m = lake_tipos.match_columns(_contract(), ["CD_MUN", "AREA", *RESERVADOS])
-    assert m.reserved == list(RESERVADOS)
+    assert m.reserved == [(n, n) for n in RESERVADOS]
 
 
-def test_reservada_nao_colide_com_nome_de_extra() -> None:
+def test_reservada_com_outra_grafia_e_reservada_e_nao_extra() -> None:
     contract = _contract('colunas_extras = "manter_normalizada"')
-    m = lake_tipos.match_columns(contract, ["CD_MUN", "AREA", "Geom WKB", "geom_wkb"])
-    assert m.reserved == ["geom_wkb"]
-    assert m.extras == [("Geom WKB", "geom_wkb_2")]
+    m = lake_tipos.match_columns(contract, ["CD_MUN", "AREA", "Geom WKB"])
+    assert m.reserved == [("Geom WKB", "geom_wkb")] and m.extras == []
+    with pytest.raises(lake_tipos.TiposError, match="mesma coluna reservada"):
+        lake_tipos.match_columns(contract, ["CD_MUN", "Geom WKB", "geom_wkb"])
 
 
 @pytest.mark.parametrize("nome", list(RESERVADOS))
@@ -192,9 +195,9 @@ def test_write_polars_de_ponta_a_ponta(tmp_path: Path) -> None:
 def test_write_duckdb_reservadas_intactas(tmp_path: Path) -> None:
     csv = tmp_path / "malha.csv"
     csv.write_text(
-        "geom_wkb;CD_MUN;bbox_minx;AREA;geom_status;_origem\n"
-        "0101;0100015;-1.5;1,5;ok;a\n"
-        "0102;3550308;2.25;2.000,25;corrigida;b\n",
+        "CD_MUN;bbox_minx;AREA;geom_status;_origem\n"
+        "0100015;-1.5;1,5;ok;a\n"
+        "3550308;2.25;2.000,25;corrigida;b\n",
         encoding="utf-8",
     )
     contract = _contract()  # colunas_extras = "erro": as reservadas não são erro
@@ -203,14 +206,13 @@ def test_write_duckdb_reservadas_intactas(tmp_path: Path) -> None:
     assert table.column_names == [
         "codigo_municipio_ibge",
         "area_km2",
-        "geom_wkb",
         "bbox_minx",
         "geom_status",
         "_origem",
     ]
-    # o motor lê o CSV como texto: o tipo e o valor originais são os do texto
-    assert table["geom_wkb"].to_pylist() == ["0101", "0102"]
-    assert table["bbox_minx"].to_pylist() == ["-1.5", "2.25"]
+    # o CSV é texto: o bbox vira float64, o resto da reservada fica texto
+    assert str(table.schema.field("bbox_minx").type) == "double"
+    assert table["bbox_minx"].to_pylist() == [-1.5, 2.25]
     assert table["geom_status"].to_pylist() == ["ok", "corrigida"]
     assert table["codigo_municipio_ibge"].to_pylist() == ["0100015", "3550308"]
     assert table["area_km2"].to_pylist() == [1.5, 2000.25]
@@ -223,7 +225,7 @@ def test_write_duckdb_manter_normalizada_nao_converte_reservadas(
     tmp_path: Path,
 ) -> None:
     csv = tmp_path / "malha.csv"
-    csv.write_text("geom_wkb;CD_MUN;AREA;Obs Livre\n0101;1;1,5;z\n", encoding="utf-8")
+    csv.write_text("geom_status;CD_MUN;AREA;Obs Livre\nok;1;1,5;z\n", encoding="utf-8")
     contract = _contract('colunas_extras = "manter_normalizada"')
     _dataset(tmp_path).write_duckdb(csv, partitions=PARTS, contract=contract)
     _, table = _read(tmp_path)
@@ -231,7 +233,7 @@ def test_write_duckdb_manter_normalizada_nao_converte_reservadas(
         "codigo_municipio_ibge",
         "area_km2",
         "obs_livre",
-        "geom_wkb",
+        "geom_status",
     ]
 
 

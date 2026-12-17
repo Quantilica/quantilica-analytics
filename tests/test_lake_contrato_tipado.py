@@ -1439,7 +1439,8 @@ def test_api_publica_do_modulo_de_tipos() -> None:
     publico = {
         "Conformed", "Match", "TiposError", "cast_report", "check_failures",
         "conform_polars", "match_columns", "polars_clean", "polars_parse",
-        "sql_clean", "sql_parse", "sql_type",
+        "sql_clean", "sql_parse", "sql_type", "check_reserved_dtype",
+        "reserved_field", "reserved_key",
     }  # fmt: skip
     assert set(lake_tipos.__all__) == publico
     assert all(callable(getattr(lake_tipos, n)) for n in publico)

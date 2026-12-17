@@ -66,12 +66,13 @@ from quantilica.core.lake import dataset_lock as _core_dataset_lock
 from quantilica.core.manifests import read_manifest_sidecar, trusted_sha256
 
 from quantilica.analytics import lake_tipos
+from quantilica.analytics.lake_nomes import RESERVADOS
 from quantilica.analytics.lake_parquet import (
     parquet_options,
     plain_table,
     write_polars_parquet,
 )
-from quantilica.analytics.schema import DataContract
+from quantilica.analytics.schema import DataContract, Field
 from quantilica.analytics.writer import manifest_to_metadata
 
 try:
@@ -2621,6 +2622,11 @@ class LakeWriter:
         are counted in ``quantilica.cast_nulls`` (one extra pass over the
         input).
 
+        With a typed contract, a reserved column of the file (``geom_wkb``,
+        ``bbox_*``, ``geom_status``, ``_origem``; any case) goes through under its reserved name: ``bbox_*`` is
+        read as ``float64`` (failures count like any column), text stays text and a
+        ``geom_wkb`` from a CSV is an error (a WKB cannot be text).
+
         A *typed* contract (:meth:`DataContract.from_toml`) does much more: the
         header is matched to ``nome_na_fonte`` (case, accents, spaces and
         punctuation ignored), every column is cleaned of its sentinels and parsed
@@ -4405,6 +4411,7 @@ class LakeWriter:
                         types,
                         partitions,
                         out,
+                        typed=member.contract is not None,
                     )
                     staged[key] = out
                     entries[key] = {
@@ -4670,8 +4677,14 @@ class LakeWriter:
         types: Mapping[str, str],
         partitions: Mapping[str, Any],
         out: Path,
+        *,
+        typed: bool = False,
     ) -> tuple[int, list[_PartitionClash]]:
         """Write the member's rows, with its columns and ``_origem``, to ``out``.
+
+        A member of a typed contract (``typed``) whose data is a Polars frame has its
+        reserved columns checked (``geom_wkb`` binary, ``bbox_*`` numeric...): the
+        caller conformed them already, so a wrong type is a bug to refuse.
 
         Data columns that collide with a partition key follow the rule above
         :func:`_polars_resolve_partitions` (``Ano`` becomes ``ano_dado``; ``ano`` is
@@ -4687,6 +4700,26 @@ class LakeWriter:
                 else data.columns
             )
             _refuse_member_named(src, names, own)
+            if typed:
+                schema = (
+                    data.collect_schema()
+                    if isinstance(data, pl.LazyFrame)
+                    else data.schema
+                )
+                try:
+                    for name in names:
+                        if name in RESERVADOS and name != ORIGIN_COLUMN:
+                            lake_tipos.check_reserved_dtype(name, name, schema[name])
+                            if (
+                                RESERVADOS[name] == "float64"
+                                and schema[name] != pl.Float64
+                            ):
+                                raise lake_tipos.TiposError(
+                                    f"{name} do membro deve ser float64 (é "
+                                    f"{schema[name]}); conforme-o com conform_polars"
+                                )
+                except lake_tipos.TiposError as exc:
+                    raise LakeError(f"{src.name}: {exc}") from exc
             frame, clashes = _polars_resolve_partitions(
                 data, partitions, types, reserved=own, label=key
             )
@@ -5166,14 +5199,37 @@ class LakeWriter:
         for src, _ in match.extras:
             if src in out_of:
                 outer.append(f"{_ident(alias_of[src])} AS {_ident(out_of[src])}")
+        # Reserved columns (geometry, bbox, origin) go through under their reserved
+        # name, last: ``bbox_*`` is read as float64 (failures counted like any
+        # column), text stays text, and a WKB cannot come out of a CSV.
+        extra_fields: dict[str, Field] = {}
+        for i, (src, name) in enumerate(match.reserved):
+            kind = RESERVADOS[name]
+            if kind == "binary":
+                raise LakeError(
+                    f"{name} precisa ser binário; o conversor deve decodificar o "
+                    f"WKB antes (a coluna {src!r} do arquivo é texto)"
+                )
+            alias = f"r{i}"
+            if kind == "float64":
+                rf = lake_tipos.reserved_field(name)
+                assert rf is not None
+                extra_fields[name] = rf
+                inner.append(
+                    f"{lake_tipos.sql_clean(rf, _ident(src))} AS {_ident(alias)}"
+                )
+                outer.append(
+                    f"{lake_tipos.sql_parse(rf, _ident(alias))} AS {_ident(name)}"
+                )
+                tried.append((name, rf, alias))
+            else:
+                inner.append(f"{_ident(src)} AS {_ident(alias)}")
+                outer.append(f"{_ident(alias)} AS {_ident(name)}")
         if not outer:
             raise LakeError(
                 "No payload columns left to write after dropping partition "
                 f"keys {partition_keys}"
             )
-        # Reserved columns (geometry, bbox, origin) go through untouched, last.
-        outer += [_ident(src) for src in match.reserved]
-        inner += [_ident(src) for src in match.reserved]
         base = f"(SELECT {', '.join(inner)} FROM {read})"
         cast_nulls: dict[str, int] = {}
         report: dict[str, Any] = {}
@@ -5201,12 +5257,16 @@ class LakeWriter:
                 return [r[0] for r in rows]
 
             try:
-                cast_nulls = lake_tipos.check_failures(contract, stats, examples)
+                cast_nulls = lake_tipos.check_failures(
+                    contract, stats, examples, extra_fields
+                )
             except lake_tipos.TiposError as exc:
                 raise LakeError(str(exc)) from exc
             report = {
                 k: v
-                for k, v in lake_tipos.cast_report(contract, stats).items()
+                for k, v in lake_tipos.cast_report(
+                    contract, stats, extra_fields
+                ).items()
                 if k in cast_nulls
             }
         query = f"SELECT {', '.join(outer)} FROM {base}"
