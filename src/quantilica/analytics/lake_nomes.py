@@ -155,13 +155,23 @@ def normalizar_nomes_unicos(nomes: list[str]) -> list[str]:
     return saida
 
 
+# Sinais que mudam o sentido de um cabeçalho e por isso não são descartados:
+# ``Valor (%)`` é outra coluna que ``Valor``.
+_SIMBOLOS = {"%": "pct", "$": "s", "°": "o", "º": "o", "ª": "a"}
+
+
 def chave_de_casamento(texto: str) -> str:
     """Chave para casar o nome da fonte com o do contrato (sem caixa, acento, sinal).
 
     ``"Código do Município"``, ``"CODIGO_DO_MUNICIPIO"`` e ``"codigoDoMunicipio"``
     dão a mesma chave (``codigodomunicipio``). Só sobram letras ASCII e dígitos;
-    ``""`` quando não sobra nada.
+    ``""`` quando não sobra nada. Os sinais ``%``, ``$``, ``°``, ``º`` e ``ª``
+    viram ``pct``, ``s``, ``o``, ``o`` e ``a`` antes da limpeza: ``Valor (%)``
+    (``valorpct``) não casa com ``Valor``. É a chave que
+    :func:`quantilica.analytics.schema.fold_name` usa.
     """
+    for sinal, palavra in _SIMBOLOS.items():
+        texto = texto.replace(sinal, palavra)
     return re.sub(r"[^0-9a-z]+", "", _ascii(texto).lower())
 
 
@@ -506,6 +516,8 @@ _TIPOS_POR_PREFIXO: tuple[tuple[str, frozenset[str]], ...] = (
     ("nome_", frozenset({"string"})),
     ("descricao_", frozenset({"string"})),
 )
+# Nomes que começam por estas palavras medem ou contam: ``quantidade_cnpj`` é número.
+_PREFIXOS_DE_MEDIDA = ("quantidade_", "total_", "numero_de_", "percentual_", "valor_")
 # Palavras de um nome que denunciam identificador: nunca número.
 IDENTIFICADORES = frozenset({"cnpj", "cpf", "cep", "cnae", "ncm", "cid", "cnes"})
 
@@ -516,23 +528,28 @@ def tipos_logicos_esperados(nome: str) -> frozenset[str] | None:
     Ordem: nome reservado (``geom_wkb`` binário, ``bbox_*`` ``float64``); nome do
     glossário (``cnpj`` texto, ``ano`` ``int32``, ``valor`` ``decimal`` ou
     ``float64``); prefixo semântico (``codigo_*``, ``sigla_*``, ``nome_*`` e
-    ``descricao_*`` texto, ``data_*`` data, ``data_hora_*`` instante); nome
-    com uma palavra de identificador (``cnpj``, ``cpf``, ``cep``, ``cnae``,
-    ``ncm``, ``cid``, ``cnes``) ou terminado em ``_codigo``: texto. Os tipos lógicos
-    são ``string``, ``int32``, ``int64``, ``float64``, ``decimal``, ``date``,
-    ``timestamp``, ``bool`` e ``binary``.
+    ``descricao_*`` texto, ``data_*`` data, ``data_hora_*`` e ``data_hora`` instante);
+    nome (que não começa por ``quantidade_``, ``total_``, ``numero_de_``,
+    ``percentual_`` ou ``valor_``) com uma palavra de identificador (``cnpj``,
+    ``cpf``, ``cep``, ``cnae``, ``ncm``, ``cid``, ``cnes``) ou terminado em
+    ``_codigo``: texto. Os tipos lógicos são ``string``, ``int32``, ``int64``,
+    ``float64``, ``decimal``, ``date``, ``timestamp``, ``bool`` e ``binary``.
     """
     if nome in RESERVADOS:
         return frozenset({RESERVADOS[nome]})
     espec = GLOSSARIO.get(nome)
     if espec is not None and not espec.proposto:
         return frozenset(espec.tipos_aceitos)
+    if nome == "data_hora":
+        return frozenset({"timestamp"})
     for prefixo, tipos in _TIPOS_POR_PREFIXO:
         if nome.startswith(prefixo):
             return tipos
     if nome == "codigo" or nome.endswith("_codigo"):
         return frozenset({"string"})
-    if IDENTIFICADORES & set(nome.split("_")):
+    if not nome.startswith(_PREFIXOS_DE_MEDIDA) and IDENTIFICADORES & set(
+        nome.split("_")
+    ):
         return frozenset({"string"})
     if espec is not None:
         return frozenset(espec.tipos_aceitos)

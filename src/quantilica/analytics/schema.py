@@ -44,13 +44,14 @@ import json
 import logging
 import re
 import tomllib
-import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import polars as pl
 import pyarrow as pa
+
+from quantilica.analytics.lake_nomes import chave_de_casamento
 
 logger = logging.getLogger("quantilica.analytics.schema")
 
@@ -111,11 +112,12 @@ class ContratoInvalido(ValueError):
 def fold_name(text: str) -> str:
     """Name without case, accents, spaces or punctuation (``"Dt. X"`` -> ``dtx``).
 
-    Source headers are matched to contract columns through this key.
+    Source headers are matched to contract columns through this key. ``%``, ``$``
+    and the ordinal signs are spelled out first (``"Valor (%)"`` -> ``valorpct``),
+    so a ``Valor (%)`` column does not match ``Valor``. The same function as
+    :func:`quantilica.analytics.lake_nomes.chave_de_casamento`.
     """
-    decomposed = unicodedata.normalize("NFKD", text)
-    ascii_text = "".join(c for c in decomposed if not unicodedata.combining(c))
-    return re.sub(r"[^0-9a-z]+", "", ascii_text.lower())
+    return chave_de_casamento(text)
 
 
 def parse_type(tipo: str) -> pl.DataType:

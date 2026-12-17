@@ -47,7 +47,6 @@ never a guess):
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -55,6 +54,7 @@ from typing import Any
 
 import polars as pl
 
+from quantilica.analytics.lake_nomes import normalizar_nome
 from quantilica.analytics.schema import (
     DataContract,
     Field,
@@ -102,13 +102,6 @@ class Match:
     pairs: list[tuple[str | None, Field]]
     extras: list[tuple[str, str]] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
-
-
-def _snake(raw: str) -> str:
-    import unicodedata
-
-    text = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode()
-    return re.sub(r"[^0-9a-zA-Z]+", "_", text).strip("_").lower() or "col"
 
 
 def match_columns(
@@ -164,11 +157,12 @@ def match_columns(
     taken = {f.name for f in contract.fields}
     out: list[tuple[str, str]] = []
     for source in extras:
-        base = _snake(source)
+        base = normalizar_nome(source)
         name, n = base, 1
         while name in taken:
             n += 1
-            name = f"{base}_{n}"
+            suffix = f"_{n}"
+            name = base[: 63 - len(suffix)] + suffix
         taken.add(name)
         out.append((source, name))
     return Match(pairs, out, missing)
@@ -177,15 +171,26 @@ def match_columns(
 # --- shared rules ------------------------------------------------------------------
 
 _Op = tuple[str, str, str]  # ("lit" | "rx", old/pattern, new)
-_Rules = list[tuple[str, tuple[_Op, ...]]]
+# (regex, operations applied to the text); ``None`` operations mean "fail".
+_Rules = list[tuple[str, tuple[_Op, ...] | None]]
 
 _SIGN = "[+-]?"
-_RX_A = rf"^{_SIGN}([0-9]{{1,3}}(\.[0-9]{{3}})+|[0-9]+),[0-9]+$"
-_RX_B = rf"^{_SIGN}[0-9]{{1,3}}(,[0-9]{{3}})+\.[0-9]+$"
-_RX_C1 = rf"^{_SIGN}[0-9]{{1,3}}(\.[0-9]{{3}}){{2,}}$"
-_RX_C2 = rf"^{_SIGN}[0-9]{{1,3}}(,[0-9]{{3}}){{2,}}$"
+_LEAD = "[1-9][0-9]{0,2}"  # first group of a number with thousands separators
+_RX_A = rf"^{_SIGN}({_LEAD}(\.[0-9]{{3}})+|[0-9]+),[0-9]+$"
+_RX_B = rf"^{_SIGN}{_LEAD}(,[0-9]{{3}})+\.[0-9]+$"
+_RX_C1 = rf"^{_SIGN}{_LEAD}(\.[0-9]{{3}}){{2,}}$"
+_RX_C2 = rf"^{_SIGN}{_LEAD}(,[0-9]{{3}}){{2,}}$"
 _RX_D = rf"^{_SIGN}([0-9]+(\.[0-9]+)?|\.[0-9]+)$"
 _RX_DE = rf"^{_SIGN}([0-9]+(\.[0-9]+)?|\.[0-9]+)([eE][+-]?[0-9]+)?$"
+# One separator and exactly three digits after it (``1,000``, ``15.000``, ``1.234``):
+# thousands or decimals? Without ``separador_decimal`` the answer is "unknown", which
+# is a failure, never a guess. ``0.123`` is not ambiguous (a thousand cannot start
+# with 0).
+_RX_AMBIGUOUS = rf"^{_SIGN}{_LEAD}[.,][0-9]{{3}}$"
+AMBIGUOUS_HINT = (
+    "valores como 1,000 ou 15.000 são ambíguos (milhar ou decimal): declare "
+    "separador_decimal na coluna"
+)
 _DROP_DOT = ("lit", ".", "")
 _DROP_COMMA = ("lit", ",", "")
 _COMMA_TO_DOT = ("lit", ",", ".")
@@ -197,12 +202,13 @@ def _number_rules(sep: str | None, *, exponent: bool) -> _Rules:
     comma: _Rules = [(_RX_A, (_DROP_DOT, _COMMA_TO_DOT))]
     dot: _Rules = [(_RX_B, (_DROP_COMMA,))]
     if sep == ",":
-        thousands = rf"^{_SIGN}[0-9]{{1,3}}(\.[0-9]{{3}})+$"
+        thousands = rf"^{_SIGN}{_LEAD}(\.[0-9]{{3}})+$"
         return [*comma, (thousands, (_DROP_DOT,)), (rf"^{_SIGN}[0-9]+$", ())]
     if sep == ".":
-        thousands = rf"^{_SIGN}[0-9]{{1,3}}(,[0-9]{{3}})+$"
+        thousands = rf"^{_SIGN}{_LEAD}(,[0-9]{{3}})+$"
         return [*dot, (thousands, (_DROP_COMMA,)), (plain, ())]
     return [
+        (_RX_AMBIGUOUS, None),
         *comma,
         *dot,
         (_RX_C1, (_DROP_DOT,)),
@@ -213,13 +219,16 @@ def _number_rules(sep: str | None, *, exponent: bool) -> _Rules:
 
 def _integer_rules(sep: str | None) -> _Rules:
     """Normalisation of an integer to ``[+-]digits``."""
-    rules: _Rules = [(rf"^{_SIGN}[0-9]+$", ())]
+    rules: _Rules = []
+    if sep is None:
+        rules.append((_RX_AMBIGUOUS, None))
+    rules.append((rf"^{_SIGN}[0-9]+$", ()))
     if sep in (None, ","):
-        rules.append((rf"^{_SIGN}[0-9]{{1,3}}(\.[0-9]{{3}})+$", (_DROP_DOT,)))
-        rules.append((rf"^{_SIGN}[0-9]+,0+$", (("rx", ",0+$", ""),)))
+        rules.append((rf"^{_SIGN}{_LEAD}(\.[0-9]{{3}})+$", (_DROP_DOT,)))
+        rules.append((rf"^{_SIGN}[0-9]+,0{{1,2}}$", (("rx", ",0+$", ""),)))
     if sep in (None, "."):
-        rules.append((rf"^{_SIGN}[0-9]{{1,3}}(,[0-9]{{3}})+$", (_DROP_COMMA,)))
-        rules.append((rf"^{_SIGN}[0-9]+\.0+$", (("rx", r"\.0+$", ""),)))
+        rules.append((rf"^{_SIGN}{_LEAD}(,[0-9]{{3}})+$", (_DROP_COMMA,)))
+        rules.append((rf"^{_SIGN}[0-9]+\.0{{1,2}}$", (("rx", r"\.0+$", ""),)))
     return rules
 
 
@@ -245,37 +254,44 @@ _MONTHS = {
     "feb": "02", "apr": "04", "may": "05", "aug": "08", "sep": "09", "oct": "10",
     "dec": "12",
 }  # fmt: skip
-
-_LETTERS = "a-zà-ÿ"
+# The whole word must be a month: full name (Portuguese or English) or a 3-letter
+# abbreviation (``sept`` also). ``Outros``, ``Marketing`` and ``Junh`` are not months.
+_MONTH_WORDS = (
+    "janeiro|fevereiro|mar[cç]o|abril|maio|junho|julho|agosto|setembro|outubro"
+    "|novembro|dezembro|january|february|march|april|june|july|august|september"
+    "|october|november|december|sept|" + "|".join(_MONTHS)
+)
+_YEAR = "[1-9][0-9]{3}"  # 1000 to 9999
 # (regex, (year group, month group, day group)); None = fixed.
 _DATE_RX: dict[str, tuple[str, tuple[int | None, int | None, int | None]]] = {
-    "dmy": (r"^([0-9]{1,2})[/.-]([0-9]{1,2})[/.-]([0-9]{4})$", (3, 2, 1)),
-    "ymd": (r"^([0-9]{4})[/.-]([0-9]{1,2})[/.-]([0-9]{1,2})$", (1, 2, 3)),
-    "ymd8": (r"^([0-9]{4})([0-9]{2})([0-9]{2})$", (1, 2, 3)),
-    "aaaamm": (r"^([0-9]{4})[/.-]?([0-9]{2})$", (1, 2, None)),
-    "mmm-aaaa": (
-        rf"(?i)^([{_LETTERS}]{{3}})[{_LETTERS}]*[/. -]+([0-9]{{4}})$",
-        (2, 1, None),
-    ),
+    "dmy": (rf"^([0-9]{{1,2}})[/.-]([0-9]{{1,2}})[/.-]({_YEAR})$", (3, 2, 1)),
+    "ymd": (rf"^({_YEAR})[/.-]([0-9]{{1,2}})[/.-]([0-9]{{1,2}})$", (1, 2, 3)),
+    "ymd8": (rf"^({_YEAR})([0-9]{{2}})([0-9]{{2}})$", (1, 2, 3)),
+    "aaaamm": (rf"^({_YEAR})[/.-]?([0-9]{{2}})$", (1, 2, None)),
+    "mmm-aaaa": (rf"(?i)^({_MONTH_WORDS})[/. -]+({_YEAR})$", (2, 1, None)),
 }
 _SERIAL_RX = r"^[0-9]+([.,][0-9]+)?$"
 _SERIAL_MAX = 2958465  # 9999-12-31
 
+_HOUR = "([01]?[0-9]|2[0-3])"
 _TS_TIME = (
-    r"([0-9]{1,2}):([0-9]{2})(?::([0-9]{2})(?:[.,]([0-9]{1,9}))?)?"
-    r"(?: *(Z)| *([+-])([0-9]{2}):?([0-9]{2})?)?$"
+    rf"{_HOUR}:([0-5][0-9])(?::([0-5][0-9])(?:[.,]([0-9]{{1,6}}))?)?"
+    r"(?: *(Z)| *([+-])(0[0-9]|1[0-4]):?([0-5][0-9])?)?$"
 )
 # DuckDB's regexp_extract takes at most 9 groups, so the pieces are read apart:
 # the date at the start, the time after the separator, the offset at the end.
 _TS_DATE_X = {
-    "iso": r"^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})",
-    "dmy_hms": r"^([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})",
+    "iso": rf"^({_YEAR})-([0-9]{{1,2}})-([0-9]{{1,2}})",
+    "dmy_hms": rf"^([0-9]{{1,2}})/([0-9]{{1,2}})/({_YEAR})",
 }
-_TS_TIME_X = r"[T ]([0-9]{1,2}):([0-9]{2})(?::([0-9]{2})(?:[.,]([0-9]{1,9}))?)?"
-_TS_OFF_X = r"(?: *(Z)| *([+-])([0-9]{2}):?([0-9]{2})?)$"
+_TS_TIME_X = rf"[T ]{_HOUR}:([0-5][0-9])(?::([0-5][0-9])(?:[.,]([0-9]{{1,6}}))?)?"
+_TS_OFF_X = r"(?: *(Z)| *([+-])(0[0-9]|1[0-4]):?([0-5][0-9])?)$"
 _TS_RX = {
-    "iso": (r"^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})[T ]" + _TS_TIME, (1, 2, 3)),
-    "dmy_hms": (r"^([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})[T ]" + _TS_TIME, (3, 2, 1)),
+    "iso": (rf"^({_YEAR})-([0-9]{{1,2}})-([0-9]{{1,2}})[T ]" + _TS_TIME, (1, 2, 3)),
+    "dmy_hms": (
+        rf"^([0-9]{{1,2}})/([0-9]{{1,2}})/({_YEAR})[T ]" + _TS_TIME,
+        (3, 2, 1),
+    ),
 }
 
 
@@ -312,6 +328,9 @@ def sql_clean(f: Field, ident: str) -> str:
 def _sql_rules(c: str, rules: _Rules) -> str:
     whens = []
     for rx, ops in rules:
+        if ops is None:  # ambiguous: stop here, the value is a failure
+            whens.append(f"WHEN regexp_matches({c}, {_q(rx)}) THEN NULL")
+            continue
         expr = c
         for kind, old, new in ops:
             if kind == "lit":
@@ -327,7 +346,8 @@ def _sql_date(f: Field, c: str) -> str:
     if fmt == "serial_excel":
         num = f"TRY_CAST(replace({c}, ',', '.') AS DOUBLE)"
         return (
-            f"CASE WHEN regexp_matches({c}, {_q(_SERIAL_RX)}) AND {num} >= 1 "
+            f"CASE WHEN regexp_matches({c}, {_q(_SERIAL_RX)}) "
+            f"AND NOT regexp_matches({c}, {_q(_RX_AMBIGUOUS)}) AND {num} >= 1 "
             f"AND {num} < {_SERIAL_MAX + 1} THEN "
             f"TRY_CAST(DATE '1899-12-30' + CAST(floor({num}) AS INTEGER) AS DATE) END"
         )
@@ -403,7 +423,8 @@ def sql_parse(f: Field, c: str) -> str:
         return _sql_timestamp(f, c)
     norm = _sql_rules(c, _rules_for(f))
     if tipo == "float64":
-        return f"TRY_CAST({norm} AS DOUBLE)"
+        value = f"TRY_CAST({norm} AS DOUBLE)"
+        return f"CASE WHEN isfinite({value}) THEN {value} END"
     if tipo in ("int32", "int64"):
         duck = "INTEGER" if tipo == "int32" else "BIGINT"
         return f"TRY_CAST({norm} AS {duck})"
@@ -452,8 +473,8 @@ def polars_clean(f: Field, col: pl.Expr) -> pl.Expr:
 def _pl_rules(c: pl.Expr, rules: _Rules) -> pl.Expr:
     chain: Any = None
     for rx, ops in rules:
-        expr = c
-        for kind, old, new in ops:
+        expr = pl.lit(None, dtype=pl.String) if ops is None else c
+        for kind, old, new in ops or ():
             expr = expr.str.replace_all(old, new, literal=kind == "lit")
         chain = (
             pl.when(c.str.contains(rx)).then(expr)
@@ -468,7 +489,12 @@ def _pl_date(f: Field, c: pl.Expr) -> pl.Expr:
     if fmt == "serial_excel":
         num = c.str.replace(",", ".", literal=True).cast(pl.Float64, strict=False)
         days = num.floor().cast(pl.Int64, strict=False)
-        ok = c.str.contains(_SERIAL_RX) & (num >= 1) & (num < _SERIAL_MAX + 1)
+        ok = (
+            c.str.contains(_SERIAL_RX)
+            & ~c.str.contains(_RX_AMBIGUOUS)
+            & (num >= 1)
+            & (num < _SERIAL_MAX + 1)
+        )
         return (
             pl.when(ok)
             .then((pl.lit(date(1899, 12, 30)) + pl.duration(days=days)).cast(pl.Date))
@@ -578,7 +604,8 @@ def polars_parse(f: Field, c: pl.Expr) -> pl.Expr:
         return _pl_timestamp(f, c)
     norm = _pl_rules(c, _rules_for(f))
     if tipo == "float64":
-        return norm.cast(pl.Float64, strict=False)
+        value = norm.cast(pl.Float64, strict=False)
+        return pl.when(value.is_finite()).then(value).otherwise(None)
     if tipo in ("int32", "int64"):
         return norm.cast(pl.Int32 if tipo == "int32" else pl.Int64, strict=False)
     dtype = parse_type(tipo)
@@ -591,6 +618,14 @@ def polars_parse(f: Field, c: pl.Expr) -> pl.Expr:
 
 
 # --- failure limit -----------------------------------------------------------------
+
+
+def _limit(contract: DataContract, f: Field) -> float:
+    return (
+        f.max_invalid_frac
+        if f.max_invalid_frac is not None
+        else contract.max_invalid_frac
+    )
 
 
 def check_failures(
@@ -621,18 +656,24 @@ def check_failures(
         if not failures:
             continue
         f = by_name[name]
-        limit = (
-            f.max_invalid_frac
-            if f.max_invalid_frac is not None
-            else contract.max_invalid_frac
-        )
+        limit = _limit(contract, f)
         if failures / max(tried, 1) > limit:
             sample = examples(name)[:EXAMPLES]
+            hint = (
+                f"; {AMBIGUOUS_HINT}"
+                if f.separador_decimal is None
+                and (
+                    f.tipo in ("int32", "int64", "float64")
+                    or f.tipo.startswith("decimal")
+                )  # type: ignore[union-attr]
+                else ""
+            )
             over.append(
                 f"{name} ({f.tipo}"
                 + (f", {f.formato}" if f.formato else "")
                 + f"): {failures} de {tried} valores não convertem "
-                f"({failures / max(tried, 1):.4%} > {limit:.4%}); exemplos: {sample}"
+                f"({failures / max(tried, 1):.4%} > {limit:.4%}); "
+                f"exemplos: {sample}{hint}"
             )
         else:
             kept[name] = failures
@@ -643,6 +684,26 @@ def check_failures(
             + "\n- ".join(over)
         )
     return kept
+
+
+def cast_report(
+    contract: DataContract, stats: Mapping[str, tuple[int, int]]
+) -> dict[str, dict[str, Any]]:
+    """``{column: {"falhas", "tentados", "limite"}}`` of the columns with failures.
+
+    The footer entry ``quantilica.cast_report``: the audit needs the denominator
+    (the values tried, not the rows) and the limit the column was held to.
+    """
+    by_name = {f.name: f for f in contract.fields}
+    return {
+        name: {
+            "falhas": int(failures),
+            "tentados": int(tried),
+            "limite": _limit(contract, by_name[name]),
+        }
+        for name, (failures, tried) in stats.items()
+        if failures
+    }
 
 
 # --- Polars frames -----------------------------------------------------------------
@@ -658,11 +719,14 @@ class Conformed:
         cast_nulls: ``{column: values that failed and became null}`` (only
             columns with failures, all within their limit).
         missing: Declared columns the source lacked (null of the contract type).
+        cast_report: ``{column: {"falhas", "tentados", "limite"}}`` for the same
+            columns (see :func:`cast_report`).
     """
 
     data: pl.DataFrame | pl.LazyFrame
     cast_nulls: dict[str, int]
     missing: list[str]
+    cast_report: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def _to_text(dtype: Any, col: pl.Expr) -> pl.Expr:
@@ -677,13 +741,17 @@ def conform_polars(
 ) -> Conformed:
     """Rename and cast a Polars frame to a typed contract.
 
-    ``String`` columns go through the parsers of :mod:`quantilica.analytics.lake_tipos`
-    (the same rules as the DuckDB path). A column that already has a
-    non-``String`` dtype is cast directly when it is numeric, a date/datetime or a
-    bool matching the target (a value that does not survive, such as ``1.5`` into an
-    integer column, counts as a failure) and read through its text otherwise. The
-    failures are checked against ``max_invalid_frac``: for a ``LazyFrame`` that is
-    one more evaluation of the plan (streaming), before anything is written.
+    ``String`` columns go through the parsers of this module (the same rules as the
+    DuckDB path). A column that already has a non-``String`` dtype is cast directly
+    when it is numeric, a date/datetime or a bool matching the target, and read
+    through its text otherwise. A value that does not survive the direct cast
+    counts as a failure: ``1.5`` into an integer column, a float that does not
+    round-trip through ``decimal(p,s)`` or does not fit it, ``inf``/``nan``, a
+    datetime with a time of day into a ``date``, sub-microsecond digits, a datetime
+    with a zone into a ``timestamp`` (declare ``timestamp_utc``) and a float into a
+    ``string`` (a code that arrived as ``1.0`` is not text). The failures are checked
+    against ``max_invalid_frac``: for a ``LazyFrame`` that is one more evaluation of
+    the plan (streaming), before anything is written.
 
     Raises:
         TiposError: A column breaks its limit, or the header does not match the
@@ -694,6 +762,8 @@ def conform_polars(
     match = match_columns(contract, schema.names(), partition_keys=partition_keys)
     typed: list[pl.Expr] = []
     probes: list[pl.Expr] = []
+    failed_of: dict[str, pl.Expr] = {}
+    source_of: dict[str, str] = {}
     columns: list[str] = []
     for source, f in match.pairs:
         dtype = parse_type(f.tipo or "")
@@ -706,25 +776,32 @@ def conform_polars(
         direct = _direct_cast(f, src_type, col)
         if direct is not None:
             value, failed = direct
-            typed.append(value.alias(f.name))
-            probes.append(failed.sum().alias(f"f:{f.name}"))
-            probes.append(col.is_not_null().sum().alias(f"t:{f.name}"))
+            tried = col.is_not_null()
         else:
             clean = polars_clean(f, _to_text(src_type, col))
             value = polars_parse(f, clean)
-            typed.append(value.alias(f.name))
-            if f.tipo != "string":
-                probes.append(
-                    (clean.is_not_null() & value.is_null()).sum().alias(f"f:{f.name}")
-                )
-                probes.append(clean.is_not_null().sum().alias(f"t:{f.name}"))
+            failed = clean.is_not_null() & value.is_null()
+            tried = clean.is_not_null()
+        typed.append(value.alias(f.name))
+        if f.tipo != "string" or direct is not None:
+            probes.append(failed.sum().alias(f"f:{f.name}"))
+            probes.append(tried.sum().alias(f"t:{f.name}"))
+            failed_of[f.name] = failed
+            source_of[f.name] = source
         columns.append(f.name)
     for source, out in match.extras:
         typed.append(pl.col(source).cast(pl.String).alias(out))
     frame = data.lazy()
     cast_nulls: dict[str, int] = {}
+    report: dict[str, dict[str, Any]] = {}
     if probes:
-        row = _collect(frame.select(probes)).row(0, named=True)
+        try:
+            row = _collect(frame.select(probes)).row(0, named=True)
+        except pl.exceptions.PolarsError as exc:
+            raise TiposError(
+                f"o contrato {contract.dataset_id!r}: a conversão de colunas já "
+                f"tipadas falhou ({exc})"
+            ) from exc
         stats = {
             n: (int(row[f"f:{n}"] or 0), int(row[f"t:{n}"] or 0))
             for n in columns
@@ -732,25 +809,25 @@ def conform_polars(
         }
 
         def examples(name: str) -> list[str]:
-            f = next(x for _, x in match.pairs if x.name == name)
-            src = next(s for s, x in match.pairs if x.name == name and s)
-            raw = pl.col(src).cast(pl.String)
-            clean = polars_clean(f, raw)
-            bad = frame.filter(clean.is_not_null() & polars_parse(f, clean).is_null())
+            raw = pl.col(source_of[name]).cast(pl.String, strict=False)
+            bad = frame.filter(failed_of[name])
             out = _collect(
                 bad.select(raw.alias("v")).unique(maintain_order=True).head(EXAMPLES)
             )
             return out["v"].to_list()
 
         cast_nulls = check_failures(contract, stats, examples)
+        report = {
+            k: v for k, v in cast_report(contract, stats).items() if k in cast_nulls
+        }
     result = data.select(typed)
-    return Conformed(result, cast_nulls, match.missing)
+    return Conformed(result, cast_nulls, match.missing, report)
 
 
 def _collect(frame: pl.LazyFrame) -> pl.DataFrame:
     try:
         return frame.collect(engine="streaming")
-    except Exception:  # noqa: BLE001 - the streaming engine may not support the plan
+    except pl.exceptions.PolarsError:
         return frame.collect()
 
 
@@ -760,35 +837,66 @@ def _direct_cast(f: Field, src: Any, col: pl.Expr) -> tuple[pl.Expr, pl.Expr] | 
     target = parse_type(tipo)
     if src == pl.String or src == pl.Null:
         return None
-    if src == target:
-        return col, pl.lit(False)
+    not_null = col.is_not_null()
+    numeric = src.is_numeric()
+    is_float = src in (pl.Float32, pl.Float64)
+    null = pl.lit(None, dtype=target)
     if tipo == "string":
+        if is_float:  # a code that arrived as a float is not text ("1.0")
+            return null, not_null
         return col.cast(pl.String), pl.lit(False)
-    numeric_src = src.is_numeric() if hasattr(src, "is_numeric") else False
-    if numeric_src and tipo in ("int32", "int64"):
+    if tipo in ("int32", "int64"):
+        if not numeric:
+            return None
         value = col.cast(target, strict=False)
-        lost = col.is_not_null() & (
+        lost = not_null & (
             value.is_null() | (value.cast(pl.Float64) != col.cast(pl.Float64))
         )
         return pl.when(lost).then(None).otherwise(value), lost
-    if numeric_src and (tipo == "float64" or tipo.startswith("decimal")):
-        value = col.cast(target, strict=False)
-        return value, col.is_not_null() & value.is_null()
-    if tipo == "date" and src == pl.Datetime:
-        return col.dt.date(), pl.lit(False)
-    if tipo in ("timestamp", "timestamp_utc") and src == pl.Date:
-        value = col.cast(pl.Datetime("us"))
-        if tipo == "timestamp_utc":
-            value = value.dt.replace_time_zone("UTC")
-        return value, pl.lit(False)
-    if tipo == "timestamp" and src == pl.Datetime:
-        zone = getattr(src, "time_zone", None)
-        value = col.dt.replace_time_zone(None) if zone else col
-        return value.cast(pl.Datetime("us")), pl.lit(False)
-    if tipo == "timestamp_utc" and src == pl.Datetime:
-        zone = getattr(src, "time_zone", None)
-        value = (
-            col.dt.convert_time_zone("UTC") if zone else col.dt.replace_time_zone("UTC")
+    if tipo == "float64":
+        if not numeric:
+            return None
+        value = col.cast(pl.Float64, strict=False)
+        finite = value.is_finite()
+        return pl.when(finite).then(value).otherwise(None), not_null & ~finite
+    if isinstance(target, pl.Decimal):
+        if not numeric:
+            return None
+        as_float = col.cast(pl.Float64, strict=False)
+        room = 10.0 ** ((target.precision or 38) - (target.scale or 0))
+        fits = as_float.is_finite() & (as_float.abs() < room)
+        value = pl.when(fits).then(col.cast(target, strict=False)).otherwise(None)
+        lost = not_null & (
+            ~fits | value.is_null() | (value.cast(pl.Float64) != as_float)
         )
-        return value.cast(pl.Datetime("us", "UTC")), pl.lit(False)
+        return pl.when(lost).then(None).otherwise(value), lost
+    if src == target:
+        return col, pl.lit(False)
+    zone = getattr(src, "time_zone", None)
+    if tipo == "date":
+        if src == pl.Datetime:
+            lost = not_null & (
+                pl.lit(zone is not None) | (col.dt.truncate("1d") != col)
+            )
+            return pl.when(lost).then(None).otherwise(col.dt.date()), lost
+        return None
+    if tipo in ("timestamp", "timestamp_utc"):
+        if src == pl.Date:
+            value = col.cast(pl.Datetime("us"))
+            if tipo == "timestamp_utc":
+                value = value.dt.replace_time_zone("UTC")
+            return value, pl.lit(False)
+        if src == pl.Datetime:
+            sub_us = not_null & (col.dt.nanosecond() % 1000 != 0)
+            if tipo == "timestamp":
+                lost = sub_us | (not_null & pl.lit(zone is not None))
+                value = col.cast(pl.Datetime("us"))
+            else:
+                lost = sub_us
+                value = (
+                    col.dt.convert_time_zone("UTC")
+                    if zone
+                    else col.dt.replace_time_zone("UTC")
+                ).cast(pl.Datetime("us", "UTC"))
+            return pl.when(lost).then(None).otherwise(value), lost
     return None
