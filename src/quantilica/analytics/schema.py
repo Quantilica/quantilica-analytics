@@ -38,6 +38,9 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
     falso = ["N"]
     separador_decimal = ","   # optional: ",", "." or "ambos" (float64/decimal:
                               # either one, no thousands); absent = automatic
+    limpeza = "aparar"   # string only: "aparar" (strip the ends) or "digitos"
+                         # (keep only the digits; optional tamanho = 14 pads
+                         # on the left with zeros and fails a longer value)
     max_invalid_frac = 0.001
     obrigatoria = false  # true: a source without the column is an error
     descricao = "..."
@@ -122,6 +125,8 @@ DATE_FORMATS = (
     "dmy_mmm2",
 )
 TIME_FORMATS = ("hms", "hm", "hms_ou_hm")
+TEXT_CLEANINGS = ("aparar", "digitos")
+MAX_DIGITS_SIZE = 64
 TIMESTAMP_FORMATS = (
     "iso",
     "dmy_hms",
@@ -249,6 +254,12 @@ class Field:
             ``None`` (automatic).
         max_invalid_frac (float | None): Tolerated share of values that fail
             the cast; ``None`` uses the contract's value.
+        limpeza (str | None): Cleaning of a ``string`` column: ``"aparar"``
+            strips spaces at both ends (before the sentinels are looked up);
+            ``"digitos"`` removes every character that is not a digit. A value
+            with no digit left, or longer than ``tamanho``, is a cast failure.
+        tamanho (int | None): With ``limpeza = "digitos"``, the length of the
+            result: a shorter value is padded with zeros on the left.
         unidade (str | None): Unit of the measure.
         chave_cruzamento (bool): Whether the column is a join key.
     """
@@ -268,6 +279,8 @@ class Field:
     max_invalid_frac: float | None = None
     unidade: str | None = None
     chave_cruzamento: bool = False
+    limpeza: str | None = None
+    tamanho: int | None = None
 
     def __post_init__(self) -> None:
         # A list of one name is that name; a list is a tuple (hashable, canonical).
@@ -418,7 +431,9 @@ class DataContract:
         ``id``, ``colunas_extras`` and ``max_invalid_frac`` and, for each column in
         order, ``nome``, ``nome_na_fonte``, ``tipo`` (normalised: ``decimal(18, 2)``
         is ``decimal(18,2)``), ``formato``, ``sentinelas``, ``verdadeiro``,
-        ``falso``, ``separador_decimal``, ``max_invalid_frac`` and ``obrigatoria``.
+        ``falso``, ``separador_decimal``, ``max_invalid_frac`` and ``obrigatoria``,
+        plus ``limpeza`` and ``tamanho`` only on the columns that declare them (the
+        hash of a contract without them does not change).
         ``descricao``, ``unidade`` and ``chave_cruzamento`` are documentation: they
         do not enter, so editing them does not reconvert. The TOML key order does
         not matter. Recorded in the footer (``quantilica.contract.sha256``) so that
@@ -445,6 +460,11 @@ class DataContract:
                     "separador_decimal": f.separador_decimal,
                     "max_invalid_frac": f.max_invalid_frac,
                     "obrigatoria": f.required,
+                    **(
+                        {"limpeza": f.limpeza, "tamanho": f.tamanho}
+                        if f.limpeza is not None
+                        else {}
+                    ),
                 }
                 for f in self.fields
             ],
@@ -475,6 +495,8 @@ class DataContract:
                 ("verdadeiro", list(f.verdadeiro) or None),
                 ("falso", list(f.falso) or None),
                 ("separador_decimal", f.separador_decimal),
+                ("limpeza", f.limpeza),
+                ("tamanho", f.tamanho),
                 ("max_invalid_frac", f.max_invalid_frac),
                 ("obrigatoria", True if f.required else None),
                 ("descricao", f.description),
@@ -608,6 +630,8 @@ _COLUMN_KEYS = {
     "verdadeiro",
     "falso",
     "separador_decimal",
+    "limpeza",
+    "tamanho",
     "max_invalid_frac",
     "obrigatoria",
     "descricao",
@@ -672,6 +696,19 @@ def _field_problems(f: Field) -> list[str]:
             'separador_decimal = "ambos" só vale para float64 e decimal(p,s), '
             "não para inteiros"
         )
+    if f.limpeza is not None and f.limpeza not in TEXT_CLEANINGS:
+        problems.append(f"limpeza deve ser {' ou '.join(map(repr, TEXT_CLEANINGS))}")
+    elif f.limpeza is not None and tipo != "string":
+        problems.append("limpeza só vale para colunas string")
+    if f.tamanho is not None:
+        if f.limpeza != "digitos":
+            problems.append('tamanho só vale com limpeza = "digitos"')
+        elif (
+            isinstance(f.tamanho, bool)
+            or not isinstance(f.tamanho, int)
+            or not 1 <= f.tamanho <= MAX_DIGITS_SIZE
+        ):
+            problems.append(f"tamanho deve ser um inteiro de 1 a {MAX_DIGITS_SIZE}")
     if f.max_invalid_frac is not None and not 0 <= f.max_invalid_frac <= 1:
         problems.append("max_invalid_frac deve ficar entre 0 e 1")
     return problems
@@ -714,6 +751,8 @@ def _contract_from_mapping(data: dict[str, Any]) -> DataContract:
                 falso=_text_list(col.get("falso", []), where, "falso"),
                 separador_decimal=col.get("separador_decimal"),
                 max_invalid_frac=col.get("max_invalid_frac"),
+                limpeza=col.get("limpeza"),
+                tamanho=col.get("tamanho"),
                 unidade=col.get("unidade"),
                 chave_cruzamento=bool(col.get("chave_cruzamento", False)),
             )

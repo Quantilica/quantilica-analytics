@@ -5195,7 +5195,7 @@ class LakeWriter:
             alias = alias_of[src]
             value = lake_tipos.sql_parse(f, _ident(alias))
             outer.append(f"{value} AS {_ident(out_of[src])}")
-            if f.tipo != "string":
+            if f.tipo != "string" or f.limpeza == "digitos":
                 tried.append((f.name, f, alias))
         for src, _ in match.extras:
             if src in out_of:

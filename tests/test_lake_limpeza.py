@@ -1,0 +1,347 @@
+# ruff: noqa: E501
+"""Limpeza declarativa de texto por coluna (``limpeza``, ``tamanho``)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import duckdb
+import polars as pl
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from quantilica.core.lake import DatasetDescriptor
+
+from quantilica.analytics import lake_tipos
+from quantilica.analytics.lake import LakeError, LakeWriter
+from quantilica.analytics.schema import (
+    ContratoInvalido,
+    DataContract,
+    Field,
+    parse_type,
+)
+
+PARTS = {"ano": "2024"}
+
+
+def _field(limpeza: str | None = None, tamanho: int | None = None, **kw) -> Field:
+    return Field(
+        "c", parse_type("string"), tipo="string", limpeza=limpeza, tamanho=tamanho, **kw
+    )
+
+
+# (texto, esperado) por configuração; None = nulo (vazio, sentinela ou falha)
+CASOS = [
+    (
+        {"limpeza": "aparar"},
+        [
+            ("NORDESTE       ", "NORDESTE"),
+            ("  Sul", "Sul"),
+            ("\tX\r\n", "X"),
+            ("A  B", "A  B"),
+            ("   ", None),
+            ("", None),
+            ("-", "-"),
+        ],
+    ),
+    (
+        {"limpeza": "aparar", "sentinelas": ("-",)},
+        [(" - ", None), ("-", None), ("a-", "a-")],
+    ),
+    (
+        {"limpeza": "digitos"},
+        [
+            ("33.000.167/0001-01", "33000167000101"),
+            ("123.456.789-09", "12345678909"),
+            (" 12 345-678 ", "12345678"),
+            ("0012", "0012"),
+            ("abc", None),
+            ("-", None),
+            ("***.456.789-**", "456789"),
+            ("", None),
+        ],
+    ),
+    (
+        {"limpeza": "digitos", "tamanho": 14},
+        [
+            ("33.000.167/0001-01", "33000167000101"),
+            ("167000101", "00000167000101"),
+            ("00.000.167/0001-01", "00000167000101"),
+            ("33000167000101", "33000167000101"),
+            ("133.000.167/0001-01", None),
+            ("sem digitos", None),
+            ("", None),
+        ],
+    ),
+    (
+        {"limpeza": "digitos", "tamanho": 8, "sentinelas": ("0",)},
+        [("0", None), ("01.001-000", "01001000"), ("1001000", "01001000")],
+    ),
+    ({}, [("  x  ", "  x  "), ("", None), ("-", "-")]),
+]
+
+
+def _id(c) -> str:
+    return json.dumps(c[0], default=list, sort_keys=True)
+
+
+@pytest.mark.parametrize("kw,pares", CASOS, ids=[_id(c) for c in CASOS])
+def test_limpeza_duckdb_e_polars(kw, pares) -> None:
+    f = _field(**kw)
+    entrada = [p[0] for p in pares]
+    esperado = [p[1] for p in pares]
+    conn = duckdb.connect()
+    conn.execute("create table t(i integer, v varchar)")
+    conn.executemany("insert into t values (?, ?)", list(enumerate(entrada)))
+    expr = lake_tipos.sql_parse(f, lake_tipos.sql_clean(f, "v"))
+    got_sql = [
+        r[0] for r in conn.execute(f"select {expr} from t order by i").fetchall()
+    ]
+    got_pl = (
+        pl.DataFrame({"v": entrada})
+        .select(
+            lake_tipos.polars_parse(f, lake_tipos.polars_clean(f, pl.col("v"))).alias(
+                "p"
+            )
+        )["p"]
+        .to_list()
+    )
+    assert got_sql == esperado
+    assert got_pl == esperado
+
+
+# --- definição do contrato --------------------------------------------------------------
+
+
+def _toml(extra: str, tipo: str = "string") -> str:
+    return (
+        '[dataset]\nid = "t"\ncontract_version = 1\n[[coluna]]\n'
+        f'nome = "cnpj"\ntipo = "{tipo}"\n{extra}\n'
+    )
+
+
+def test_limpeza_no_contrato_ida_e_volta() -> None:
+    c = DataContract.from_toml(_toml('limpeza = "digitos"\ntamanho = 14'))
+    f = c.fields[0]
+    assert f.limpeza == "digitos" and f.tamanho == 14
+    again = DataContract.from_toml(c.to_toml())
+    assert again.fields[0].limpeza == "digitos" and again.fields[0].tamanho == 14
+    assert again.sha256() == c.sha256()
+    assert DataContract.from_toml(_toml('limpeza = "aparar"')).fields[0].tamanho is None
+
+
+@pytest.mark.parametrize(
+    "extra,msg",
+    [
+        ('limpeza = "maiuscula"', "limpeza deve ser"),
+        ('limpeza = "aparar"\ntamanho = 3', "tamanho só vale com limpeza"),
+        ("tamanho = 3", "tamanho só vale com limpeza"),
+        ('limpeza = "digitos"\ntamanho = 0', "tamanho deve ser"),
+        ('limpeza = "digitos"\ntamanho = 65', "tamanho deve ser"),
+        ('limpeza = "digitos"\ntamanho = 2.5', "tamanho deve ser"),
+        ('limpeza = "digitos"\ntamanho = true', "tamanho deve ser"),
+    ],
+)
+def test_limpeza_invalida(extra: str, msg: str) -> None:
+    with pytest.raises(ContratoInvalido, match=msg):
+        DataContract.from_toml(_toml(extra))
+
+
+def test_limpeza_so_vale_para_string() -> None:
+    with pytest.raises(ContratoInvalido, match="limpeza só vale para colunas string"):
+        DataContract.from_toml(_toml('limpeza = "aparar"', tipo="int32"))
+
+
+def test_limpeza_entra_no_sha_e_contrato_sem_limpeza_nao_muda() -> None:
+    base = DataContract.from_toml(_toml(""))
+    aparar = DataContract.from_toml(_toml('limpeza = "aparar"'))
+    dig = DataContract.from_toml(_toml('limpeza = "digitos"'))
+    dig14 = DataContract.from_toml(_toml('limpeza = "digitos"\ntamanho = 14'))
+    dig8 = DataContract.from_toml(_toml('limpeza = "digitos"\ntamanho = 8'))
+    assert (
+        len(
+            {
+                base.sha256(),
+                aparar.sha256(),
+                dig.sha256(),
+                dig14.sha256(),
+                dig8.sha256(),
+            }
+        )
+        == 5
+    )
+    # o hash de um contrato que não declara limpeza é o de antes da chave existir
+    assert (
+        base.sha256()
+        == "h1:"
+        + __import__("hashlib")
+        .sha256(
+            json.dumps(
+                {
+                    "id": "t",
+                    "colunas_extras": "erro",
+                    "max_invalid_frac": 0.001,
+                    "colunas": [
+                        {
+                            "nome": "cnpj",
+                            "nome_na_fonte": [],
+                            "tipo": "string",
+                            "formato": None,
+                            "sentinelas": [],
+                            "verdadeiro": [],
+                            "falso": [],
+                            "separador_decimal": None,
+                            "max_invalid_frac": None,
+                            "obrigatoria": False,
+                        }
+                    ],
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode()
+        )
+        .hexdigest()
+    )
+
+
+# --- escrita ------------------------------------------------------------------------
+
+
+CONTRATO = """
+[dataset]
+id = "teste"
+contract_version = 1
+
+[[coluna]]
+nome = "cnpj"
+nome_na_fonte = ["CNPJ_Fundo"]
+tipo = "string"
+limpeza = "digitos"
+tamanho = 14
+
+[[coluna]]
+nome = "nome_regiao"
+nome_na_fonte = ["REGIAO"]
+tipo = "string"
+limpeza = "aparar"
+
+[[coluna]]
+nome = "quantidade"
+nome_na_fonte = ["Qtd"]
+tipo = "int32"
+"""
+
+
+def _writer(lake: Path) -> LakeWriter:
+    return LakeWriter(
+        lake / "src" / "ds",
+        DatasetDescriptor(
+            source_id="src",
+            dataset_id="ds",
+            alias="ds",
+            partition_keys=["ano"],
+            partition_types={"ano": "varchar"},
+        ),
+    )
+
+
+def _csv(tmp_path: Path, name: str, text: str) -> Path:
+    path = tmp_path / "raw" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _footer(path: Path) -> dict[str, str]:
+    raw = pq.ParquetFile(path).metadata.metadata
+    return {k.decode(): v.decode() for k, v in raw.items()}
+
+
+CAB = "CNPJ_Fundo;REGIAO;Qtd\n"
+BOM = CAB + "33.000.167/0001-01;NORDESTE       ;1\n" + "167000101;  SUL;2\n" + ";;3\n"
+
+
+def test_write_duckdb_e_polars_aplicam_a_limpeza(tmp_path: Path) -> None:
+    contract = DataContract.from_toml(CONTRATO)
+    raw = _csv(tmp_path, "a.csv", BOM)
+    d = _writer(tmp_path / "l1").write_duckdb(raw, partitions=PARTS, contract=contract)
+    frame = pl.read_csv(raw, separator=";", infer_schema=False)
+    p = _writer(tmp_path / "l2").write_polars(
+        frame, raw, partitions=PARTS, contract=contract
+    )
+    td, tp = pq.read_table(d.outputs[0]), pq.read_table(p.outputs[0])
+    assert td.to_pylist() == tp.to_pylist()
+    assert td["cnpj"].to_pylist() == ["33000167000101", "00000167000101", None]
+    assert td["nome_regiao"].to_pylist() == ["NORDESTE", "SUL", None]
+    assert td.schema.field("cnpj").type == pa.string()
+    assert d.cast_nulls == {} and p.cast_nulls == {}
+    assert _footer(d.outputs[0])["quantilica.contract.sha256"] == contract.sha256()
+    # um contrato sem limpeza grava o texto como veio (e tem outro sha256)
+    sem = DataContract.from_toml(
+        CONTRATO.replace('limpeza = "digitos"\ntamanho = 14', "").replace(
+            'limpeza = "aparar"', ""
+        )
+    )
+    s = _writer(tmp_path / "l3").write_duckdb(raw, partitions=PARTS, contract=sem)
+    t = pq.read_table(s.outputs[0])
+    assert t["cnpj"].to_pylist()[0] == "33.000.167/0001-01"
+    assert t["nome_regiao"].to_pylist()[0] == "NORDESTE       "
+    assert _footer(s.outputs[0])["quantilica.contract.sha256"] != contract.sha256()
+
+
+def _muitas(ruins: int) -> str:
+    bons = "".join("33.000.167/0001-01;X;1\n" for _ in range(2000))
+    return CAB + bons + "".join("1233.000.167/0001-01;X;1\n" for _ in range(ruins))
+
+
+def test_falha_de_tamanho_conta_como_cast_nulls(tmp_path: Path) -> None:
+    contract = DataContract.from_toml(CONTRATO)
+    raw = _csv(tmp_path, "a.csv", _muitas(1))  # 1 em 2001: abaixo de 0,1%
+    d = _writer(tmp_path / "l1").write_duckdb(raw, partitions=PARTS, contract=contract)
+    assert d.cast_nulls == {"cnpj": 1}
+    assert json.loads(_footer(d.outputs[0])["quantilica.cast_nulls"]) == {"cnpj": 1}
+    assert pq.read_table(d.outputs[0])["cnpj"].null_count == 1
+    frame = pl.read_csv(raw, separator=";", infer_schema=False)
+    for dado in (frame, frame.lazy()):
+        p = _writer(tmp_path / f"l2{type(dado).__name__}").write_polars(
+            dado, raw, partitions=PARTS, contract=contract
+        )
+        assert p.cast_nulls == {"cnpj": 1}
+
+
+def test_falha_de_tamanho_acima_do_limite_derruba(tmp_path: Path) -> None:
+    contract = DataContract.from_toml(CONTRATO)
+    raw = _csv(tmp_path, "a.csv", _muitas(10))
+    with pytest.raises(LakeError) as err:
+        _writer(tmp_path / "l1").write_duckdb(raw, partitions=PARTS, contract=contract)
+    assert "cnpj" in str(err.value) and "10 de 2010" in str(err.value)
+    assert "1233.000.167/0001-01" in str(err.value)
+    frame = pl.read_csv(raw, separator=";", infer_schema=False)
+    with pytest.raises(LakeError, match="10 de 2010"):
+        _writer(tmp_path / "l2").write_polars(
+            frame.lazy(), raw, partitions=PARTS, contract=contract
+        )
+    with pytest.raises(lake_tipos.TiposError, match="cnpj"):
+        lake_tipos.conform_polars(frame, contract)
+    # limite por coluna
+    frouxo = DataContract.from_toml(
+        CONTRATO.replace("tamanho = 14", "tamanho = 14\nmax_invalid_frac = 0.5")
+    )
+    res = _writer(tmp_path / "l3").write_duckdb(raw, partitions=PARTS, contract=frouxo)
+    assert res.cast_nulls == {"cnpj": 10}
+
+
+def test_coluna_ja_tipada_passa_pela_limpeza_como_texto() -> None:
+    contract = DataContract.from_toml(CONTRATO)
+    frame = pl.DataFrame(
+        {"CNPJ_Fundo": [167000101, None], "REGIAO": ["a ", " b"], "Qtd": [1, 2]}
+    )
+    out = lake_tipos.conform_polars(frame, contract)
+    assert out.data["cnpj"].to_list() == ["00000167000101", None]
+    assert out.data["nome_regiao"].to_list() == ["a", "b"]
+    # um float não é texto de código: continua sendo falha
+    flt = pl.DataFrame({"CNPJ_Fundo": [1.0] * 5, "REGIAO": ["a"] * 5, "Qtd": [1] * 5})
+    with pytest.raises(lake_tipos.TiposError, match="cnpj"):
+        lake_tipos.conform_polars(flt, contract)

@@ -593,9 +593,10 @@ def _sql_in(values: Iterable[str]) -> str:
 def sql_clean(f: Field, ident: str) -> str:
     """SQL text of ``ident`` with empty text and sentinels as ``NULL``.
 
-    A column of another type than ``string`` is trimmed first.
+    A column of another type than ``string`` is trimmed first, and so is a
+    ``string`` column with ``limpeza`` (``aparar`` or ``digitos``).
     """
-    if f.tipo == "string":
+    if f.tipo == "string" and not f.limpeza:
         nulls = _sql_in(["", *f.sentinelas])
         return f"CASE WHEN {ident} IN ({nulls}) THEN NULL ELSE {ident} END"
     trimmed = f"trim({ident}, {_q(TRIM_CHARS)})"
@@ -740,6 +741,20 @@ def _sql_time(f: Field, c: str) -> str:
     return "CASE " + " ".join(whens) + " END"
 
 
+def _sql_digits(f: Field, c: str) -> str:
+    """``limpeza = "digitos"``: the digits, padded to ``tamanho``; failure is ``NULL``.
+
+    No digit left, or more digits than ``tamanho``, is a failure.
+    """
+    digits = f"regexp_replace({c}, '[^0-9]', '', 'g')"
+    if f.tamanho is None:
+        return f"CASE WHEN {digits} <> '' THEN {digits} END"
+    return (
+        f"CASE WHEN {digits} <> '' AND length({digits}) <= {int(f.tamanho)} "
+        f"THEN lpad({digits}, {int(f.tamanho)}, '0') END"
+    )
+
+
 def sql_parse(f: Field, c: str) -> str:
     """DuckDB expression: the typed value of the clean text ``c`` (``NULL`` on failure).
 
@@ -747,7 +762,7 @@ def sql_parse(f: Field, c: str) -> str:
     """
     tipo = f.tipo or ""
     if tipo == "string":
-        return c
+        return _sql_digits(f, c) if f.limpeza == "digitos" else c
     if tipo == "bool":
         true = _sql_in(v.lower() for v in f.verdadeiro)
         false = _sql_in(v.lower() for v in f.falso)
@@ -833,7 +848,7 @@ _NUMERIC += (pl.UInt64, pl.Float32, pl.Float64, pl.Decimal)
 def polars_clean(f: Field, col: pl.Expr) -> pl.Expr:
     """Text expression with empty text and sentinels as null (see :func:`sql_clean`)."""
     null = pl.lit(None, dtype=pl.String)
-    if f.tipo == "string":
+    if f.tipo == "string" and not f.limpeza:
         return pl.when(col.is_in(["", *f.sentinelas])).then(null).otherwise(col)
     trimmed = col.str.strip_chars(TRIM_CHARS)
     return pl.when(trimmed.is_in(["", *f.sentinelas])).then(null).otherwise(trimmed)
@@ -1043,6 +1058,16 @@ def _pl_time(f: Field, c: pl.Expr) -> pl.Expr:
     return chain.otherwise(None)
 
 
+def _pl_digits(f: Field, c: pl.Expr) -> pl.Expr:
+    """Polars twin of :func:`_sql_digits`."""
+    digits = c.str.replace_all("[^0-9]", "")
+    ok = digits.str.len_chars() > 0
+    if f.tamanho is not None:
+        ok = ok & (digits.str.len_chars() <= f.tamanho)
+        digits = digits.str.zfill(f.tamanho)
+    return pl.when(ok).then(digits).otherwise(None)
+
+
 def polars_parse(f: Field, c: pl.Expr, *, exponent: bool = True) -> pl.Expr:
     """Polars expression: the typed value of the clean text ``c`` (null on failure).
 
@@ -1054,7 +1079,7 @@ def polars_parse(f: Field, c: pl.Expr, *, exponent: bool = True) -> pl.Expr:
     """
     tipo = f.tipo or ""
     if tipo == "string":
-        return c
+        return _pl_digits(f, c) if f.limpeza == "digitos" else c
     if tipo == "bool":
         low = c.str.to_lowercase()
         return (
@@ -1288,7 +1313,11 @@ class _Col:
     @property
     def counted(self) -> bool:
         """Whether its failures are checked (a text column is not: it never fails)."""
-        return self.f.tipo != "string" or self.direct is not None
+        return (
+            self.f.tipo != "string"
+            or self.f.limpeza == "digitos"
+            or self.direct is not None
+        )
 
     @property
     def decimal(self) -> bool:
@@ -1382,7 +1411,7 @@ def conform_polars(
     def value_of(c: _Col, mat: bool) -> pl.Expr:
         if c.direct is not None:
             return c.direct[0]
-        if c.f.tipo == "string":
+        if c.f.tipo == "string" and c.f.limpeza != "digitos":
             return pl.col(c.q)
         if mat:
             return pl.col(c.v)
@@ -1420,7 +1449,8 @@ def conform_polars(
                 parsed = [
                     polars_parse(c.f, pl.col(c.q), exponent=False).alias(c.v)
                     for c in cols
-                    if c.direct is None and c.f.tipo != "string"
+                    if c.direct is None
+                    and (c.f.tipo != "string" or c.f.limpeza == "digitos")
                 ]
                 frame, mat = staged.with_columns(parsed), True
             probes: list[pl.Expr] = []
@@ -1530,6 +1560,8 @@ def _direct_cast(f: Field, src: Any, col: pl.Expr) -> tuple[pl.Expr, pl.Expr] | 
     if tipo == "string":
         if is_float:  # a code that arrived as a float is not text ("1.0")
             return null, not_null
+        if f.limpeza:  # cleaned as text, like a column that arrived as text
+            return None
         return col.cast(pl.String), pl.lit(False)
     if tipo in ("int32", "int64"):
         if not numeric:
