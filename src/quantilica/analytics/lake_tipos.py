@@ -46,9 +46,10 @@ never a guess):
   English, any case: ``MAI``/``MAY``, ``SET``/``SEP``...; any other time is a
   failure), ``dmy_mmm2`` (``01/mar/12``, ``01-mar-12``: two-digit year with pivot
   50, so 00-49 is 2000-2049 and 50-99 is 1950-1999; a four-digit year is a
-  failure, use ``dmy`` or ``mmm-aaaa``), ``mmm-aaaa`` (``Dez-2024``, ``dez/2024``, month names in
-  Portuguese or English, only the first three letters count, so with or without
-  accent) and ``serial_excel`` (days since 1899-12-30; the 1900 leap-year quirk
+  failure, use ``dmy`` or ``mmm-aaaa``),
+  ``mmm-aaaa`` (``Dez-2024``, ``dez/2024``, month names in Portuguese or English,
+  only the first three letters count, so with or without accent) and
+  ``serial_excel`` (days since 1899-12-30; the 1900 leap-year quirk
   of Excel for serials below 61 is not reproduced). An impossible date
   (``31/02/2024``) is a failure.
 * ``timestamp`` / ``timestamp_utc``: ``iso`` (``2024-12-31T23:59:59.123Z``, a
