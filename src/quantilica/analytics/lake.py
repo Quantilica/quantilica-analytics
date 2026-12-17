@@ -66,7 +66,11 @@ from quantilica.core.lake import dataset_lock as _core_dataset_lock
 from quantilica.core.manifests import read_manifest_sidecar, trusted_sha256
 
 from quantilica.analytics import lake_tipos
-from quantilica.analytics.lake_parquet import parquet_options, write_polars_parquet
+from quantilica.analytics.lake_parquet import (
+    parquet_options,
+    plain_table,
+    write_polars_parquet,
+)
 from quantilica.analytics.schema import DataContract
 from quantilica.analytics.writer import manifest_to_metadata
 
@@ -1771,7 +1775,8 @@ def _unify_types(
 
     A column of type ``NULL`` (all null) takes the type the column has in the
     other sources, and ``TIMESTAMP_NS`` meeting ``TIMESTAMP`` becomes
-    ``TIMESTAMP`` (the cast is checked for loss). Any other divergence is left
+    ``TIMESTAMP`` and ``TIME_NS`` meeting ``TIME`` becomes ``TIME`` (the cast is
+    checked for loss). Any other divergence is left
     for :func:`_check_same_schema` to refuse.
     """
     seen: dict[str, list[str]] = {}
@@ -1787,6 +1792,8 @@ def _unify_types(
             targets[column] = next(iter(real))
         elif real == {"TIMESTAMP", "TIMESTAMP_NS"}:
             targets[column] = "TIMESTAMP"
+        elif real == {"TIME", "TIME_NS"}:
+            targets[column] = "TIME"
     return targets
 
 
@@ -1796,15 +1803,17 @@ _INTEGER_ORDER = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT")
 def _widest_type(kinds: Collection[str]) -> str:
     """One type for a column that members carry with different types.
 
-    The widest signed integer, ``TIMESTAMP`` for ``TIMESTAMP_NS`` meeting it, and
-    ``VARCHAR`` for anything else (``2019`` next to ``2019/2020``): the cast back is
-    checked by the group like every other cast.
+    The widest signed integer, ``TIMESTAMP`` for ``TIMESTAMP_NS`` meeting it
+    (``TIME`` for ``TIME_NS``), and ``VARCHAR`` for anything else (``2019`` next to
+    ``2019/2020``): the cast back is checked by the group like every other cast.
     """
     real = set(kinds) - {"NULL"}
     if len(real) <= 1:
         return next(iter(real), "VARCHAR")
     if real == {"TIMESTAMP", "TIMESTAMP_NS"}:
         return "TIMESTAMP"
+    if real == {"TIME", "TIME_NS"}:
+        return "TIME"
     if real <= set(_INTEGER_ORDER):
         return max(real, key=_INTEGER_ORDER.index)
     return "VARCHAR"
@@ -3697,6 +3706,13 @@ class LakeWriter:
         contract: DataContract | None = None,
     ) -> LakeWriteResult:
         frame = data.collect() if isinstance(data, pl.LazyFrame) else data
+        # ``_origem`` is the engine's own column: one coming from the source (any
+        # case) is refused, as :meth:`write_group` does, never dropped silently.
+        _refuse_member_named(
+            src,
+            [c for c in frame.columns if _fold(c) == _fold(ORIGIN_COLUMN)],
+            {ORIGIN_COLUMN},
+        )
         typed: dict[str, Any] = {}
         if contract is not None:
             try:
@@ -3819,7 +3835,7 @@ class LakeWriter:
                         f"WHERE {_ident(ORIGIN_COLUMN)} <> {_lit(key)} "
                         f"UNION ALL BY NAME {query}"
                     )
-                conn.register("novo", frame.to_arrow())
+                conn.register("novo", plain_table(frame.to_arrow()))
                 copy_to = f"TO {_lit(str(tmp_out))} ({_kv_options(meta)})"
                 sorted_query = f"{query} ORDER BY {order}"
                 # The sort columns are constant in a member (its member columns and
