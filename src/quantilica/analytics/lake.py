@@ -6273,6 +6273,17 @@ def _is_typed(contract: object) -> bool:
     return isinstance(contract, DataContract) and contract.conformado
 
 
+ERROR_MAX_CHARS = 600
+
+
+def _one_line(exc: BaseException, limit: int = ERROR_MAX_CHARS) -> str:
+    """Every line of the message on one line, cut at ``limit`` characters."""
+    message = str(exc).strip()
+    text = " ".join(p for p in (ln.strip() for ln in message.splitlines()) if p)
+    text = text or repr(exc)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def _convert_spec_file(
     writer: LakeWriter,
     spec: DatasetSpec,
@@ -6499,8 +6510,7 @@ def convert_with_specs(
         try:  # a function is called once per dataset, not once per file
             spec = replace(spec, contract=spec.resolved_contract())
         except Exception as exc:
-            first_line = (str(exc).strip().splitlines() or [repr(exc)])[0]
-            result.errors.append(f"{spec.dataset_id}: contrato: {first_line}")
+            result.errors.append(f"{spec.dataset_id}: contrato: {_one_line(exc)}")
             continue
         # Locate files for this spec
         candidate_dirs = [input_dir / spec.dataset_id]
@@ -6561,6 +6571,7 @@ def convert_with_specs(
             alias=spec.alias,
             partition_keys=list(spec.partition_keys),
             partition_types=spec.partition_types,
+            schema_version=SCHEMA_VERSION if _is_typed(spec.contract) else None,
         )
         writer = LakeWriter(
             lake_dir / source_id / spec.dataset_id,
@@ -6570,13 +6581,14 @@ def convert_with_specs(
             if_converter_older=if_converter_older,
         )
 
+        ok_files = 0
         # One DuckDB connection for every file of the dataset.
         with writer.session():
             for path in selected_files:
                 try:
                     partitions = spec.partitions_from(path)
                 except Exception as exc:
-                    result.errors.append(f"{path.name}: {exc}")
+                    result.errors.append(f"{path.name}: {_one_line(exc)}")
                     continue
 
                 try:
@@ -6588,12 +6600,26 @@ def convert_with_specs(
                         result.skipped += 1
                     else:
                         result.converted += 1
+                    ok_files += 1
                 except Exception as exc:
-                    message = str(exc).strip()
-                    first_line = message.splitlines()[0] if message else repr(exc)
-                    result.errors.append(f"{path.name}: {first_line}")
+                    result.errors.append(f"{path.name}: {_one_line(exc)}")
+
+        # A dataset typed by contract carries ``schema_version`` in ``_dataset.json``,
+        # also when every file was skipped (an output written before the stamp).
+        if ok_files and _is_typed(spec.contract):
+            _stamp_schema_version(writer.dataset_dir)
 
     return result
+
+
+def _stamp_schema_version(dataset_dir: Path) -> None:
+    try:
+        descriptor = DatasetDescriptor.load(dataset_dir)
+    except (OSError, ValueError):
+        return
+    if descriptor.schema_version != SCHEMA_VERSION:
+        descriptor.schema_version = SCHEMA_VERSION
+        descriptor.save(dataset_dir)
 
 
 class SpecLakeConverter:

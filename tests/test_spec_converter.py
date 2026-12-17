@@ -475,3 +475,75 @@ def test_spec_com_contrato_tipado_reader_polars(tmp_path: Path):
     assert res.converted == 1 and not res.errors, res.errors
     table = pq.read_table(path)
     assert table.column("codigo_titulo").to_pylist() == ["007", "010"]
+
+
+def test_spec_tipado_grava_schema_version_no_descritor(tmp_path: Path):
+    import json
+
+    from quantilica.analytics.schema import DataContract
+
+    raw_dir, lake_dir = _raw_tipado(tmp_path)
+    contract = DataContract.from_toml(
+        _TOML_TIPADO.replace(
+            "contract_version = 3",
+            'contract_version = 3\ncolunas_extras = "manter_normalizada"',
+        )
+    )
+    desc = lake_dir / "demo" / "titulos" / "_dataset.json"
+    res = convert_with_specs(
+        "demo", {"titulos": _spec_tipado(contract)}, raw_dir, lake_dir
+    )
+    assert res.converted == 1, res.errors
+    assert json.loads(desc.read_text())["schema_version"] == 2
+
+    # descritor antigo (sem o carimbo) + arquivo já convertido: a rodada que pula marca
+    dados = json.loads(desc.read_text())
+    del dados["schema_version"]
+    desc.write_text(json.dumps(dados))
+    res = convert_with_specs(
+        "demo", {"titulos": _spec_tipado(contract)}, raw_dir, lake_dir
+    )
+    assert res.skipped == 1
+    assert json.loads(desc.read_text())["schema_version"] == 2
+
+
+def test_spec_sem_contrato_tipado_nao_grava_schema_version(tmp_path: Path):
+    import json
+
+    raw_dir, lake_dir = _raw_tipado(tmp_path)
+    spec = DatasetSpec(
+        dataset_id="titulos",
+        partition_keys=("ano",),
+        partitions_from=lambda p: {"ano": 2024},
+    )
+    res = convert_with_specs("demo", {"titulos": spec}, raw_dir, lake_dir)
+    assert res.converted == 1, res.errors
+    desc = lake_dir / "demo" / "titulos" / "_dataset.json"
+    assert "schema_version" not in json.loads(desc.read_text())
+
+
+def test_erro_por_arquivo_traz_todas_as_linhas_e_a_coluna(tmp_path: Path):
+    from quantilica.analytics.schema import DataContract
+
+    raw_dir, lake_dir = _raw_tipado(tmp_path)
+    csv = raw_dir / "titulos" / "titulos_2024@20261025.csv"
+    csv.write_text(
+        "Data Vencimento;Mes;PU;Ativo;Codigo\n31/12/2030;99/2024;1,5;S;1\n" * 3,
+        encoding="utf-8",
+    )
+    contract = DataContract.from_toml(_TOML_TIPADO)
+    res = convert_with_specs(
+        "demo", {"titulos": _spec_tipado(contract)}, raw_dir, lake_dir
+    )
+    assert res.converted == 0 and len(res.errors) == 1
+    erro = res.errors[0]
+    assert "\n" not in erro and len(erro) <= 600 + len("titulos_2024@20261025.csv: ")
+    assert "competencia" in erro, erro
+
+
+def test_erro_longo_e_cortado_em_600_caracteres():
+    from quantilica.analytics.lake import _one_line
+
+    texto = _one_line(ValueError("a\n  b  \n\n" + "x" * 1000))
+    assert texto.startswith("a b x") and len(texto) == 600 and texto.endswith("…")
+    assert _one_line(ValueError("")) == "ValueError('')"
