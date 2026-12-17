@@ -24,14 +24,15 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
     nome_na_fonte = ["DT_COMPTC"]    # synonyms; matching ignores case, accents,
                                      # spaces and punctuation
     tipo = "date"        # string|int32|int64|float64|decimal(p,s)|date|
-                         # timestamp|timestamp_utc|bool
+                         # timestamp|timestamp_utc|bool|time
     formato = "ymd"      # date: dmy|ymd|aaaamm|mmaaaa|mmm-aaaa|serial_excel|
                          # ymd_zero|dmy_zero|sas_zero|dmy_mmm2;
                          # timestamp: iso|dmy_hms|sas|dmy_opt_hms|ymd_opt_hms|
                          # sas_opt|dmy_mmm2_opt|dmy_hms_hifen|dmy_opt_hms_hifen.
                          # A list ("formato = [...]") is tried in order: the
                          # first that recognises the text wins; formats
-                         # should be mutually exclusive
+                         # should be mutually exclusive;
+                         # time: hms|hm|hms_ou_hm
     sentinelas = ["-"]   # become null (empty text always does)
     verdadeiro = ["S"]   # bool only
     falso = ["N"]
@@ -106,6 +107,7 @@ BASIC_TYPES = (
     "timestamp",
     "timestamp_utc",
     "bool",
+    "time",
 )
 DATE_FORMATS = (
     "dmy",
@@ -119,6 +121,7 @@ DATE_FORMATS = (
     "sas_zero",
     "dmy_mmm2",
 )
+TIME_FORMATS = ("hms", "hm", "hms_ou_hm")
 TIMESTAMP_FORMATS = (
     "iso",
     "dmy_hms",
@@ -182,6 +185,7 @@ def parse_type(tipo: str) -> pl.DataType:
         "timestamp": pl.Datetime("us"),
         "timestamp_utc": pl.Datetime("us", "UTC"),
         "bool": pl.Boolean(),
+        "time": pl.Time(),
     }
     if tipo not in simple:
         raise ContratoInvalido(
@@ -205,6 +209,7 @@ def type_name(dtype: _DType) -> str:
         ("float64", pl.Float64),
         ("date", pl.Date),
         ("bool", pl.Boolean),
+        ("time", pl.Time),
     ):
         if dtype == simple:
             return name
@@ -628,8 +633,10 @@ def _field_problems(f: Field) -> list[str]:
         parse_type(tipo)
     except ContratoInvalido as exc:
         return [str(exc)]
-    if tipo in ("date", "timestamp", "timestamp_utc"):
-        known = DATE_FORMATS if tipo == "date" else TIMESTAMP_FORMATS
+    if tipo in ("date", "timestamp", "timestamp_utc", "time"):
+        known = {"date": DATE_FORMATS, "time": TIME_FORMATS}.get(
+            tipo, TIMESTAMP_FORMATS
+        )
         fmts = formatos_de(f)
         if f.formato is None or (isinstance(f.formato, tuple) and not fmts):
             problems.append(f"{tipo} exige formato entre {', '.join(known)}")
@@ -645,7 +652,7 @@ def _field_problems(f: Field) -> list[str]:
             if dup:
                 problems.append(f"formato repetido na lista: {', '.join(dup)}")
     elif f.formato is not None:
-        problems.append("formato só vale para date e timestamp")
+        problems.append("formato só vale para date, timestamp e time")
     if tipo == "bool":
         if not f.verdadeiro or not f.falso:
             problems.append("bool exige verdadeiro e falso")

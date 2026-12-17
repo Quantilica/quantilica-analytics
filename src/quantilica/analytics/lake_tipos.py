@@ -87,6 +87,10 @@ never a guess):
   ``separador_decimal`` in the contract when the column is ambiguous. Integer
   columns read ``1.234`` as 1234 and accept ``12,0``. ``decimal(p,s)`` refuses
   more fractional digits than ``s`` (nothing is rounded silently).
+* ``time`` (time of day, ``time64[us]`` in the Parquet, DuckDB ``TIME``): ``hms``
+  (``13:45:30``, ``9:05:00.5``: fraction up to 6 digits), ``hm`` (``13:45``) and
+  ``hms_ou_hm`` (either); hour up to 23 (``24:00:00`` is a failure), minute and
+  second up to 59. A list of formats works as for dates.
 * ``bool``: the values of ``verdadeiro``/``falso`` (case-insensitive).
 * sentinels: for every type but ``string`` the text is trimmed first; empty text
   and the declared ``sentinelas`` (exact match) become null. A ``string`` column
@@ -468,6 +472,17 @@ _TS_OPTIONAL = (
 _TS_WORD_MONTH = ("sas", "sas_opt", "dmy_mmm2_opt")
 
 
+# time of day (``time`` columns): groups hour, minute, second, fraction
+_TIME_RX = {
+    "hms": rf"^{_HOUR}:([0-5][0-9]):([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?$",
+    "hm": rf"^{_HOUR}:([0-5][0-9])$",
+}
+
+
+def _time_formats(fmt: str) -> list[str]:
+    return ["hms", "hm"] if fmt == "hms_ou_hm" else [fmt]
+
+
 def _ts_time_x(fmt: str) -> str:
     if fmt == "dmy_mmm2_opt":
         return _TS_TIME_X_DMM2
@@ -619,6 +634,29 @@ def _sql_timestamp_one(f: Field, fmt: str, c: str) -> str:
     return f"CASE WHEN {guard} THEN {value} END"
 
 
+def _sql_time(f: Field, c: str) -> str:
+    """Time of day (``TIME``): the first format of the list that recognises it."""
+    whens = []
+    for fmt in formatos_de(f):
+        for name in _time_formats(fmt):
+            rx = _TIME_RX[name]
+
+            def g(n: int, rx: str = rx) -> str:
+                return f"regexp_extract({c}, {_q(rx)}, {n})"
+
+            if name == "hms":
+                text = (
+                    f"lpad({g(1)}, 2, '0') || ':' || {g(2)} || ':' || {g(3)} || "
+                    f"'.' || rpad(left({g(4)}, 6), 6, '0')"
+                )
+            else:
+                text = f"lpad({g(1)}, 2, '0') || ':' || {g(2)} || ':00.000000'"
+            whens.append(
+                f"WHEN regexp_matches({c}, {_q(rx)}) THEN TRY_CAST({text} AS TIME)"
+            )
+    return "CASE " + " ".join(whens) + " END"
+
+
 def sql_parse(f: Field, c: str) -> str:
     """DuckDB expression: the typed value of the clean text ``c`` (``NULL`` on failure).
 
@@ -636,6 +674,8 @@ def sql_parse(f: Field, c: str) -> str:
         )
     if tipo == "date":
         return _sql_date(f, c)
+    if tipo == "time":
+        return _sql_time(f, c)
     if tipo in ("timestamp", "timestamp_utc"):
         return _sql_timestamp(f, c)
     norm = _sql_rules(c, _rules_for(f))
@@ -692,6 +732,7 @@ def sql_type(f: Field) -> str:
         "timestamp": "TIMESTAMP",
         "timestamp_utc": "TIMESTAMPTZ",
         "bool": "BOOLEAN",
+        "time": "TIME",
     }
     if tipo in simple:
         return simple[tipo]
@@ -857,6 +898,41 @@ def _pl_timestamp_one(f: Field, fmt: str, c: pl.Expr) -> pl.Expr:
     return pl.when(guard).then(value).otherwise(None)
 
 
+def _pl_time(f: Field, c: pl.Expr) -> pl.Expr:
+    """Twin of :func:`_sql_time`."""
+    chain: Any = None
+    for fmt in formatos_de(f):
+        for name in _time_formats(fmt):
+            rx = _TIME_RX[name]
+
+            def g(n: int, rx: str = rx) -> pl.Expr:
+                return c.str.extract(rx, n).fill_null("")
+
+            if name == "hms":
+                text = pl.concat_str(
+                    [
+                        g(1).str.zfill(2),
+                        pl.lit(":"),
+                        g(2),
+                        pl.lit(":"),
+                        g(3),
+                        pl.lit("."),
+                        (g(4).str.slice(0, 6) + pl.lit("000000")).str.slice(0, 6),
+                    ]
+                )
+            else:
+                text = pl.concat_str(
+                    [g(1).str.zfill(2), pl.lit(":"), g(2), pl.lit(":00.000000")]
+                )
+            parsed = text.str.to_time("%H:%M:%S%.f", strict=False)
+            chain = (
+                pl.when(c.str.contains(rx)).then(parsed)
+                if chain is None
+                else chain.when(c.str.contains(rx)).then(parsed)
+            )
+    return chain.otherwise(None)
+
+
 def polars_parse(f: Field, c: pl.Expr) -> pl.Expr:
     """Polars expression: the typed value of the clean text ``c`` (null on failure).
 
@@ -877,6 +953,8 @@ def polars_parse(f: Field, c: pl.Expr) -> pl.Expr:
         )
     if tipo == "date":
         return _pl_date(f, c)
+    if tipo == "time":
+        return _pl_time(f, c)
     if tipo in ("timestamp", "timestamp_utc"):
         return _pl_timestamp(f, c)
     norm = _pl_rules(c, _rules_for(f))

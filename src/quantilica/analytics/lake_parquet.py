@@ -17,8 +17,9 @@ zstd 3 and 122 880 rows.
 The Arrow types of the file are also normalised here (:func:`plain_schema`):
 text is ``string``, never ``large_string`` (Polars records ``large_string`` in the
 ``ARROW:schema`` entry of the footer, and PyArrow then reads it back that way),
-and a dictionary is stored as its value type. Instants and ``null`` columns are
-left as they are: a typed contract already yields ``timestamp[us]`` and no
+a dictionary is stored as its value type and a time of day is ``time64[us]``
+(Polars writes nanoseconds). Instants and ``null`` columns are left as they are: a
+typed contract already yields ``timestamp[us]`` and no
 ``null`` column, and the grouped files merge the members' own types themselves
 (nanoseconds are normalised there, with a check that nothing is lost).
 """
@@ -110,6 +111,8 @@ def _plain_type(dtype: pa.DataType) -> pa.DataType:
         return pa.string()
     if pa.types.is_large_binary(dtype) or pa.types.is_binary_view(dtype):
         return pa.binary()
+    if pa.types.is_time(dtype):  # Polars writes time64[ns]; the lake stores time64[us]
+        return pa.time64("us")
     if pa.types.is_dictionary(dtype):
         return _plain_type(dtype.value_type)
     if pa.types.is_large_list(dtype):

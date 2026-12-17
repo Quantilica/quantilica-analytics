@@ -523,6 +523,7 @@ def tipo_esperado_pelo_glossario(nome: str) -> str | None:
 _TIPOS_POR_PREFIXO: tuple[tuple[str, frozenset[str]], ...] = (
     ("data_hora_", frozenset({"timestamp"})),
     ("data_", frozenset({"date"})),
+    ("hora_", frozenset({"time"})),
     ("codigo_", frozenset({"string"})),
     ("sigla_", frozenset({"string"})),
     ("nome_", frozenset({"string"})),
@@ -540,12 +541,13 @@ def tipos_logicos_esperados(nome: str) -> frozenset[str] | None:
     Ordem: nome reservado (``geom_wkb`` binário, ``bbox_*`` ``float64``); nome do
     glossário (``cnpj`` texto, ``ano`` ``int32``, ``valor`` ``decimal`` ou
     ``float64``); prefixo semântico (``codigo_*``, ``sigla_*``, ``nome_*`` e
-    ``descricao_*`` texto, ``data_*`` data, ``data_hora_*`` e ``data_hora`` instante);
+    ``descricao_*`` texto, ``data_*`` data, ``hora_*`` hora do dia, ``data_hora_*`` e
+    ``data_hora`` instante);
     nome (que não começa por ``quantidade_``, ``total_``, ``numero_de_``,
     ``percentual_`` ou ``valor_``) com uma palavra de identificador (``cnpj``,
     ``cpf``, ``cep``, ``cnae``, ``ncm``, ``cid``, ``cnes``) ou terminado em
     ``_codigo``: texto. Os tipos lógicos são ``string``, ``int32``, ``int64``,
-    ``float64``, ``decimal``, ``date``, ``timestamp``, ``bool`` e ``binary``.
+    ``float64``, ``decimal``, ``date``, ``time``, ``timestamp``, ``bool`` e ``binary``.
     """
     if nome in RESERVADOS:
         return frozenset({RESERVADOS[nome]})
@@ -575,6 +577,7 @@ def tipo_logico_de_arrow(tipo_arrow: str) -> str:
     ``uint16`` -> ``int32``; ``int64``/``uint32``/``uint64`` -> ``int64``; ``float``,
     ``double`` e ``halffloat`` -> ``float64``; ``decimal128(p, s)`` -> ``decimal``;
     ``date32``/``date64`` -> ``date``; ``timestamp[...]`` -> ``timestamp``;
+    ``time32[...]``/``time64[...]`` -> ``time``;
     ``bool`` -> ``bool``; ``binary``/``large_binary`` -> ``binary``. O resto
     (``null``, ``dictionary<...>``, listas) volta como veio, sem equivalente.
     """
@@ -593,6 +596,8 @@ def tipo_logico_de_arrow(tipo_arrow: str) -> str:
         return "date"
     if t.startswith("timestamp"):
         return "timestamp"
+    if t.startswith("time"):  # time32[s], time64[us]: after "timestamp"
+        return "time"
     if t in ("bool", "boolean"):
         return "bool"
     if t in ("binary", "large_binary"):
