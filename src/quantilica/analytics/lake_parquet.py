@@ -6,10 +6,13 @@ on, and an explicit row group size. The DuckDB writers take it as a ``COPY``
 clause (:meth:`ParquetOptions.duckdb`), the Polars and PyArrow writers as keyword
 arguments (:meth:`ParquetOptions.polars`, :meth:`ParquetOptions.pyarrow`).
 
-The defaults come from the benchmark in ``benchmarks/parquet_options.md`` of the
-repository history (``zstd`` level 3, row groups of 122 880 rows): the larger row
-group sizes and the higher zstd level saved little size for a slower filtered
-read.
+The defaults come from ``benchmarks/parquet_options.py`` on two real files (2.5
+million rows of text, 4.6 million rows of numbers and text): row groups of 524 288
+and 1 048 576 rows saved only 1% to 4% of the size, slowed the full scan (20 ms to
+27 and 31 ms) and gained nothing on a narrow range filter on a clustered column
+(3 ms to 4 to 12 ms, since fewer groups are skipped); zstd 9 saved 3% to 9%
+against level 3 for 30% to 80% more write time, with the same read time. So:
+zstd 3 and 122 880 rows.
 
 The Arrow types of the file are also normalised here (:func:`plain_schema`):
 text is ``string``, never ``large_string`` (Polars records ``large_string`` in the

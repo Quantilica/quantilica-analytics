@@ -667,3 +667,32 @@ def test_write_member_com_contrato(tmp_path: Path) -> None:
             _read_text(raw), raw, group_key="g2", partitions=PARTS,
             contract=DataContract("x", [Field("a", pl.String)]),
         )  # fmt: skip
+
+
+def test_chave_de_particao_no_arquivo_e_check_dataset(tmp_path: Path) -> None:
+    contract = DataContract.from_toml(
+        """
+[dataset]
+id = "p"
+[[coluna]]
+nome = "ano"
+nome_na_fonte = ["ANO"]
+tipo = "int32"
+[[coluna]]
+nome = "quantidade"
+tipo = "int64"
+"""
+    )
+    raw = _csv(tmp_path, "p.csv", "ANO,Quantidade\n2024,5\n2024,6\n")
+    writer = _writer(tmp_path / "lake")
+    res = writer.write_duckdb(raw, partitions=PARTS, contract=contract, separator=",")
+    assert pq.read_schema(res.outputs[0]).names == ["quantidade"]
+    from quantilica.analytics.lake import check_dataset
+
+    assert check_dataset(tmp_path / "lake" / "src" / "ds") == []
+    # o mesmo contrato no Polars
+    frame = pl.read_csv(raw, infer_schema=False)
+    other = _writer(tmp_path / "lake2").write_polars(
+        frame, raw, partitions=PARTS, contract=contract
+    )
+    assert pq.read_schema(other.outputs[0]).names == ["quantidade"]

@@ -6,6 +6,9 @@ the pieces that need heavy dependencies:
 * :class:`LakeWriter` converts a raw file into ``<file_key>[-NNN].parquet``
   inside its Hive partition, with two engines: DuckDB (streaming CSV/TXT,
   ZIP and 7z, any encoding) and Polars (DataFrame/LazyFrame).
+  With a typed column contract (:meth:`DataContract.from_toml`) both engines write
+  the same typed Parquet (:mod:`quantilica.analytics.lake_tipos`), through the
+  single set of Parquet options of :mod:`quantilica.analytics.lake_parquet`.
 * :func:`check_dataset` verifies a dataset against the contract, including
   that DuckDB, Polars and PyArrow read the same rows and partition types.
 * :func:`scan_dataset` and :func:`duckdb_view_sql` read a dataset back.
@@ -2439,6 +2442,18 @@ class LakeWriter:
         Columns typed by ``contract`` go through ``TRY_CAST``; the failures
         are counted in ``quantilica.cast_nulls`` (one extra pass over the
         input).
+
+        A *typed* contract (:meth:`DataContract.from_toml`) does much more: the
+        header is matched to ``nome_na_fonte`` (case, accents, spaces and
+        punctuation ignored), every column is cleaned of its sentinels and parsed
+        by the rules of :mod:`quantilica.analytics.lake_tipos`, a column missing
+        from the source becomes null of its type (listed in
+        ``quantilica.missing_columns``), an undeclared one is an error unless
+        ``colunas_extras`` keeps it, and a column whose failures exceed
+        ``max_invalid_frac`` raises :class:`LakeError` before anything is written.
+        The Parquet carries ``quantilica.schema_version`` and the contract's
+        version. ``rename``, ``required`` and ``decimal_comma`` are not used then
+        (the contract says it all).
         """
         src = Path(src)
         origin = Path(src_origin) if src_origin is not None else src
@@ -3275,6 +3290,12 @@ class LakeWriter:
         the in-memory engine when the plan is not streamable). With
         ``max_part_bytes`` the frame is collected and split by rows, sized by
         its uncompressed estimate, so parts stay at or below the limit.
+
+        A typed ``contract`` (:meth:`DataContract.from_toml`) renames and casts the
+        frame as in :meth:`write_duckdb` (see :func:`lake_tipos.conform_polars`);
+        for a LazyFrame the failure count is one more evaluation of the plan,
+        before the sink. The types written are the contract's, with text as
+        ``string`` (never ``large_string``).
 
         ``origin_outputs`` declares every output ``src`` produces in this dataset
         (one Parquet per year, say), as :func:`output_id` names them and this
