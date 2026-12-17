@@ -45,6 +45,35 @@ grouped files included) and checks, in this order:
    size, and the source has no Parquet that the manifest does not list (see
    :mod:`quantilica.analytics.lake_publish`).
 
+8. **Columns** (opt-in, ``checks_de_colunas=True``; ``nome_coluna``,
+   ``tipo_proibido``, ``tipo_instavel``, ``cast_nulls_alto``,
+   ``schema_version_ausente``): names and types of the columns against the
+   standard of the lake (:mod:`quantilica.analytics.lake_nomes`), read from the
+   Parquet footers only (the Arrow schema and ``quantilica.*`` metadata, never the
+   data). They are off by default so that the audit of a lake that has not been
+   rebuilt keeps its verdict; each source turns them on as it migrates.
+
+   * ``nome_coluna``: a name that does not match ``^[a-z][a-z0-9_]*$`` or is
+     longer than 63 characters, a reserved-namespace name that is not reserved, or
+     a source name where the glossary has a conformed one (``uf`` for
+     ``sigla_uf``). One finding per ``(dataset, column)``. Warnings (cryptic
+     source prefixes such as ``co_``/``nu_``, a synonym that serves two glossary
+     entries) do not fail: they are summed up in a note.
+   * ``tipo_proibido``: a column of type ``null``, ``large_string`` (use
+     ``string``) or Arrow ``dictionary``, or whose type contradicts what its name
+     says (``cnpj`` as an integer, ``codigo_*`` as a number, ``ano`` as
+     ``int64``, ``data_*`` as text). One finding per ``(dataset, column, type)``.
+   * ``tipo_instavel``: the same column with different Arrow types in files of
+     one dataset (``string`` and ``large_string`` do not count here: the latter is
+     a ``tipo_proibido`` already).
+   * ``cast_nulls_alto``: the ``quantilica.cast_nulls`` footer entry of a column
+     is more than ``cast_nulls_max_frac`` of the file's rows (default 0.001, the
+     ``max_invalid_frac`` of the contracts). One finding per ``(dataset,
+     column)``, for the worst file.
+   * ``schema_version_ausente``: files with no ``quantilica.schema_version`` in
+     the footer. Informative: it is listed but never fails the audit, nor the
+     publication result of the source.
+
 Publication state
 -----------------
 Besides the findings, the report says, per source, whether it is *published*
@@ -116,6 +145,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -133,6 +163,7 @@ from quantilica.core.manifests import MANIFEST_SIDECAR_SUFFIX, read_manifest_sid
 
 from quantilica.analytics.lake import (
     DESCRIPTOR_FILENAME,
+    META_CAST_NULLS,
     META_FILE_KEY,
     META_MEMBERS,
     META_ORIGIN_OUTPUTS,
@@ -141,6 +172,11 @@ from quantilica.analytics.lake import (
     TMP_SUFFIX,
     check_dataset,
     footer_from_metadata,
+)
+from quantilica.analytics.lake_nomes import (
+    tipo_logico_de_arrow,
+    tipos_logicos_esperados,
+    verificar_nome,
 )
 from quantilica.analytics.lake_publish import (
     BUILD_MANIFEST_NAME,
@@ -178,9 +214,23 @@ CATEGORIES: dict[str, str] = {
     "manifesto_divergente": "arquivo do _build.json ausente, com outro tamanho, "
     "ou manifesto ilegível/ausente em modo somente leitura",
     "parquet_fora_do_manifesto": "Parquet na fonte que o _build.json não lista",
+    "nome_coluna": "coluna com nome fora do padrão do lake (checks_de_colunas)",
+    "tipo_proibido": "coluna com tipo proibido ou que contradiz o nome "
+    "(checks_de_colunas)",
+    "tipo_instavel": "mesma coluna com tipos Arrow diferentes entre arquivos "
+    "do dataset (checks_de_colunas)",
+    "cast_nulls_alto": "falhas de cast no rodapé acima do limite (checks_de_colunas)",
+    "schema_version_ausente": "Parquet sem quantilica.schema_version no rodapé "
+    "(informativo)",
 }
 # Findings that only mean "the sync has not finished": the source is incomplete.
 MANIFEST_CATEGORIES = frozenset({"manifesto_divergente", "parquet_fora_do_manifesto"})
+# Findings that are listed but never fail the audit or a source's publication.
+INFORMATIVE_CATEGORIES = frozenset({"schema_version_ausente"})
+# Footer key of the schema version (written by the lake writer).
+META_SCHEMA_VERSION = "quantilica.schema_version"
+# Default for ``cast_nulls_max_frac``: the ``max_invalid_frac`` of the contracts.
+CAST_NULLS_MAX_FRAC = 0.001
 
 # Raw files that carry no table, so having no Parquet is expected (heuristic used
 # when the converter has no ``inventory()``): documents, images and office files.
@@ -252,7 +302,8 @@ class AuditFinding:
 class AuditReport:
     """Result of :func:`lake_audit`.
 
-    ``ok`` is true when there are no findings; checks that did not run (no raw
+    ``ok`` is true when there are no findings other than the informative ones
+    (:data:`INFORMATIVE_CATEGORIES`); checks that did not run (no raw
     input, no ledger, readers off) are listed in ``checks`` and do not fail the
     audit. ``datasets`` maps ``"<source>/<dataset>"`` to its counts.
     """
@@ -275,7 +326,7 @@ class AuditReport:
 
     @property
     def ok(self) -> bool:
-        return not self.findings
+        return all(f.category in INFORMATIVE_CATEGORIES for f in self.findings)
 
     def by_category(self) -> dict[str, int]:
         """Number of findings per category (only the categories with findings)."""
@@ -728,7 +779,11 @@ def _source_result(
     """The publication result of one source (see the module docstring)."""
     # A finding that belongs to no source (a folder that could not be listed)
     # counts against every source: it cannot be told where it happened.
-    mine = [f for f in findings if f.source in (source, None)]
+    mine = [
+        f
+        for f in findings
+        if f.source in (source, None) and f.category not in INFORMATIVE_CATEGORIES
+    ]
     if marker is not None and (
         not manifest_build or marker.get("build_id") != manifest_build
     ):
@@ -747,10 +802,15 @@ class _FileInfo:
     num_rows: int = 0
     footer: dict[str, str] = field(default_factory=dict)
     error: str | None = None
+    # ``(column name, Arrow type as text)`` in file order; only with column checks
+    columns: tuple[tuple[str, str], ...] = ()
 
 
-def _inspect(item: tuple[tuple[str, ...], Path], integrity: bool) -> _FileInfo:
-    """Open one Parquet: footer and (optionally) one column of its last row group."""
+def _inspect(
+    item: tuple[tuple[str, ...], Path], integrity: bool, columns: bool = False
+) -> _FileInfo:
+    """Open one Parquet: footer, schema (``columns``) and (optionally) one column
+    of its last row group."""
     parts, path = item
     info = _FileInfo(parts)
     try:
@@ -759,6 +819,8 @@ def _inspect(item: tuple[tuple[str, ...], Path], integrity: bool) -> _FileInfo:
             md = pf.metadata
             info.num_rows = md.num_rows
             info.footer = footer_from_metadata(md)
+            if columns:
+                info.columns = tuple((f.name, str(f.type)) for f in pf.schema_arrow)
             if integrity:
                 if pf.num_row_groups == 0:
                     if md.num_rows:
@@ -961,6 +1023,8 @@ def lake_audit(
     read_only: bool = False,
     clear_marker: bool = False,
     state: Path | str | None = None,
+    checks_de_colunas: bool = False,
+    cast_nulls_max_frac: float = CAST_NULLS_MAX_FRAC,
 ) -> AuditReport:
     """Audit ``lake_dir``; see the module docstring for the checks.
 
@@ -1001,14 +1065,24 @@ def lake_audit(
         state: State file (outside the lake) that receives, per source, the
             ``build_id`` audited, the result and when (merged with what the file
             already holds). See :mod:`quantilica.analytics.lake_publish`.
+        checks_de_colunas: Also check the names and types of the columns (module
+            docstring, item 8): ``nome_coluna``, ``tipo_proibido``,
+            ``tipo_instavel``, ``cast_nulls_alto`` and ``schema_version_ausente``.
+            Off by default: a lake that has not been rebuilt under the typed
+            standard would fail them wholesale; turn it on source by source
+            (``sources=[...]``) as each one migrates. Reads the Arrow schema of
+            each footer, nothing else.
+        cast_nulls_max_frac: Largest fraction of a file's rows that may have
+            failed a cast (``quantilica.cast_nulls`` of the footer) before
+            ``cast_nulls_alto`` is raised. Only with ``checks_de_colunas``.
 
     Returns:
         The :class:`AuditReport`; ``report.ok`` is the verdict;
         ``report.publicacao`` has the result per source.
 
     Raises:
-        ValueError: ``read_only`` with ``clear_marker``, or ``state`` inside the
-            lake.
+        ValueError: ``read_only`` with ``clear_marker``, ``state`` inside the
+            lake, or ``cast_nulls_max_frac`` outside ``[0, 1]``.
     """
     started = time.monotonic()
     lake_path = Path(lake_dir)
@@ -1019,6 +1093,10 @@ def lake_audit(
         raise NotADirectoryError(f"input directory not found: {input_path}")
     if read_only and clear_marker:
         raise ValueError("clear_marker writes in the lake: not allowed with read_only")
+    if not 0 <= cast_nulls_max_frac <= 1:
+        raise ValueError(
+            f"cast_nulls_max_frac must be in [0, 1]: {cast_nulls_max_frac}"
+        )
     state_path = Path(state) if state is not None else None
     if state_path is not None and _inside(state_path, lake_path):
         raise ValueError(f"the state file must be outside the lake: {state_path}")
@@ -1053,7 +1131,7 @@ def lake_audit(
     scan = _scan_lake(lake_path, wanted, exclude=skipped)
     lap("varredura")
     report.links = scan.links
-    foot = _read_footprint(scan, integrity, n_workers, step)
+    foot = _read_footprint(scan, integrity, n_workers, step, checks_de_colunas)
     findings = foot.findings
     for message in scan.errors:
         findings.append(AuditFinding("parquet_corrompido", message))
@@ -1067,6 +1145,13 @@ def lake_audit(
             )
         )
     findings += _check_depth(foot, scan)
+    if checks_de_colunas:
+        column_findings, column_notes = _check_columns(foot, cast_nulls_max_frac)
+        findings += column_findings
+        report.notes += column_notes
+        report.checks["colunas"] = "ok"
+    else:
+        report.checks["colunas"] = "desligada"
     report.checks["rodapes"] = "ok"
     report.checks["integridade"] = "ok" if integrity else "desligada (só o rodapé)"
     report.checks["estrutura"] = "ok"
@@ -1314,7 +1399,11 @@ class _Footprint:
 
 
 def _read_footprint(
-    scan: _LakeScan, integrity: bool, n_workers: int, step: Progress
+    scan: _LakeScan,
+    integrity: bool,
+    n_workers: int,
+    step: Progress,
+    columns: bool = False,
 ) -> _Footprint:
     """Read every footer (in threads) and digest them into a :class:`_Footprint`."""
     foot = _Footprint()
@@ -1324,7 +1413,8 @@ def _read_footprint(
     total = len(scan.parquets)
     with ThreadPoolExecutor(max_workers=n_workers) as pool:
         for i, info in enumerate(
-            pool.map(lambda item: _inspect(item, integrity), scan.parquets), start=1
+            pool.map(lambda item: _inspect(item, integrity, columns), scan.parquets),
+            start=1,
         ):
             foot.infos.append(info)
             _digest(foot, info)
@@ -1464,6 +1554,165 @@ def _check_depth(foot: _Footprint, scan: _LakeScan) -> list[AuditFinding]:
             )
         )
     return out
+
+
+# --- column names and types (checks_de_colunas) -------------------------------------
+
+
+def _canonical_type(arrow_type: str) -> str:
+    """Arrow type for the stability check: ``large_*`` is the same as the plain one."""
+    return {"large_string": "string", "large_binary": "binary"}.get(
+        arrow_type, arrow_type
+    )
+
+
+def _banned_reason(arrow_type: str) -> str | None:
+    if arrow_type == "null":
+        return "tipo null (coluna sem tipo)"
+    if arrow_type == "large_string":
+        return "large_string (o padrão é string)"
+    if arrow_type.startswith("dictionary"):
+        return f"tipo dictionary ({arrow_type})"
+    return None
+
+
+def _emit(
+    findings: list[AuditFinding],
+    source: str,
+    dataset: str,
+    category: str,
+    message: str,
+    path: str,
+) -> None:
+    findings.append(AuditFinding(category, message, path, source, dataset))
+
+
+def _check_columns(
+    foot: _Footprint, max_cast_frac: float
+) -> tuple[list[AuditFinding], list[str]]:
+    """Names and types of the columns, from the schemas read with the footers.
+
+    Returns the findings (``nome_coluna``, ``tipo_proibido``, ``tipo_instavel``,
+    ``cast_nulls_alto``, ``schema_version_ausente``) and the notes (name warnings
+    are only counted). A file that did not open has no schema and is not judged
+    here: ``parquet_corrompido`` already says so.
+    """
+    by_dataset: dict[tuple[str, str], list[_FileInfo]] = defaultdict(list)
+    for info in foot.infos:
+        source, dataset = _where(info.parts)
+        if source is not None and dataset is not None and info.footer is not None:
+            by_dataset[(source, dataset)].append(info)
+    findings: list[AuditFinding] = []
+    warned: dict[str, list[str]] = {}
+    for (source, dataset), infos in sorted(by_dataset.items()):
+        with_schema = [i for i in infos if i.columns]
+        total = len(with_schema)
+        types: dict[str, dict[str, list[str]]] = {}
+        for info in with_schema:
+            rel = "/".join(info.parts)
+            for name, arrow_type in info.columns:
+                types.setdefault(name, {}).setdefault(arrow_type, []).append(rel)
+
+        add = partial(_emit, findings, source, dataset)
+
+        for name, by_type in types.items():
+            example = next(iter(by_type.values()))[0]
+            problems = verificar_nome(name)
+            errors = [p for p in problems if p.erro]
+            if errors:
+                add("nome_coluna", "; ".join(p.mensagem for p in errors), example)
+            for p in problems:
+                if not p.erro:
+                    warned.setdefault(f"{source}/{dataset}", []).append(p.mensagem)
+            expected = tipos_logicos_esperados(name)
+            for arrow_type, rels in by_type.items():
+                where = f"em {len(rels)} de {total} arquivos"
+                reason = _banned_reason(arrow_type)
+                if reason is None and expected is not None:
+                    logical = tipo_logico_de_arrow(arrow_type)
+                    if logical not in expected:
+                        reason = (
+                            f"o nome pede {' ou '.join(sorted(expected))} "
+                            f"e o tipo é {arrow_type}"
+                        )
+                if reason is not None:
+                    add(
+                        "tipo_proibido",
+                        f"coluna {name!r}: {reason} ({where})",
+                        rels[0],
+                    )
+            canonical: dict[str, list[tuple[str, str]]] = {}
+            for arrow_type, rels in by_type.items():
+                canonical.setdefault(_canonical_type(arrow_type), []).extend(
+                    (arrow_type, r) for r in rels
+                )
+            if len(canonical) > 1:
+                ranked = sorted(canonical.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+                listing = ", ".join(f"{t} ({len(v)})" for t, v in ranked)
+                add(
+                    "tipo_instavel",
+                    f"coluna {name!r} com tipos diferentes entre arquivos: {listing}",
+                    ranked[-1][1][0][1],  # a file of the rarest type
+                )
+        findings += _cast_null_findings(source, dataset, with_schema, max_cast_frac)
+        missing = [
+            "/".join(i.parts)
+            for i in infos
+            if i.footer and META_SCHEMA_VERSION not in i.footer
+        ]
+        if missing:
+            add(
+                "schema_version_ausente",
+                f"{len(missing)} de {len(infos)} Parquets sem {META_SCHEMA_VERSION}",
+                missing[0],
+            )
+    notes = []
+    if warned:
+        n = sum(len(v) for v in warned.values())
+        first_dataset, first = next(iter(sorted(warned.items())))
+        notes.append(
+            f"colunas: {n} aviso(s) de nome em {len(warned)} dataset(s), por exemplo "
+            f"{first_dataset}: {first[0]}"
+        )
+    return findings, notes
+
+
+def _cast_null_findings(
+    source: str,
+    dataset: str,
+    infos: Iterable[_FileInfo],
+    max_frac: float,
+) -> list[AuditFinding]:
+    """``cast_nulls_alto``: per column, the worst file of the dataset."""
+    worst: dict[str, tuple[float, int, int, str]] = {}
+    files: Counter[str] = Counter()
+    for info in infos:
+        raw = info.footer.get(META_CAST_NULLS)
+        if not raw or not info.num_rows:
+            continue
+        try:
+            counts = json.loads(raw)
+            items = [(str(k), int(v)) for k, v in counts.items()]
+        except (ValueError, AttributeError, TypeError):
+            continue
+        for name, n in items:
+            frac = n / info.num_rows
+            if frac > max_frac:
+                files[name] += 1
+                rel = "/".join(info.parts)
+                if name not in worst or frac > worst[name][0]:
+                    worst[name] = (frac, n, info.num_rows, rel)
+    return [
+        AuditFinding(
+            "cast_nulls_alto",
+            f"coluna {name!r}: {n} de {rows} valores ({frac:.3%}) viraram nulo no "
+            f"cast, acima de {max_frac:.3%} (pior de {files[name]} arquivo(s))",
+            rel,
+            source,
+            dataset,
+        )
+        for name, (frac, n, rows, rel) in sorted(worst.items())
+    ]
 
 
 def _places(group: list[_Origin]) -> int:
