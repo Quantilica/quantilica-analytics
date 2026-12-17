@@ -25,7 +25,8 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
                                      # spaces and punctuation
     tipo = "date"        # string|int32|int64|float64|decimal(p,s)|date|
                          # timestamp|timestamp_utc|bool
-    formato = "ymd"      # date: dmy|ymd|aaaamm|mmaaaa|mmm-aaaa|serial_excel;
+    formato = "ymd"      # date: dmy|ymd|aaaamm|mmaaaa|mmm-aaaa|serial_excel|
+                         # ymd_zero|dmy_zero;
                          # timestamp: iso|dmy_hms
     sentinelas = ["-"]   # become null (empty text always does)
     verdadeiro = ["S"]   # bool only
@@ -101,7 +102,16 @@ BASIC_TYPES = (
     "timestamp_utc",
     "bool",
 )
-DATE_FORMATS = ("dmy", "ymd", "aaaamm", "mmaaaa", "mmm-aaaa", "serial_excel")
+DATE_FORMATS = (
+    "dmy",
+    "ymd",
+    "aaaamm",
+    "mmaaaa",
+    "mmm-aaaa",
+    "serial_excel",
+    "ymd_zero",
+    "dmy_zero",
+)
 TIMESTAMP_FORMATS = ("iso", "dmy_hms")
 _DECIMAL_TYPE = re.compile(r"^decimal\(\s*(\d{1,2})\s*,\s*(\d{1,2})\s*\)$")
 

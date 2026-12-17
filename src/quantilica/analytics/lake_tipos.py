@@ -37,7 +37,11 @@ never a guess):
   (``2024-12-31``, ``2024/12/31``, ``20241231``), ``aaaamm`` (``202412``,
   ``2024-12``, ``2024/12``, ``2024.12``, day 1), ``mmaaaa`` (``12/2024``,
   ``12-2024``, ``12.2024``: two-digit month 01-12, four-digit year, day 1;
-  ``12/24`` is a failure), ``mmm-aaaa`` (``Dez-2024``, ``dez/2024``, month names in
+  ``12/24`` is a failure), ``ymd_zero`` (``2024-12-31``, ``2024-12-31T00:00:00``,
+  ``2024-12-31 00:00:00.000``) and ``dmy_zero`` (``31/12/2024``, ``31/12/2024
+  00:00:00``): a date that may carry a time only when hour, minute and second are
+  all zero (a fraction of zeros is fine); any other time is a failure, never
+  truncated, ``mmm-aaaa`` (``Dez-2024``, ``dez/2024``, month names in
   Portuguese or English, only the first three letters count, so with or without
   accent) and ``serial_excel`` (days since 1899-12-30; the 1900 leap-year quirk
   of Excel for serials below 61 is not reproduced). An impossible date
@@ -48,7 +52,12 @@ never a guess):
   converts to UTC (no offset means UTC); ``timestamp`` is naive and refuses an
   offset. Microsecond precision.
 * numbers: decimal comma or point and thousands separators are recognised by
-  shape (``1.234,56``; ``1,234.56``; ``1.234.567``; ``1234.5``). A lone
+  shape (``1.234,56``; ``1,234.56``; ``1.234.567``; ``1234.5``). A number with no
+  integer part (``,64``, ``-,5``, ``.5``) is a decimal, never ambiguous. In
+  ``float64`` and ``decimal(p,s)`` scientific notation takes the separator of the
+  column (``2,99E-2``, ``1.5e3``); a ``decimal`` keeps it only when the exact value
+  fits the ``s`` places (``2,99E-2`` fails in ``decimal(18,2)``). Integers take
+  neither scientific notation nor a non-zero fraction. A lone
   ``1.234`` is read as 1.234 and a lone ``1,234`` as 1.234: say
   ``separador_decimal`` in the contract when the column is ambiguous. Integer
   columns read ``1.234`` as 1234 and accept ``12,0``. ``decimal(p,s)`` refuses
@@ -214,12 +223,22 @@ AMBIGUOUS_HINT = (
 _DROP_DOT = ("lit", ".", "")
 _DROP_COMMA = ("lit", ",", "")
 _COMMA_TO_DOT = ("lit", ",", ".")
+# A decimal with no integer part (``,64``, ``-,5``): a thousands group cannot start
+# with a separator, so it is never ambiguous.
+_RX_LEAD_COMMA = rf"^{_SIGN},[0-9]+$"
+# Scientific notation with a comma as decimal separator (``2,99E-2``, ``1,5e3``).
+_RX_COMMA_EXP = rf"^{_SIGN}([0-9]+(,[0-9]+)?|,[0-9]+)[eE][+-]?[0-9]+$"
 
 
 def _number_rules(sep: str | None, *, exponent: bool) -> _Rules:
     """Normalisation of a decimal number to ``[+-]digits[.digits]``."""
     plain = _RX_DE if exponent else _RX_D
-    comma: _Rules = [(_RX_A, (_DROP_DOT, _COMMA_TO_DOT))]
+    comma: _Rules = [
+        (_RX_A, (_DROP_DOT, _COMMA_TO_DOT)),
+        (_RX_LEAD_COMMA, (_COMMA_TO_DOT,)),
+    ]
+    if exponent:
+        comma.append((_RX_COMMA_EXP, (_COMMA_TO_DOT,)))
     dot: _Rules = [(_RX_B, (_DROP_COMMA,))]
     if sep == ",":
         thousands = rf"^{_SIGN}{_LEAD}(\.[0-9]{{3}})+$"
@@ -262,6 +281,19 @@ def _rules_for(f: Field) -> _Rules:
     return _number_rules(f.separador_decimal, exponent=tipo == "float64")
 
 
+_EXP_MAX = 60  # larger exponents never fit a decimal(p<=38,s): failure
+
+
+def _exp_guard(sep: str | None) -> str:
+    """Regex of a decimal in scientific notation, with the separator of the column."""
+    sc = {",": ",", ".": r"\."}.get(sep or "", r"[.,]")
+    return rf"^{_SIGN}([0-9]+({sc}[0-9]+)?|{sc}[0-9]+)[eE][+-]?[0-9]+$"
+
+
+# sign, integer digits, fractional digits, exponent (guarded by ``_exp_guard``).
+_EXP_PARTS = r"^([+-]?)([0-9]*)(?:[.,]([0-9]*))?[eE]([+-]?[0-9]+)$"
+
+
 def _decimal_shape(f: Field) -> str | None:
     """Regex a normalised decimal must match: no more than ``s`` fractional digits."""
     dtype = parse_type(f.tipo or "")
@@ -292,6 +324,15 @@ _DATE_RX: dict[str, tuple[str, tuple[int | None, int | None, int | None]]] = {
     "ymd8": (rf"^({_YEAR})([0-9]{{2}})([0-9]{{2}})$", (1, 2, 3)),
     "aaaamm": (rf"^({_YEAR})[/.-]?([0-9]{{2}})$", (1, 2, None)),
     "mmaaaa": (rf"^([0-9]{{2}})[/.-]({_YEAR})$", (2, 1, None)),
+    # A date whose time is zero (and only then): a non-zero time is a failure.
+    "ymd_zero": (
+        rf"^({_YEAR})-([0-9]{{1,2}})-([0-9]{{1,2}})(?:[T ]00:00:00(?:\.0+)?)?$",
+        (1, 2, 3),
+    ),
+    "dmy_zero": (
+        rf"^([0-9]{{1,2}})/([0-9]{{1,2}})/({_YEAR})(?:[T ]00:00:00(?:\.0+)?)?$",
+        (3, 2, 1),
+    ),
     "mmm-aaaa": (rf"(?i)^({_MONTH_WORDS})[/. -]+({_YEAR})$", (2, 1, None)),
 }
 _SERIAL_RX = r"^[0-9]+([.,][0-9]+)?$"
@@ -458,7 +499,35 @@ def sql_parse(f: Field, c: str) -> str:
     assert isinstance(dtype, pl.Decimal)
     shape = _decimal_shape(f)
     cast = f"TRY_CAST({norm} AS DECIMAL({dtype.precision},{dtype.scale}))"
-    return f"CASE WHEN regexp_matches({norm}, {_q(shape or '')}) THEN {cast} END"
+    plain = f"CASE WHEN regexp_matches({norm}, {_q(shape or '')}) THEN {cast} END"
+    # Scientific notation: the exact digits are shifted by the exponent as text, so
+    # the value is kept only if it fits the ``s`` decimal places (nothing is rounded).
+    x = _sql_expand_exponent(c)
+    cast_x = f"TRY_CAST({x} AS DECIMAL({dtype.precision},{dtype.scale}))"
+    sci = f"CASE WHEN regexp_matches({x}, {_q(shape or '')}) THEN {cast_x} END"
+    return (
+        f"CASE WHEN regexp_matches({c}, {_q(_exp_guard(f.separador_decimal))}) "
+        f"THEN {sci} ELSE {plain} END"
+    )
+
+
+def _sql_expand_exponent(c: str) -> str:
+    """Text ``[+-]ddd.ddd`` of a number in scientific notation (``NULL`` if too big)."""
+
+    def g(n: int) -> str:
+        return f"regexp_extract({c}, {_q(_EXP_PARTS)}, {n})"
+
+    digits = f"({g(2)} || {g(3)})"
+    n_frac = f"(length({g(3)}) - TRY_CAST({g(4)} AS BIGINT))"  # fractional digits
+    ln = f"length({digits})"
+    return (
+        f"CASE WHEN abs(TRY_CAST({g(4)} AS BIGINT)) > {_EXP_MAX} THEN NULL "
+        f"WHEN {n_frac} <= 0 THEN {g(1)} || {digits} || repeat('0', -{n_frac}) "
+        f"WHEN {n_frac} >= {ln} THEN {g(1)} || '0.' || repeat('0', {n_frac} - {ln}) "
+        f"|| {digits} "
+        f"ELSE {g(1)} || left({digits}, {ln} - {n_frac}) || '.' || "
+        f"right({digits}, {n_frac}) END"
+    )
 
 
 def sql_type(f: Field) -> str:
@@ -636,10 +705,48 @@ def polars_parse(f: Field, c: pl.Expr) -> pl.Expr:
         return norm.cast(pl.Int32 if tipo == "int32" else pl.Int64, strict=False)
     dtype = parse_type(tipo)
     shape = _decimal_shape(f)
-    return (
+    plain = (
         pl.when(norm.str.contains(shape or ""))
         .then(norm.cast(dtype, strict=False))
         .otherwise(None)
+    )
+    x = _pl_expand_exponent(c)
+    sci = (
+        pl.when(x.str.contains(shape or ""))
+        .then(x.cast(dtype, strict=False))
+        .otherwise(None)
+    )
+    guard = c.str.contains(_exp_guard(f.separador_decimal))
+    return pl.when(guard).then(sci).otherwise(plain)
+
+
+def _pl_expand_exponent(c: pl.Expr) -> pl.Expr:
+    """Twin of :func:`_sql_expand_exponent`."""
+
+    def g(n: int) -> pl.Expr:
+        return c.str.extract(_EXP_PARTS, n).fill_null("")
+
+    def zeros(k: pl.Expr) -> pl.Expr:
+        return pl.lit("0").repeat_by(k.clip(0, _EXP_MAX)).list.join("")
+
+    exp = g(4).cast(pl.Int64, strict=False)
+    digits = g(2) + g(3)
+    ln = digits.str.len_chars().cast(pl.Int64)
+    n_frac = g(3).str.len_chars().cast(pl.Int64) - exp
+    sign = g(1)
+    return (
+        pl.when(exp.abs() > _EXP_MAX)
+        .then(pl.lit(None, dtype=pl.String))
+        .when(n_frac <= 0)
+        .then(sign + digits + zeros(-n_frac))
+        .when(n_frac >= ln)
+        .then(sign + pl.lit("0.") + zeros(n_frac - ln) + digits)
+        .otherwise(
+            sign
+            + digits.str.slice(0, (ln - n_frac).clip(0))
+            + pl.lit(".")
+            + digits.str.tail(n_frac.clip(0))
+        )
     )
 
 
