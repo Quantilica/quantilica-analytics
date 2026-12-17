@@ -1,4 +1,4 @@
-"""Benchmark do contrato tipado: ``conform_polars``, ``write_polars`` e ``write_duckdb``.
+"""Benchmark do contrato tipado: conform_polars, write_polars e write_duckdb.
 
 Gera um frame sintético de texto (como sai de um CSV) com uma coluna de cada parser
 e mede, para o mesmo contrato:
@@ -45,7 +45,10 @@ def make_frame(rows: int, seed: int = 7) -> pl.DataFrame:
     rng = np.random.default_rng(seed)
     cents = rng.integers(0, 10_000_000_000, rows)
     whole, frac = np.divmod(cents, 100)
-    decimal = [f"{w:,}".replace(",", ".") + f",{f:02d}" for w, f in zip(whole, frac)]
+    decimal = [
+        f"{w:,}".replace(",", ".") + f",{f:02d}"
+        for w, f in zip(whole, frac, strict=True)
+    ]
     day = rng.integers(1, 29, rows)
     month = rng.integers(1, 13, rows)
     year = rng.integers(1990, 2030, rows)
@@ -54,7 +57,9 @@ def make_frame(rows: int, seed: int = 7) -> pl.DataFrame:
             "decimal": decimal,
             "decimal_auto": decimal,
             "int32": rng.integers(0, 1_000_000, rows).astype(str),
-            "date_dmy": [f"{d:02d}/{m:02d}/{y}" for d, m, y in zip(day, month, year)],
+            "date_dmy": [
+                f"{d:02d}/{m:02d}/{y}" for d, m, y in zip(day, month, year, strict=True)
+            ],
             "bool": np.where(rng.random(rows) < 0.5, "S", "N"),
             "float64": [f"{v:.3f}".replace(".", ",") for v in rng.random(rows) * 1e4],
             "string": [f"cod{v:07d}" for v in rng.integers(0, 10**7, rows)],
@@ -362,10 +367,11 @@ def make_dirty(rows: int, seed: int = 11) -> pl.DataFrame:
                 plain = [str(w) for w in whole]
             else:
                 plain = [
-                    f"{w}{',' if comma else '.'}{f:02d}" for w, f in zip(whole, frac)
+                    f"{w}{',' if comma else '.'}{f:02d}"
+                    for w, f in zip(whole, frac, strict=True)
                 ]
             use = rng.random(rows) < 0.6
-            values = [p if u else v for p, u, v in zip(plain, use, values)]
+            values = [p if u else v for p, u, v in zip(plain, use, values, strict=True)]
         out[name] = values
     return pl.DataFrame(out)
 
@@ -437,7 +443,7 @@ def main() -> None:
     for name in args.columns:
         one = frame.select(name)
         c = contract_for([name])
-        s = timed(lambda: lake_tipos.conform_polars(one, c), args.repeat)
+        s = timed(lambda one=one, c=c: lake_tipos.conform_polars(one, c), args.repeat)
         print(f"{name:14s} {s:15.2f} {s / rows * 1e6:10.2f}")
     allc = contract_for(args.columns)
     sub = frame.select(args.columns)
@@ -470,7 +476,7 @@ def main() -> None:
             one = root / f"{name}.csv"
             frame.select(name).write_csv(one, separator=";")
             s = timed(
-                lambda: writer(root, f"dk_{name}").write_duckdb(
+                lambda name=name, one=one, c=c: writer(root, f"dk_{name}").write_duckdb(
                     one, partitions=parts, contract=c
                 )
             )
