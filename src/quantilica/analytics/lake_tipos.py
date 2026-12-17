@@ -45,7 +45,9 @@ never a guess):
   ``12/24`` is a failure), ``ymd_zero`` (``2024-12-31``, ``2024-12-31T00:00:00``,
   ``2024-12-31 00:00:00.000``) and ``dmy_zero`` (``31/12/2024``, ``31/12/2024
   00:00:00``): a date that may carry a time only when hour, minute and second are
-  all zero (a fraction of zeros is fine); any other time is a failure, never
+  all zero (a fraction of zeros is fine) and, after the time, ``Z`` or an offset
+  (``2019-01-31T00:00:00Z``, ``2024-05-01T00:00:00-03:00``): the date is the local
+  part as written, never converted; any other time is a failure, never
   truncated, ``sas_zero`` (SAS ``DATE9`` and ``DATETIME`` with a zero time:
   ``15JAN2020``, ``15JAN2020:00:00:00``; three-letter month in Portuguese or
   English, any case: ``MAI``/``MAY``, ``SET``/``SEP``...; any other time is a
@@ -442,6 +444,8 @@ _MONTH_WORDS = (
     "|october|november|december|sept|" + "|".join(_MONTHS)
 )
 _YEAR = "[1-9][0-9]{3}"  # 1000 to 9999
+# midnight, an optional zero fraction and an optional ``Z`` or ``+-HH[:MM]`` offset
+_ZERO_TIME = r"00:00:00(?:\.0+)? *(?:Z|[+-](?:0[0-9]|1[0-4]):?(?:[0-5][0-9])?)?"
 # (regex, (year group, month group, day group)); None = fixed.
 _DATE_RX: dict[str, tuple[str, tuple[int | None, int | None, int | None]]] = {
     "dmy": (rf"^([0-9]{{1,2}})[/.-]([0-9]{{1,2}})[/.-]({_YEAR})$", (3, 2, 1)),
@@ -450,12 +454,14 @@ _DATE_RX: dict[str, tuple[str, tuple[int | None, int | None, int | None]]] = {
     "aaaamm": (rf"^({_YEAR})[/.-]?([0-9]{{2}})$", (1, 2, None)),
     "mmaaaa": (rf"^([0-9]{{2}})[/.-]({_YEAR})$", (2, 1, None)),
     # A date whose time is zero (and only then): a non-zero time is a failure.
+    # The time may carry ``Z`` or an offset (``-03:00``): the date is the local part
+    # as written, and the offset is accepted only after a time.
     "ymd_zero": (
-        rf"^({_YEAR})-([0-9]{{1,2}})-([0-9]{{1,2}})(?:[T ]00:00:00(?:\.0+)?)?$",
+        rf"^({_YEAR})-([0-9]{{1,2}})-([0-9]{{1,2}})(?:[T ]{_ZERO_TIME})?$",
         (1, 2, 3),
     ),
     "dmy_zero": (
-        rf"^([0-9]{{1,2}})/([0-9]{{1,2}})/({_YEAR})(?:[T ]00:00:00(?:\.0+)?)?$",
+        rf"^([0-9]{{1,2}})/([0-9]{{1,2}})/({_YEAR})(?:[T ]{_ZERO_TIME})?$",
         (3, 2, 1),
     ),
     "mmm-aaaa": (rf"(?i)^({_MONTH_WORDS})[/. -]+({_YEAR})$", (2, 1, None)),

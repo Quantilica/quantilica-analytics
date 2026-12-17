@@ -9,6 +9,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ### Adicionado
 
+- **`ymd_zero` e `dmy_zero` aceitam `Z` e deslocamento de fuso.** Depois da hora zero (`T00:00:00` ou espaço), o texto pode trazer `Z` ou `±HH`, `±HHMM`, `±HH:MM` (`2019-01-31T00:00:00Z`, `2024-05-01T00:00:00-03:00`, `31/12/2024 00:00:00Z`): a data é a parte local escrita (sem conversão de fuso) e a hora local continua obrigatoriamente zero (`2024-05-01T03:00:00Z` é falha). O sufixo sem hora (`2024-05-01Z`) e um deslocamento fora de `±14:59` seguem sendo falha. Nos dois motores, com paridade. Antes, `Z` e deslocamento eram falha e a fonte precisava cortar o texto antes.
 - **Correções da revisão final (colunas reservadas, `time`, `write_member`).**
   - `write_member` recusa uma coluna `_origem` (em qualquer caixa) vinda da fonte, com a mesma mensagem do `write_group`, em vez de apagá-la; com ou sem contrato.
   - `write_member` passa o quadro por `plain_table` antes de mesclar: `time` fica `time64[us]` (o Polars grava nanossegundos) e o grupo não é convertido para ns; `TIME_NS` junto de `TIME` unifica em `TIME`, como já era com `TIMESTAMP_NS`.
