@@ -966,8 +966,22 @@ def polars_parse(f: Field, c: pl.Expr, *, exponent: bool = True) -> pl.Expr:
         return pl.when(value.is_finite()).then(value).otherwise(None)
     if tipo in ("int32", "int64"):
         return norm.cast(pl.Int32 if tipo == "int32" else pl.Int64, strict=False)
-    dtype = parse_type(tipo)
+    return _pl_decimal(f, c, norm, exponent=exponent)
+
+
+def _pl_decimal(
+    f: Field,
+    c: pl.Expr,
+    norm: pl.Expr | None = None,
+    *,
+    exponent: bool,
+    expanded: pl.Expr | None = None,
+) -> pl.Expr:
+    """``decimal(p,s)`` of the clean text ``c`` (``expanded``: its expansion)."""
+    dtype = parse_type(f.tipo or "")
     shape = _decimal_shape(f)
+    if norm is None:
+        norm = _pl_rules(c, _rules_for(f))
     plain = (
         pl.when(norm.str.contains(shape or ""))
         .then(norm.cast(dtype, strict=False))
@@ -975,7 +989,7 @@ def polars_parse(f: Field, c: pl.Expr, *, exponent: bool = True) -> pl.Expr:
     )
     if not exponent:
         return plain
-    x = _pl_expand_exponent(c)
+    x = _pl_expand_exponent(c) if expanded is None else expanded
     sci = (
         pl.when(x.str.contains(shape or ""))
         .then(x.cast(dtype, strict=False))
@@ -985,20 +999,26 @@ def polars_parse(f: Field, c: pl.Expr, *, exponent: bool = True) -> pl.Expr:
     return pl.when(guard).then(sci).otherwise(plain)
 
 
-def _pl_expand_exponent(c: pl.Expr) -> pl.Expr:
-    """Twin of :func:`_sql_expand_exponent`."""
+_EXP_PARTS_NAMED = (
+    r"^(?P<sg>[+-]?)(?P<ip>[0-9]*)(?:[.,](?P<fp>[0-9]*))?[eE](?P<ex>[+-]?[0-9]+)$"
+)
+_ZEROS = "0" * _EXP_MAX
 
-    def g(n: int) -> pl.Expr:
-        return c.str.extract(_EXP_PARTS, n).fill_null("")
+
+def _pl_expand_exponent(c: pl.Expr) -> pl.Expr:
+    """Twin of :func:`_sql_expand_exponent` (one regex pass, no list building)."""
+    parts = c.str.extract_groups(_EXP_PARTS_NAMED)
+    sign = parts.struct.field("sg").fill_null("")
+    ip = parts.struct.field("ip").fill_null("")
+    fp = parts.struct.field("fp").fill_null("")
+    exp = parts.struct.field("ex").fill_null("").cast(pl.Int64, strict=False)
+    digits = ip + fp
+    ln = digits.str.len_chars().cast(pl.Int64)
+    n_frac = fp.str.len_chars().cast(pl.Int64) - exp
 
     def zeros(k: pl.Expr) -> pl.Expr:
-        return pl.lit("0").repeat_by(k.clip(0, _EXP_MAX)).list.join("")
+        return pl.lit(_ZEROS).str.slice(0, k.clip(0, _EXP_MAX))
 
-    exp = g(4).cast(pl.Int64, strict=False)
-    digits = g(2) + g(3)
-    ln = digits.str.len_chars().cast(pl.Int64)
-    n_frac = g(3).str.len_chars().cast(pl.Int64) - exp
-    sign = g(1)
     return (
         pl.when(exp.abs() > _EXP_MAX)
         .then(pl.lit(None, dtype=pl.String))
@@ -1143,6 +1163,7 @@ class _Col:
     source: str
     direct: tuple[pl.Expr, pl.Expr] | None = None  # (value, failed) of a direct cast
     q: str = ""  # staged column with the clean text (text path)
+    x: str = ""  # staged exponent expansion of a decimal that has one
     v: str = ""  # materialised typed column (eager text path)
 
     @property
@@ -1159,6 +1180,22 @@ class _Col:
         return self.direct is None and isinstance(
             parse_type(self.f.tipo or ""), pl.Decimal
         )
+
+
+def _patch_exponent(frame: pl.DataFrame, c: _Col) -> pl.DataFrame:
+    """Parse the scientific-notation rows of a decimal column of an eager frame.
+
+    ``frame`` already has the column parsed without that branch (null on those
+    rows); only the rows that match are parsed with it, so the cost follows their
+    number, and the result is put back in place.
+    """
+    guard = _exp_guard(c.f.separador_decimal)
+    idx = frame.get_column(c.q).str.contains(guard).arg_true()
+    if idx.len() == 0:
+        return frame
+    sub = pl.DataFrame({c.q: frame.get_column(c.q).gather(idx)})
+    values = sub.select(polars_parse(c.f, pl.col(c.q)).alias(c.v)).to_series()
+    return frame.with_columns(frame.get_column(c.v).scatter(idx, values))
 
 
 def conform_polars(
@@ -1206,6 +1243,7 @@ def conform_polars(
         if c.direct is None:
             c.q = f"__quantilica_q{len(cols)}"
             c.v = f"__quantilica_v{len(cols)}"
+            c.x = f"__quantilica_x{len(cols)}"
             stage.append(polars_clean(f, _to_text(src_type, col)).alias(c.q))
         cols.append(c)
     staged = data.with_columns(stage) if stage else data
@@ -1218,7 +1256,14 @@ def conform_polars(
             return pl.col(c.q)
         if mat:
             return pl.col(c.v)
-        return polars_parse(c.f, pl.col(c.q), exponent=c.name in exp_on)
+        return parse_text(c)
+
+    def parse_text(c: _Col) -> pl.Expr:
+        if c.name not in exp_on:
+            return polars_parse(c.f, pl.col(c.q), exponent=False)
+        if c.decimal:
+            return _pl_decimal(c.f, pl.col(c.q), exponent=True, expanded=pl.col(c.x))
+        return polars_parse(c.f, pl.col(c.q))
 
     def failed_of(c: _Col, mat: bool) -> pl.Expr:
         if c.direct is not None:
@@ -1236,10 +1281,14 @@ def conform_polars(
     stats: dict[str, tuple[int, int]] = {}
     try:
         for _ in range(2):
-            if not lazy and any(c.counted for c in cols if c.direct is None):
+            if (
+                not lazy
+                and not mat
+                and any(c.counted for c in cols if c.direct is None)
+            ):
                 # eager: parse each column once; the counts and the result read it
                 parsed = [
-                    polars_parse(c.f, pl.col(c.q), exponent=c.name in exp_on).alias(c.v)
+                    polars_parse(c.f, pl.col(c.q), exponent=False).alias(c.v)
                     for c in cols
                     if c.direct is None and c.f.tipo != "string"
                 ]
@@ -1265,6 +1314,19 @@ def conform_polars(
                 }
                 break
             exp_on |= found
+            if mat:  # the exponent branch only on the rows that need it
+                for c in counted:
+                    if c.name in found:
+                        frame = _patch_exponent(frame, c)
+            if lazy:
+                staged = staged.with_columns(
+                    [
+                        _pl_expand_exponent(pl.col(c.q)).alias(c.x)
+                        for c in counted
+                        if c.name in found
+                    ]
+                )
+                frame = staged
     except pl.exceptions.PolarsError as exc:
         raise TiposError(
             f"o contrato {contract.dataset_id!r}: a conversão de colunas já "
