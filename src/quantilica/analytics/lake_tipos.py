@@ -933,11 +933,14 @@ def _pl_time(f: Field, c: pl.Expr) -> pl.Expr:
     return chain.otherwise(None)
 
 
-def polars_parse(f: Field, c: pl.Expr) -> pl.Expr:
+def polars_parse(f: Field, c: pl.Expr, *, exponent: bool = True) -> pl.Expr:
     """Polars expression: the typed value of the clean text ``c`` (null on failure).
 
     The twin of :func:`sql_parse`; ``c`` is a ``String`` expression already
-    passed through :func:`polars_clean`.
+    passed through :func:`polars_clean`. For a ``decimal(p,s)``, ``exponent=False``
+    leaves out the scientific-notation branch (``2,99E-2``), which is the most
+    expensive part of the expression and makes a value in that notation null:
+    :func:`conform_polars` uses it only after checking that the column has none.
     """
     tipo = f.tipo or ""
     if tipo == "string":
@@ -970,6 +973,8 @@ def polars_parse(f: Field, c: pl.Expr) -> pl.Expr:
         .then(norm.cast(dtype, strict=False))
         .otherwise(None)
     )
+    if not exponent:
+        return plain
     x = _pl_expand_exponent(c)
     sci = (
         pl.when(x.str.contains(shape or ""))
@@ -1130,6 +1135,32 @@ def _to_text(dtype: Any, col: pl.Expr) -> pl.Expr:
     return col if dtype == pl.String else col.cast(pl.String, strict=False)
 
 
+@dataclass
+class _Col:
+    """One declared column of the contract found in the frame."""
+
+    f: Field
+    source: str
+    direct: tuple[pl.Expr, pl.Expr] | None = None  # (value, failed) of a direct cast
+    q: str = ""  # staged column with the clean text (text path)
+    v: str = ""  # materialised typed column (eager text path)
+
+    @property
+    def name(self) -> str:
+        return self.f.name
+
+    @property
+    def counted(self) -> bool:
+        """Whether its failures are checked (a text column is not: it never fails)."""
+        return self.f.tipo != "string" or self.direct is not None
+
+    @property
+    def decimal(self) -> bool:
+        return self.direct is None and isinstance(
+            parse_type(self.f.tipo or ""), pl.Decimal
+        )
+
+
 def conform_polars(
     data: pl.DataFrame | pl.LazyFrame,
     contract: DataContract,
@@ -1150,6 +1181,13 @@ def conform_polars(
     against ``max_invalid_frac``: for a ``LazyFrame`` that is one more evaluation of
     the plan (streaming), before anything is written.
 
+    Cost: the clean text of each column is computed once and kept (a staged
+    column), so no parser repeats it. A ``DataFrame`` is parsed once and the
+    failures are counted on the result. A ``decimal(p,s)`` column is parsed without
+    the scientific-notation branch (the costliest one) unless the same pass that
+    counts the failures finds a value in that notation, which is then parsed again
+    with it.
+
     Raises:
         TiposError: A column breaks its limit, or the header does not match the
             contract (see :func:`match_columns`).
@@ -1157,58 +1195,88 @@ def conform_polars(
     lazy = isinstance(data, pl.LazyFrame)
     schema = data.collect_schema() if lazy else data.schema
     match = match_columns(contract, schema.names(), partition_keys=partition_keys)
-    typed: list[pl.Expr] = []
-    probes: list[pl.Expr] = []
-    failed_of: dict[str, pl.Expr] = {}
-    source_of: dict[str, str] = {}
-    columns: list[str] = []
+    cols: list[_Col] = []
+    stage: list[pl.Expr] = []
     for source, f in match.pairs:
-        dtype = parse_type(f.tipo or "")
         if source is None:
-            if f.name in match.missing:
-                typed.append(pl.lit(None, dtype=dtype).alias(f.name))
             continue
         col = pl.col(source)
         src_type = schema[source]
-        direct = _direct_cast(f, src_type, col)
-        if direct is not None:
-            value, failed = direct
-            tried = col.is_not_null()
-        else:
-            clean = polars_clean(f, _to_text(src_type, col))
-            value = polars_parse(f, clean)
-            failed = clean.is_not_null() & value.is_null()
-            tried = clean.is_not_null()
-        typed.append(value.alias(f.name))
-        if f.tipo != "string" or direct is not None:
-            probes.append(failed.sum().alias(f"f:{f.name}"))
-            probes.append(tried.sum().alias(f"t:{f.name}"))
-            failed_of[f.name] = failed
-            source_of[f.name] = source
-        columns.append(f.name)
-    for source, out in match.extras:
-        typed.append(pl.col(source).cast(pl.String).alias(out))
-    typed.extend(pl.col(source) for source in match.reserved)
-    frame = data.lazy()
+        c = _Col(f, source, _direct_cast(f, src_type, col))
+        if c.direct is None:
+            c.q = f"__quantilica_q{len(cols)}"
+            c.v = f"__quantilica_v{len(cols)}"
+            stage.append(polars_clean(f, _to_text(src_type, col)).alias(c.q))
+        cols.append(c)
+    staged = data.with_columns(stage) if stage else data
+    exp_on: set[str] = set()  # decimal columns parsed with the exponent branch
+
+    def value_of(c: _Col, mat: bool) -> pl.Expr:
+        if c.direct is not None:
+            return c.direct[0]
+        if c.f.tipo == "string":
+            return pl.col(c.q)
+        if mat:
+            return pl.col(c.v)
+        return polars_parse(c.f, pl.col(c.q), exponent=c.name in exp_on)
+
+    def failed_of(c: _Col, mat: bool) -> pl.Expr:
+        if c.direct is not None:
+            return c.direct[1]
+        return pl.col(c.q).is_not_null() & value_of(c, mat).is_null()
+
+    def tried_of(c: _Col) -> pl.Expr:
+        return (pl.col(c.source) if c.direct is not None else pl.col(c.q)).is_not_null()
+
+    counted = [c for c in cols if c.counted]
+    frame: pl.DataFrame | pl.LazyFrame = staged
+    mat = False
     cast_nulls: dict[str, int] = {}
     report: dict[str, dict[str, Any]] = {}
-    if probes:
-        try:
-            row = _collect(frame.select(probes)).row(0, named=True)
-        except pl.exceptions.PolarsError as exc:
-            raise TiposError(
-                f"o contrato {contract.dataset_id!r}: a conversão de colunas já "
-                f"tipadas falhou ({exc})"
-            ) from exc
-        stats = {
-            n: (int(row[f"f:{n}"] or 0), int(row[f"t:{n}"] or 0))
-            for n in columns
-            if f"f:{n}" in row
-        }
+    stats: dict[str, tuple[int, int]] = {}
+    try:
+        for _ in range(2):
+            if not lazy and any(c.counted for c in cols if c.direct is None):
+                # eager: parse each column once; the counts and the result read it
+                parsed = [
+                    polars_parse(c.f, pl.col(c.q), exponent=c.name in exp_on).alias(c.v)
+                    for c in cols
+                    if c.direct is None and c.f.tipo != "string"
+                ]
+                frame, mat = staged.with_columns(parsed), True
+            probes: list[pl.Expr] = []
+            for c in counted:
+                probes.append(failed_of(c, mat).sum().alias(f"f:{c.name}"))
+                probes.append(tried_of(c).sum().alias(f"t:{c.name}"))
+            for c in counted:
+                if c.decimal and c.name not in exp_on:
+                    guard = _exp_guard(c.f.separador_decimal)
+                    probes.append(
+                        pl.col(c.q).str.contains(guard).sum().alias(f"e:{c.name}")
+                    )
+            if not probes:
+                break
+            row = _collect(frame.lazy().select(probes)).row(0, named=True)
+            found = {c.name for c in counted if row.get(f"e:{c.name}")}
+            if not found:
+                stats = {
+                    c.name: (int(row[f"f:{c.name}"] or 0), int(row[f"t:{c.name}"] or 0))
+                    for c in counted
+                }
+                break
+            exp_on |= found
+    except pl.exceptions.PolarsError as exc:
+        raise TiposError(
+            f"o contrato {contract.dataset_id!r}: a conversão de colunas já "
+            f"tipadas falhou ({exc})"
+        ) from exc
+    if stats:
+        by_name = {c.name: c for c in counted}
 
         def examples(name: str) -> list[str]:
-            raw = pl.col(source_of[name]).cast(pl.String, strict=False)
-            bad = frame.filter(failed_of[name])
+            c = by_name[name]
+            raw = pl.col(c.source).cast(pl.String, strict=False)
+            bad = frame.lazy().filter(failed_of(c, mat))
             out = _collect(
                 bad.select(raw.alias("v")).unique(maintain_order=True).head(EXAMPLES)
             )
@@ -1218,7 +1286,18 @@ def conform_polars(
         report = {
             k: v for k, v in cast_report(contract, stats).items() if k in cast_nulls
         }
-    result = data.select(typed)
+    typed: list[pl.Expr] = []
+    by_source = {c.f.name: c for c in cols}
+    for source, f in match.pairs:
+        if source is None:
+            if f.name in match.missing:
+                typed.append(pl.lit(None, dtype=parse_type(f.tipo or "")).alias(f.name))
+            continue
+        typed.append(value_of(by_source[f.name], mat).alias(f.name))
+    for source, out in match.extras:
+        typed.append(pl.col(source).cast(pl.String).alias(out))
+    typed.extend(pl.col(source) for source in match.reserved)
+    result = frame.select(typed)
     return Conformed(result, cast_nulls, match.missing, report)
 
 
