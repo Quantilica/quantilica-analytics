@@ -44,7 +44,9 @@ never a guess):
   truncated, ``sas_zero`` (SAS ``DATE9`` and ``DATETIME`` with a zero time:
   ``15JAN2020``, ``15JAN2020:00:00:00``; three-letter month in Portuguese or
   English, any case: ``MAI``/``MAY``, ``SET``/``SEP``...; any other time is a
-  failure), ``mmm-aaaa`` (``Dez-2024``, ``dez/2024``, month names in
+  failure), ``dmy_mmm2`` (``01/mar/12``, ``01-mar-12``: two-digit year with pivot
+  50, so 00-49 is 2000-2049 and 50-99 is 1950-1999; a four-digit year is a
+  failure, use ``dmy`` or ``mmm-aaaa``), ``mmm-aaaa`` (``Dez-2024``, ``dez/2024``, month names in
   Portuguese or English, only the first three letters count, so with or without
   accent) and ``serial_excel`` (days since 1899-12-30; the 1900 leap-year quirk
   of Excel for serials below 61 is not reproduced). An impossible date
@@ -55,7 +57,15 @@ never a guess):
   converts to UTC (no offset means UTC); ``timestamp`` is naive and refuses an
   offset. Microsecond precision. ``sas`` (``15JAN2020:13:45:30``, seconds
   required, no offset) reads the SAS datetime with the same hour, minute and second
-  limits.
+  limits. ``dmy_opt_hms`` (``15/01/2020`` or ``15/01/2020 13:45:30``),
+  ``ymd_opt_hms`` (``2024-01-15`` or ``2024-01-15 13:45:30``) and ``sas_opt``
+  (``15JAN2020`` or ``15JAN2020:13:45:30``) make the time optional (a date alone is
+  midnight) for columns that are instants because some rows carry a real time.
+* a list of formats (``formato = ["dmy_zero", "sas_zero"]``) is tried in order and
+  the first that recognises the text wins (``COALESCE`` of the parsers); a value is
+  a failure only when none does. Formats should be mutually exclusive: the order
+  decides only when two of them match the same text (``202412`` is both ``aaaamm``
+  and ``serial_excel``).
 * numbers: decimal comma or point and thousands separators are recognised by
   shape (``1.234,56``; ``1,234.56``; ``1.234.567``; ``1234.5``). A number with no
   integer part (``,64``, ``-,5``, ``.5``) is a decimal, never ambiguous. In
@@ -87,6 +97,7 @@ from quantilica.analytics.schema import (
     DataContract,
     Field,
     fold_name,
+    formatos_de,
     parse_type,
 )
 
@@ -345,18 +356,28 @@ _DATE_RX: dict[str, tuple[str, tuple[int | None, int | None, int | None]]] = {
 _SAS_MONTHS = "|".join(_MONTHS)
 _SAS_DATE = rf"(?i)^([0-9]{{1,2}})({_SAS_MONTHS})({_YEAR})"
 _DATE_RX["sas_zero"] = (_SAS_DATE + r"(?::00:00:00(?:\.0+)?)?$", (3, 2, 1))
+# ``01/mar/12``: two-digit year, pivot 50 (00-49 -> 2000-2049, 50-99 -> 1950-1999).
+_DATE_RX["dmy_mmm2"] = (
+    rf"(?i)^([0-9]{{1,2}})[/-]({_SAS_MONTHS})[/-]([0-9]{{2}})$",
+    (3, 2, 1),
+)
+_YEAR_PIVOT = "50"
 _SERIAL_RX = r"^[0-9]+([.,][0-9]+)?$"
 _SERIAL_MAX = 2958465  # 9999-12-31
 
 _HOUR = "([01]?[0-9]|2[0-3])"
-_TS_TIME = (
+_TS_TIME_BODY = (
     rf"{_HOUR}:([0-5][0-9])(?::([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?)?"
-    r"(?: *(Z)| *([+-])(0[0-9]|1[0-4]):?([0-5][0-9])?)?$"
+    r"(?: *(Z)| *([+-])(0[0-9]|1[0-4]):?([0-5][0-9])?)?"
 )
+_TS_TIME = _TS_TIME_BODY + "$"
 # DuckDB's regexp_extract takes at most 9 groups, so the pieces are read apart:
 # the date at the start, the time after the separator, the offset at the end.
 _TS_DATE_X = {
     "sas": _SAS_DATE,
+    "sas_opt": _SAS_DATE,
+    "ymd_opt_hms": rf"^({_YEAR})-([0-9]{{1,2}})-([0-9]{{1,2}})",
+    "dmy_opt_hms": rf"^([0-9]{{1,2}})/([0-9]{{1,2}})/({_YEAR})",
     "iso": rf"^({_YEAR})-([0-9]{{1,2}})-([0-9]{{1,2}})",
     "dmy_hms": rf"^([0-9]{{1,2}})/([0-9]{{1,2}})/({_YEAR})",
 }
@@ -365,7 +386,17 @@ _TS_TIME_X = (
 )
 _TS_TIME_X_SAS = rf":{_HOUR}:([0-5][0-9]):([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?"
 _TS_OFF_X = r"(?: *(Z)| *([+-])(0[0-9]|1[0-4]):?([0-5][0-9])?)$"
+_SAS_TIME = rf":{_HOUR}:([0-5][0-9]):([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?"
 _TS_RX = {
+    "sas_opt": (_SAS_DATE + rf"(?:{_SAS_TIME})?$", (3, 2, 1)),
+    "ymd_opt_hms": (
+        rf"^({_YEAR})-([0-9]{{1,2}})-([0-9]{{1,2}})(?:[T ]{_TS_TIME_BODY})?$",
+        (1, 2, 3),
+    ),
+    "dmy_opt_hms": (
+        rf"^([0-9]{{1,2}})/([0-9]{{1,2}})/({_YEAR})(?:[T ]{_TS_TIME_BODY})?$",
+        (3, 2, 1),
+    ),
     "sas": (
         _SAS_DATE
         + rf":{_HOUR}:([0-5][0-9]):([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?$",
@@ -380,10 +411,10 @@ _TS_RX = {
 
 
 def _ts_time_x(fmt: str) -> str:
-    return _TS_TIME_X_SAS if fmt == "sas" else _TS_TIME_X
+    return _TS_TIME_X_SAS if fmt in ("sas", "sas_opt") else _TS_TIME_X
 
 
-_WORD_MONTH = ("mmm-aaaa", "sas_zero")  # formats whose month is a word
+_WORD_MONTH = ("mmm-aaaa", "sas_zero", "dmy_mmm2")  # formats whose month is a word
 
 
 def _date_formats(fmt: str) -> list[str]:
@@ -439,7 +470,19 @@ def _sql_month_word(word: str) -> str:
 
 
 def _sql_date(f: Field, c: str) -> str:
-    fmt = f.formato or ""
+    """First format of the list that recognises the text (``COALESCE``)."""
+    exprs = [_sql_date_one(fmt, c) for fmt in formatos_de(f)]
+    return exprs[0] if len(exprs) == 1 else f"COALESCE({', '.join(exprs)})"
+
+
+def _sql_year(rx: str, c: str, gy: int, name: str) -> str:
+    y = f"regexp_extract({c}, {_q(rx)}, {gy})"
+    if name == "dmy_mmm2":
+        return f"CASE WHEN {y} < '{_YEAR_PIVOT}' THEN '20' || {y} ELSE '19' || {y} END"
+    return f"lpad({y}, 4, '0')"
+
+
+def _sql_date_one(fmt: str, c: str) -> str:
     if fmt == "serial_excel":
         num = f"TRY_CAST(replace({c}, ',', '.') AS DOUBLE)"
         return (
@@ -451,7 +494,7 @@ def _sql_date(f: Field, c: str) -> str:
     whens = []
     for name in _date_formats(fmt):
         rx, (gy, gm, gd) = _DATE_RX[name]
-        year = f"lpad(regexp_extract({c}, {_q(rx)}, {gy}), 4, '0')"
+        year = _sql_year(rx, c, gy, name)
         if name in _WORD_MONTH:
             month = _sql_month_word(f"regexp_extract({c}, {_q(rx)}, {gm})")
         else:
@@ -465,22 +508,34 @@ def _sql_date(f: Field, c: str) -> str:
 
 
 def _sql_timestamp(f: Field, c: str) -> str:
-    rx, (gy, gm, gd) = _TS_RX[f.formato or ""]
-    dx = _TS_DATE_X[f.formato or ""]
+    """First format of the list that recognises the text (``COALESCE``)."""
+    exprs = [_sql_timestamp_one(f, fmt, c) for fmt in formatos_de(f)]
+    return exprs[0] if len(exprs) == 1 else f"COALESCE({', '.join(exprs)})"
+
+
+def _sql_timestamp_one(f: Field, fmt: str, c: str) -> str:
+    rx, (gy, gm, gd) = _TS_RX[fmt]
+    dx = _TS_DATE_X[fmt]
 
     def d(n: int) -> str:
         return f"regexp_extract({c}, {_q(dx)}, {n})"
 
     def t(n: int) -> str:
-        return f"regexp_extract({c}, {_q(_ts_time_x(f.formato or ''))}, {n})"
+        return f"regexp_extract({c}, {_q(_ts_time_x(fmt))}, {n})"
 
     def o(n: int) -> str:
-        return f"regexp_extract({c}, {_q(_TS_OFF_X)}, {n})"
+        found = f"regexp_extract({c}, {_q(_TS_OFF_X)}, {n})"
+        if fmt.endswith("_opt") or fmt.endswith("_opt_hms"):
+            # a date with no time has no offset (``2024-01-02`` ends in ``-02``)
+            return f"CASE WHEN {t(1)} = '' THEN '' ELSE {found} END"
+        return found
 
-    month = _sql_month_word(d(gm)) if f.formato == "sas" else f"lpad({d(gm)}, 2, '0')"
+    word = fmt in ("sas", "sas_opt")
+    month = _sql_month_word(d(gm)) if word else f"lpad({d(gm)}, 2, '0')"
     iso = (
         f"lpad({d(gy)}, 4, '0') || '-' || {month} || '-' || "
-        f"lpad({d(gd)}, 2, '0') || ' ' || lpad({t(1)}, 2, '0') || ':' || {t(2)} "
+        f"lpad({d(gd)}, 2, '0') || ' ' || lpad({t(1)}, 2, '0') || ':' || "
+        f"lpad({t(2)}, 2, '0') "
         f"|| ':' || COALESCE(NULLIF({t(3)}, ''), '00') || '.' || "
         f"rpad(left({t(4)}, 6), 6, '0')"
     )
@@ -618,7 +673,12 @@ def _pl_month_word(word: pl.Expr) -> pl.Expr:
 
 
 def _pl_date(f: Field, c: pl.Expr) -> pl.Expr:
-    fmt = f.formato or ""
+    """First format of the list that recognises the text (``coalesce``)."""
+    exprs = [_pl_date_one(fmt, c) for fmt in formatos_de(f)]
+    return exprs[0] if len(exprs) == 1 else pl.coalesce(exprs)
+
+
+def _pl_date_one(fmt: str, c: pl.Expr) -> pl.Expr:
     if fmt == "serial_excel":
         num = c.str.replace(",", ".", literal=True).cast(pl.Float64, strict=False)
         days = num.floor().cast(pl.Int64, strict=False)
@@ -636,7 +696,15 @@ def _pl_date(f: Field, c: pl.Expr) -> pl.Expr:
     chain: Any = None
     for name in _date_formats(fmt):
         rx, (gy, gm, gd) = _DATE_RX[name]
-        year = c.str.extract(rx, gy).str.zfill(4)
+        if name == "dmy_mmm2":
+            y = c.str.extract(rx, gy)
+            year = (
+                pl.when(y < _YEAR_PIVOT)
+                .then(pl.lit("20") + y)
+                .otherwise(pl.lit("19") + y)
+            )
+        else:
+            year = c.str.extract(rx, gy).str.zfill(4)
         if name in _WORD_MONTH:
             month = _pl_month_word(c.str.extract(rx, gm))
         else:
@@ -654,29 +722,38 @@ def _pl_date(f: Field, c: pl.Expr) -> pl.Expr:
 
 
 def _pl_timestamp(f: Field, c: pl.Expr) -> pl.Expr:
-    rx, (gy, gm, gd) = _TS_RX[f.formato or ""]
-    dx = _TS_DATE_X[f.formato or ""]
+    """First format of the list that recognises the text (``coalesce``)."""
+    exprs = [_pl_timestamp_one(f, fmt, c) for fmt in formatos_de(f)]
+    return exprs[0] if len(exprs) == 1 else pl.coalesce(exprs)
+
+
+def _pl_timestamp_one(f: Field, fmt: str, c: pl.Expr) -> pl.Expr:
+    rx, (gy, gm, gd) = _TS_RX[fmt]
+    dx = _TS_DATE_X[fmt]
 
     def d(n: int) -> pl.Expr:
         return c.str.extract(dx, n).fill_null("")
 
     def t(n: int) -> pl.Expr:
-        return c.str.extract(_ts_time_x(f.formato or ""), n).fill_null("")
+        return c.str.extract(_ts_time_x(fmt), n).fill_null("")
 
     def o(n: int) -> pl.Expr:
-        return c.str.extract(_TS_OFF_X, n).fill_null("")
+        found = c.str.extract(_TS_OFF_X, n).fill_null("")
+        if fmt.endswith("_opt") or fmt.endswith("_opt_hms"):
+            return pl.when(t(1) == "").then(pl.lit("")).otherwise(found)
+        return found
 
     iso = pl.concat_str(
         [
             d(gy).str.zfill(4),
             pl.lit("-"),
-            _pl_month_word(d(gm)) if f.formato == "sas" else d(gm).str.zfill(2),
+            _pl_month_word(d(gm)) if fmt in ("sas", "sas_opt") else d(gm).str.zfill(2),
             pl.lit("-"),
             d(gd).str.zfill(2),
             pl.lit(" "),
             t(1).str.zfill(2),
             pl.lit(":"),
-            t(2),
+            t(2).str.zfill(2),
             pl.lit(":"),
             pl.when(t(3) == "").then(pl.lit("00")).otherwise(t(3)),
             pl.lit("."),
@@ -839,7 +916,7 @@ def check_failures(
             )
             over.append(
                 f"{name} ({f.tipo}"
-                + (f", {f.formato}" if f.formato else "")
+                + (f", {', '.join(formatos_de(f))}" if f.formato else "")
                 + f"): {failures} de {tried} valores não convertem "
                 f"({failures / max(tried, 1):.4%} > {limit:.4%}); "
                 f"exemplos: {sample}{hint}"

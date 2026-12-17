@@ -299,6 +299,182 @@ DATAS_SAS = [
         ],
     ),
 ]
+DATAS_LISTA = [
+    _pares(
+        "date",
+        {"formato": "dmy_mmm2"},
+        [
+            ("01/mar/12", D(2012, 3, 1)),
+            ("01-mar-12", D(2012, 3, 1)),
+            ("01/MAR/12", D(2012, 3, 1)),
+            ("1/Mar/49", D(2049, 3, 1)),
+            ("15/mai/50", D(1950, 5, 15)),
+            ("15/MAY/99", D(1999, 5, 15)),
+            ("31/dez/00", D(2000, 12, 31)),
+            ("10/fev/24", D(2024, 2, 10)),
+            ("10/feb/24", D(2024, 2, 10)),
+            ("10/ago/24", D(2024, 8, 10)),
+            ("10/set/24", D(2024, 9, 10)),
+            ("10/oct/24", D(2024, 10, 10)),
+            (" 01/mar/12 ", D(2012, 3, 1)),
+            ("30/fev/12", _N),
+            ("29/fev/12", D(2012, 2, 29)),
+            ("29/fev/13", _N),
+            ("32/mar/12", _N),
+            ("00/mar/12", _N),
+            ("01/xyz/12", _N),
+            ("01/março/12", _N),
+            ("01/mar/2012", _N),
+            ("01/mar/012", _N),
+            ("01/03/12", _N),
+            ("01mar12", _N),
+            ("01/mar/1", _N),
+            ("", _N),
+        ],
+    ),
+    _pares(
+        "date",
+        {"formato": ["dmy_zero", "sas_zero", "dmy_mmm2"]},
+        [
+            ("15/01/2020", D(2020, 1, 15)),
+            ("15/01/2020 00:00:00", D(2020, 1, 15)),
+            ("01FEB2012", D(2012, 2, 1)),
+            ("01/mar/12", D(2012, 3, 1)),
+            ("27MAR2024:00:00:00", D(2024, 3, 27)),
+            ("27mar2024", D(2024, 3, 27)),
+            ("15/01/2020 10:00:00", _N),
+            ("27MAR2024:10:00:00", _N),
+            ("2020-01-15", _N),
+            ("01/mar/2012", _N),
+            ("31/02/2020", _N),
+            ("x", _N),
+            ("", _N),
+            ("-", _N),
+        ],
+    ),
+    # a ordem só decide quando dois formatos casam: "202412" é aaaamm e serial_excel
+    _pares(
+        "date",
+        {"formato": ["aaaamm", "serial_excel"]},
+        [
+            ("202412", D(2024, 12, 1)),
+            ("45000", D(2023, 3, 15)),
+        ],
+    ),
+    _pares(
+        "date",
+        {"formato": ["serial_excel", "aaaamm"]},
+        [
+            ("202412", D(1899, 12, 30) + dt.timedelta(days=202412)),
+            ("45000", D(2023, 3, 15)),
+            ("2024-12", D(2024, 12, 1)),
+        ],
+    ),
+    _pares("date", {"formato": ["dmy"]}, [("31/12/2024", D(2024, 12, 31)), ("x", _N)]),
+    _pares(
+        "timestamp",
+        {"formato": "dmy_opt_hms"},
+        [
+            ("15/01/2020", T(2020, 1, 15)),
+            ("15/01/2020 13:45:30", T(2020, 1, 15, 13, 45, 30)),
+            ("15/01/2020 13:45", T(2020, 1, 15, 13, 45)),
+            ("1/2/2024 08:05", T(2024, 2, 1, 8, 5)),
+            ("15/01/2020 00:00:00.123", T(2020, 1, 15, 0, 0, 0, 123000)),
+            ("15/01/2020T10:00:00", T(2020, 1, 15, 10)),
+            ("15/01/2020 24:00:00", _N),
+            ("15/01/2020 12:60:00", _N),
+            ("15/01/2020 12:00:60", _N),
+            ("15/01/2020 12:00:00.1234567", _N),
+            ("15/01/2020 12:00:00-03:00", _N),
+            ("31/02/2020", _N),
+            ("31/02/2020 10:00", _N),
+            ("15/01/2020 ", T(2020, 1, 15)),
+            ("2020-01-15", _N),
+            ("15-01-2020", _N),
+            ("", _N),
+        ],
+    ),
+    _pares(
+        "timestamp",
+        {"formato": "ymd_opt_hms"},
+        [
+            ("2024-01-02", T(2024, 1, 2)),
+            ("2024-12-31", T(2024, 12, 31)),
+            ("2024-01-02 10:11:12", T(2024, 1, 2, 10, 11, 12)),
+            ("2024-01-02T10:11:12.5", T(2024, 1, 2, 10, 11, 12, 500000)),
+            ("2024-01-02T23:59", T(2024, 1, 2, 23, 59)),
+            ("2024-01-02 25:00:00", _N),
+            ("2024-01-02T10:11:12Z", _N),
+            ("2024-01-02 10:11:12-03:00", _N),
+            ("2024-02-30", _N),
+            ("2024-13-01", _N),
+            ("0999-01-01", _N),
+            ("20240102", _N),
+            ("02/01/2024", _N),
+        ],
+    ),
+    _pares(
+        "timestamp",
+        {"formato": "sas_opt"},
+        [
+            ("15JAN2020", T(2020, 1, 15)),
+            ("15jan2020", T(2020, 1, 15)),
+            ("15JAN2020:13:45:30", T(2020, 1, 15, 13, 45, 30)),
+            ("27MAR2024:00:00:00", T(2024, 3, 27)),
+            ("05MAI2021:08:05:09.5", T(2021, 5, 5, 8, 5, 9, 500000)),
+            ("15JAN2020:24:00:00", _N),
+            ("15JAN2020:12:60:00", _N),
+            ("15JAN2020:12:00:60", _N),
+            ("15JAN2020:12:00", _N),
+            ("15JAN2020:12:00:00Z", _N),
+            ("31FEB2020", _N),
+            ("15XYZ2020", _N),
+            ("15JAN20", _N),
+            ("15/01/2020", _N),
+            ("", _N),
+        ],
+    ),
+    _pares(
+        "timestamp",
+        {"formato": ["dmy_opt_hms", "sas_opt", "ymd_opt_hms"]},
+        [
+            ("15/01/2020", T(2020, 1, 15)),
+            ("15/01/2020 10:00:00", T(2020, 1, 15, 10)),
+            ("27MAR2024", T(2024, 3, 27)),
+            ("27MAR2024:11:12:13", T(2024, 3, 27, 11, 12, 13)),
+            ("2020-01-15", T(2020, 1, 15)),
+            ("2020-01-15 10:00:00", T(2020, 1, 15, 10)),
+            ("2020-01-15 25:00:00", _N),
+            ("15.01.2020", _N),
+            ("x", _N),
+        ],
+    ),
+    _pares(
+        "timestamp_utc",
+        {"formato": "dmy_opt_hms"},
+        [
+            ("15/01/2020", T(2020, 1, 15)),
+            ("15/01/2020 10:00:00-03:00", T(2020, 1, 15, 13)),
+            ("15/01/2020 10:00:00Z", T(2020, 1, 15, 10)),
+        ],
+    ),
+    _pares(
+        "timestamp_utc",
+        {"formato": "ymd_opt_hms"},
+        [
+            ("2024-01-02", T(2024, 1, 2)),
+            ("2024-01-02 10:00:00+05:30", T(2024, 1, 2, 4, 30)),
+        ],
+    ),
+    _pares(
+        "timestamp_utc",
+        {"formato": ["sas_opt", "dmy_opt_hms"]},
+        [
+            ("27MAR2024", T(2024, 3, 27)),
+            ("15/01/2020", T(2020, 1, 15)),
+        ],
+    ),
+]
 DATAS_ZERO = [
     _pares(
         "date",
@@ -516,7 +692,7 @@ CASES = [
      [True, True, False, False, None, None]),
     ("string", {"sentinelas": ("-",)}, ["a", "-", " b ", ""], ["a", None, " b ", None]),
 ]  # fmt: skip
-CASES += NUMEROS + DATAS_ZERO + DATAS_SAS
+CASES += NUMEROS + DATAS_ZERO + DATAS_SAS + DATAS_LISTA
 
 
 def _field(tipo: str, **kw) -> Field:
@@ -1028,3 +1204,157 @@ def test_formato_sas_de_instante_no_contrato() -> None:
     assert DataContract.from_toml(ok).fields[0].formato == "sas"
     with pytest.raises(ContratoInvalido, match="sas"):
         DataContract.from_toml(ok.replace('"sas"', '"sas9"'))
+
+
+# --- lista de formatos por coluna ------------------------------------------------------
+
+
+def _toml_col(tipo: str, formato: str) -> str:
+    return (
+        '[dataset]\nid = "t"\ncontract_version = 1\n[[coluna]]\n'
+        f'nome = "data_x"\ntipo = "{tipo}"\nformato = {formato}\n'
+    )
+
+
+def test_formato_lista_valida_e_canonica() -> None:
+    um = DataContract.from_toml(_toml_col("date", '"dmy"'))
+    lista1 = DataContract.from_toml(_toml_col("date", '["dmy"]'))
+    varios = DataContract.from_toml(_toml_col("date", '["dmy_zero", "sas_zero"]'))
+    assert lista1.fields[0].formato == "dmy" == um.fields[0].formato
+    assert varios.fields[0].formato == ("dmy_zero", "sas_zero")
+    assert um.sha256() == lista1.sha256() != varios.sha256()
+    outra_ordem = DataContract.from_toml(_toml_col("date", '["sas_zero", "dmy_zero"]'))
+    assert outra_ordem.sha256() != varios.sha256()  # a ordem pode mudar o resultado
+
+
+def test_formato_lista_sha_nao_muda_para_formato_simples() -> None:
+    # o sha de um contrato com formato simples não pode mudar com a chegada das listas
+    um = DataContract.from_toml(_toml_col("date", '"dmy"'))
+    assert um.sha256() == "h1:" + (
+        __import__("hashlib")
+        .sha256(
+            json.dumps(
+                {
+                    "id": "t",
+                    "colunas_extras": "erro",
+                    "max_invalid_frac": 0.001,
+                    "colunas": [
+                        {
+                            "nome": "data_x", "nome_na_fonte": [], "tipo": "date",
+                            "formato": "dmy", "sentinelas": [], "verdadeiro": [],
+                            "falso": [], "separador_decimal": None,
+                            "max_invalid_frac": None, "obrigatoria": False,
+                        }
+                    ],
+                },
+                sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            ).encode()
+        )
+        .hexdigest()
+    )  # fmt: skip
+
+
+def test_formato_lista_toml_ida_e_volta() -> None:
+    for tipo, fmt in (
+        ("date", '["dmy_zero", "sas_zero", "dmy_mmm2"]'),
+        ("date", '"ymd"'),
+        ("timestamp", '["dmy_opt_hms", "sas_opt"]'),
+    ):
+        c = DataContract.from_toml(_toml_col(tipo, fmt))
+        texto = c.to_toml()
+        c2 = DataContract.from_toml(texto)
+        assert c2.fields[0].formato == c.fields[0].formato
+        assert c2.sha256() == c.sha256() and c2.to_toml() == texto
+    assert (
+        'formato = ["dmy_zero", "sas_zero", "dmy_mmm2"]'
+        in DataContract.from_toml(
+            _toml_col("date", '["dmy_zero", "sas_zero", "dmy_mmm2"]')
+        ).to_toml()
+    )
+
+
+@pytest.mark.parametrize(
+    "tipo,fmt,mensagem",
+    [
+        ("date", "[]", "exige formato"),
+        ("date", '["dmy", "dmy"]', "repetido"),
+        ("date", '["dmy", "xyz"]', "xyz"),
+        ("date", '["dmy", "iso"]', "iso"),  # iso é de instante
+        ("timestamp", '["iso", "dmy"]', "dmy"),  # dmy é de data
+        ("timestamp", '["iso", "iso"]', "repetido"),
+        ("date", '["dmy", 3]', "texto"),
+        ("date", "3", "texto"),
+    ],
+)
+def test_formato_lista_invalida(tipo: str, fmt: str, mensagem: str) -> None:
+    with pytest.raises(ContratoInvalido, match=mensagem):
+        DataContract.from_toml(_toml_col(tipo, fmt))
+
+
+def test_formato_lista_em_coluna_que_nao_e_data() -> None:
+    with pytest.raises(ContratoInvalido, match="formato só vale"):
+        DataContract.from_toml(_toml_col("int32", '["dmy"]'))
+
+
+def test_formato_lista_python_field_equivale_ao_toml() -> None:
+    f = Field("d", pl.Date, tipo="date", formato=["dmy", "ymd"])
+    assert f.formato == ("dmy", "ymd")
+    assert hash(f) == hash(Field("d", pl.Date, tipo="date", formato=("dmy", "ymd")))
+    assert Field("d", pl.Date, tipo="date", formato=["dmy"]).formato == "dmy"
+
+
+def test_formato_lista_falha_com_contagem_e_exemplos() -> None:
+    toml = (
+        '[dataset]\nid = "t"\n[[coluna]]\nnome = "data_defesa"\ntipo = "date"\n'
+        'formato = ["dmy_zero", "sas_zero"]\nmax_invalid_frac = 0.01\n'
+    )
+    c = DataContract.from_toml(toml)
+    ok = ["15/01/2020", "27MAR2024:00:00:00"] * 20
+    ruim = pl.DataFrame(
+        {"data_defesa": [*ok, "15/01/2020 10:00:00", "xx", "01/mar/12"]}
+    )
+    with pytest.raises(lake_tipos.TiposError) as err:
+        lake_tipos.conform_polars(ruim, c)
+    msg = str(err.value)
+    assert "data_defesa" in msg and "3 de 43" in msg and "01/mar/12" in msg
+    assert "dmy_zero, sas_zero" in msg
+    # abaixo do limite: vira nulo e é contado
+    tolerante = DataContract.from_toml(toml.replace("0.01", "0.5"))
+    out = lake_tipos.conform_polars(ruim, tolerante)
+    assert out.cast_nulls == {"data_defesa": 3}
+    assert out.data["data_defesa"].null_count() == 3
+
+
+def test_formato_lista_nos_dois_motores_no_parquet(tmp_path: Path) -> None:
+    toml = (
+        '[dataset]\nid = "capes"\ncontract_version = 1\n[[coluna]]\n'
+        'nome = "data_defesa"\ntipo = "date"\n'
+        'formato = ["dmy_zero", "sas_zero", "dmy_mmm2"]\n'
+        '[[coluna]]\nnome = "data_hora_situacao"\ntipo = "timestamp"\n'
+        'formato = ["dmy_opt_hms", "sas_opt"]\n'
+    )
+    contract = DataContract.from_toml(toml)
+    csv = tmp_path / "x.csv"
+    csv.write_text(
+        "data_defesa;data_hora_situacao\n"
+        "15/01/2020;15/01/2020\n"
+        "01FEB2012;27MAR2024:10:11:12\n"
+        "01/mar/12;01/02/2013 00:00:00\n"
+        "27MAR2024:00:00:00;\n",
+        encoding="utf-8",
+    )
+    esperado_d = [D(2020, 1, 15), D(2012, 2, 1), D(2012, 3, 1), D(2024, 3, 27)]
+    esperado_t = [T(2020, 1, 15), T(2024, 3, 27, 10, 11, 12), T(2013, 2, 1), None]
+    for motor in ("duckdb", "polars"):
+        w = LakeWriter(
+            tmp_path / motor,
+            DatasetDescriptor("s", "capes", "capes", ["ano"], {"ano": "int"}),
+        )
+        if motor == "duckdb":
+            w.write_duckdb(csv, partitions=PARTS, contract=contract)
+        else:
+            frame = pl.read_csv(csv, separator=";", infer_schema=False)
+            w.write_polars(frame, csv, partitions=PARTS, contract=contract)
+        got = pq.read_table(next((tmp_path / motor).rglob("*.parquet")))
+        assert got["data_defesa"].to_pylist() == esperado_d
+        assert got["data_hora_situacao"].to_pylist() == esperado_t

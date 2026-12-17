@@ -26,8 +26,11 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
     tipo = "date"        # string|int32|int64|float64|decimal(p,s)|date|
                          # timestamp|timestamp_utc|bool
     formato = "ymd"      # date: dmy|ymd|aaaamm|mmaaaa|mmm-aaaa|serial_excel|
-                         # ymd_zero|dmy_zero|sas_zero;
-                         # timestamp: iso|dmy_hms|sas
+                         # ymd_zero|dmy_zero|sas_zero|dmy_mmm2;
+                         # timestamp: iso|dmy_hms|sas|dmy_opt_hms|ymd_opt_hms|
+                         # sas_opt. A list ("formato = [...]") is tried in order:
+                         # the first that recognises the text wins; formats
+                         # should be mutually exclusive
     sentinelas = ["-"]   # become null (empty text always does)
     verdadeiro = ["S"]   # bool only
     falso = ["N"]
@@ -112,9 +115,32 @@ DATE_FORMATS = (
     "ymd_zero",
     "dmy_zero",
     "sas_zero",
+    "dmy_mmm2",
 )
-TIMESTAMP_FORMATS = ("iso", "dmy_hms", "sas")
+TIMESTAMP_FORMATS = (
+    "iso",
+    "dmy_hms",
+    "sas",
+    "dmy_opt_hms",
+    "ymd_opt_hms",
+    "sas_opt",
+)
 _DECIMAL_TYPE = re.compile(r"^decimal\(\s*(\d{1,2})\s*,\s*(\d{1,2})\s*\)$")
+
+
+def formatos_de(f: Field) -> tuple[str, ...]:
+    """The formats of a date/timestamp column, in the order they are tried.
+
+    ``formato = "ymd"`` and ``formato = ["ymd"]`` are the same column. With
+    several, the first that recognises the text decides and a value is a failure
+    only when none does. Formats should be mutually exclusive: the order matters
+    only when two of them match the same text.
+    """
+    if f.formato is None:
+        return ()
+    if isinstance(f.formato, (tuple, list)):
+        return tuple(f.formato)
+    return (f.formato,)  # type: ignore[return-value]
 
 
 class ContratoInvalido(ValueError):
@@ -202,7 +228,9 @@ class Field:
         nome_na_fonte (tuple[str, ...]): Synonyms of the column in the source,
             one per era; matched ignoring case, accents, spaces and punctuation.
         tipo (str | None): The TOML type (``"date"``, ``"decimal(18,2)"``...).
-        formato (str | None): Parser of a ``date``/``timestamp`` column.
+        formato (str | tuple[str, ...] | None): Parser of a ``date``/``timestamp``
+            column: one name or several, tried in order (the first that
+            recognises the text wins; see :func:`formatos_de`).
         sentinelas (tuple[str, ...]): Texts that mean null (besides empty).
         verdadeiro (tuple[str, ...]): Texts that mean true (``bool``).
         falso (tuple[str, ...]): Texts that mean false (``bool``).
@@ -220,7 +248,7 @@ class Field:
     nullable: bool = True
     nome_na_fonte: tuple[str, ...] = ()
     tipo: str | None = None
-    formato: str | None = None
+    formato: str | tuple[str, ...] | None = None
     sentinelas: tuple[str, ...] = ()
     verdadeiro: tuple[str, ...] = ()
     falso: tuple[str, ...] = ()
@@ -228,6 +256,13 @@ class Field:
     max_invalid_frac: float | None = None
     unidade: str | None = None
     chave_cruzamento: bool = False
+
+    def __post_init__(self) -> None:
+        # A list of one name is that name; a list is a tuple (hashable, canonical).
+        fmt = self.formato
+        if isinstance(fmt, (list, tuple)):
+            fmt = tuple(fmt)
+            object.__setattr__(self, "formato", fmt[0] if len(fmt) == 1 else fmt)
 
     @property
     def source_names(self) -> tuple[str, ...]:
@@ -382,7 +417,11 @@ class DataContract:
                     "nome": f.name,
                     "nome_na_fonte": list(f.nome_na_fonte),
                     "tipo": type_name(parse_type(f.tipo or type_name(f.dtype))),
-                    "formato": f.formato,
+                    # one format stays a string (the hash of contracts that
+                    # predate lists does not change); several are a list
+                    "formato": f.formato
+                    if f.formato is None or isinstance(f.formato, str)
+                    else list(f.formato),
                     "sentinelas": list(f.sentinelas),
                     "verdadeiro": list(f.verdadeiro),
                     "falso": list(f.falso),
@@ -411,7 +450,10 @@ class DataContract:
                 out.append(f"nome_na_fonte = {_toml(list(f.nome_na_fonte))}")
             out.append(f"tipo = {_toml(tipo)}")
             pairs: list[tuple[str, Any]] = [
-                ("formato", f.formato),
+                (
+                    "formato",
+                    list(f.formato) if isinstance(f.formato, tuple) else f.formato,
+                ),
                 ("sentinelas", list(f.sentinelas) or None),
                 ("verdadeiro", list(f.verdadeiro) or None),
                 ("falso", list(f.falso) or None),
@@ -574,18 +616,22 @@ def _field_problems(f: Field) -> list[str]:
         parse_type(tipo)
     except ContratoInvalido as exc:
         return [str(exc)]
-    if tipo == "date":
-        if f.formato not in DATE_FORMATS:
-            problems.append(
-                f"date exige formato entre {', '.join(DATE_FORMATS)} "
-                f"(veio {f.formato!r})"
-            )
-    elif tipo in ("timestamp", "timestamp_utc"):
-        if f.formato not in TIMESTAMP_FORMATS:
-            problems.append(
-                f"{tipo} exige formato entre {', '.join(TIMESTAMP_FORMATS)} "
-                f"(veio {f.formato!r})"
-            )
+    if tipo in ("date", "timestamp", "timestamp_utc"):
+        known = DATE_FORMATS if tipo == "date" else TIMESTAMP_FORMATS
+        fmts = formatos_de(f)
+        if f.formato is None or (isinstance(f.formato, tuple) and not fmts):
+            problems.append(f"{tipo} exige formato entre {', '.join(known)}")
+        elif not all(isinstance(x, str) for x in fmts):
+            problems.append("formato deve ser um texto ou uma lista de textos")
+        else:
+            bad = [x for x in fmts if x not in known]
+            if bad:
+                problems.append(
+                    f"{tipo} exige formato entre {', '.join(known)} (veio {bad[0]!r})"
+                )
+            dup = sorted({x for x in fmts if fmts.count(x) > 1})
+            if dup:
+                problems.append(f"formato repetido na lista: {', '.join(dup)}")
     elif f.formato is not None:
         problems.append("formato só vale para date e timestamp")
     if tipo == "bool":
