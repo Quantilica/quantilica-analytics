@@ -138,3 +138,19 @@ def test_write_member_sozinho_grava_time64_us(tmp_path: Path) -> None:
     )
     _, table = read(tmp_path)
     assert str(table.schema.field("hora_inicio").type) == "time64[us]"
+
+
+# --- BAIXO 5: pl.Time com fração abaixo de 1 µs -------------------------------------
+
+
+def test_time_polars_com_nanossegundos_conta_falha() -> None:
+    contract = DataContract.from_toml(HORA)
+    ns = pl.Series("hora_inicio", [3_723_000_000_001, 3_723_000_000_000]).cast(pl.Time)
+    out = lake_tipos.conform_polars(pl.DataFrame({"hora_inicio": ns}), contract)
+    assert out.data["hora_inicio"].to_list() == [None, dt.time(1, 2, 3)]
+    assert out.cast_nulls == {"hora_inicio": 1}
+    estrito = DataContract.from_toml(
+        HORA.replace("max_invalid_frac = 0.9", "max_invalid_frac = 0.1")
+    )
+    with pytest.raises(lake_tipos.TiposError, match="hora_inicio"):
+        lake_tipos.conform_polars(pl.DataFrame({"hora_inicio": ns}), estrito)

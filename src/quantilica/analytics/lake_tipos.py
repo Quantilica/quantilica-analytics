@@ -1441,6 +1441,10 @@ def _direct_cast(f: Field, src: Any, col: pl.Expr) -> tuple[pl.Expr, pl.Expr] | 
             ~fits | value.is_null() | (value.cast(pl.Float64) != as_float)
         )
         return pl.when(lost).then(None).otherwise(value), lost
+    if tipo == "time" and src == pl.Time:
+        # the Parquet keeps microseconds: a finer fraction is a failure, not a crash
+        lost = not_null & (col.cast(pl.Int64) % 1000 != 0)
+        return pl.when(lost).then(None).otherwise(col), lost
     if src == target:
         return col, pl.lit(False)
     zone = getattr(src, "time_zone", None)
