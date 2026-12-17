@@ -5155,6 +5155,9 @@ class LakeWriter:
                 "No payload columns left to write after dropping partition "
                 f"keys {partition_keys}"
             )
+        # Reserved columns (geometry, bbox, origin) go through untouched, last.
+        outer += [_ident(src) for src in match.reserved]
+        inner += [_ident(src) for src in match.reserved]
         base = f"(SELECT {', '.join(inner)} FROM {read})"
         cast_nulls: dict[str, int] = {}
         report: dict[str, Any] = {}

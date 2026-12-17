@@ -56,7 +56,7 @@ from typing import Any
 import polars as pl
 import pyarrow as pa
 
-from quantilica.analytics.lake_nomes import chave_de_casamento
+from quantilica.analytics.lake_nomes import RESERVADOS, chave_de_casamento
 
 logger = logging.getLogger("quantilica.analytics.schema")
 
@@ -347,6 +347,11 @@ class DataContract:
                 problems.append(
                     f"{where}: nome fora do padrão ^[a-z][a-z0-9_]*$ com no "
                     f"máximo {COLUMN_NAME_MAX} caracteres"
+                )
+            if f.name in RESERVADOS:
+                problems.append(
+                    f"{where}: nome reservado do motor ({', '.join(RESERVADOS)}); a "
+                    "coluna passa direto, não se declara no contrato"
                 )
             if f.name in names:
                 problems.append(f"{where}: nome duplicado")

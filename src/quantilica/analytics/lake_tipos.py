@@ -93,7 +93,7 @@ from typing import Any
 
 import polars as pl
 
-from quantilica.analytics.lake_nomes import normalizar_nome
+from quantilica.analytics.lake_nomes import RESERVADOS, normalizar_nome
 from quantilica.analytics.schema import (
     DataContract,
     Field,
@@ -139,11 +139,17 @@ class Match:
             does not declare, kept as text (``colunas_extras="manter_normalizada"``).
         missing: names of the declared columns the source lacks (the ones a
             partition key supplies are not listed).
+        reserved: source columns named like the engine's reserved columns
+            (:data:`quantilica.analytics.lake_nomes.RESERVADOS`: ``geom_wkb``,
+            ``bbox_*``, ``_origem``...). They are neither declared nor extras:
+            they pass through untouched (type and value), after the contract's
+            columns, in the source order.
     """
 
     pairs: list[tuple[str | None, Field]]
     extras: list[tuple[str, str]] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
+    reserved: list[str] = field(default_factory=list)
 
 
 def match_columns(
@@ -157,7 +163,8 @@ def match_columns(
     Raises:
         TiposError: A source column is not declared (``colunas_extras="erro"``),
             two source columns match one contract column, or a column declared
-            ``obrigatoria`` is absent.
+            ``obrigatoria`` is absent. A reserved column (``Match.reserved``) is
+            never an error.
     """
     index: dict[str, Field] = {}
     for f in contract.fields:
@@ -165,10 +172,13 @@ def match_columns(
             index.setdefault(fold_name(name), f)
     found: dict[str, str] = {}  # contract name -> source name
     extras: list[str] = []
+    reserved: list[str] = []
     for source in source_names:
         f = index.get(fold_name(source))
         if f is None:
-            extras.append(source)
+            # A reserved column is the engine's own (geometry, bbox, origin): the
+            # contract does not declare it and it is not converted to text.
+            (reserved if source in RESERVADOS else extras).append(source)
         elif f.name in found:
             raise TiposError(
                 f"as colunas {found[f.name]!r} e {source!r} da fonte casam com a "
@@ -196,7 +206,7 @@ def match_columns(
             f"o contrato {contract.dataset_id!r} exige as colunas {required}, "
             "ausentes na fonte"
         )
-    taken = {f.name for f in contract.fields}
+    taken = {f.name for f in contract.fields} | set(reserved)
     out: list[tuple[str, str]] = []
     for source in extras:
         base = normalizar_nome(source)
@@ -207,7 +217,7 @@ def match_columns(
             name = base[: 63 - len(suffix)] + suffix
         taken.add(name)
         out.append((source, name))
-    return Match(pairs, out, missing)
+    return Match(pairs, out, missing, reserved)
 
 
 # --- shared rules ------------------------------------------------------------------
@@ -962,7 +972,8 @@ class Conformed:
 
     Attributes:
         data: The typed frame (same kind, eager or lazy, as the input), columns in
-            contract order, then the kept extras.
+            contract order, then the kept extras, then the reserved columns
+            (``geom_wkb``, ``bbox_*``, ``_origem``...) untouched, in source order.
         cast_nulls: ``{column: values that failed and became null}`` (only
             columns with failures, all within their limit).
         missing: Declared columns the source lacked (null of the contract type).
@@ -1038,6 +1049,7 @@ def conform_polars(
         columns.append(f.name)
     for source, out in match.extras:
         typed.append(pl.col(source).cast(pl.String).alias(out))
+    typed.extend(pl.col(source) for source in match.reserved)
     frame = data.lazy()
     cast_nulls: dict[str, int] = {}
     report: dict[str, dict[str, Any]] = {}
