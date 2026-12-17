@@ -28,9 +28,10 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
     formato = "ymd"      # date: dmy|ymd|aaaamm|mmaaaa|mmm-aaaa|serial_excel|
                          # ymd_zero|dmy_zero|sas_zero|dmy_mmm2;
                          # timestamp: iso|dmy_hms|sas|dmy_opt_hms|ymd_opt_hms|
-                         # sas_opt|dmy_mmm2_opt. A list ("formato = [...]") is
-                         # tried in order: the first that recognises the text
-                         # wins; formats should be mutually exclusive
+                         # sas_opt|dmy_mmm2_opt|dmy_hms_hifen|dmy_opt_hms_hifen.
+                         # A list ("formato = [...]") is tried in order: the
+                         # first that recognises the text wins; formats
+                         # should be mutually exclusive
     sentinelas = ["-"]   # become null (empty text always does)
     verdadeiro = ["S"]   # bool only
     falso = ["N"]
@@ -125,6 +126,8 @@ TIMESTAMP_FORMATS = (
     "ymd_opt_hms",
     "sas_opt",
     "dmy_mmm2_opt",
+    "dmy_hms_hifen",
+    "dmy_opt_hms_hifen",
 )
 _DECIMAL_TYPE = re.compile(r"^decimal\(\s*(\d{1,2})\s*,\s*(\d{1,2})\s*\)$")
 

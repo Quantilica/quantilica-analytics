@@ -56,9 +56,11 @@ never a guess):
   space may replace the ``T``) and ``dmy_hms`` (``31/12/2024 23:59``), with an
   optional offset (``Z``, ``-03:00``, ``-0300``, ``-03``). ``timestamp_utc``
   converts to UTC (no offset means UTC); ``timestamp`` is naive and refuses an
-  offset. Microsecond precision. ``sas`` (``15JAN2020:13:45:30``, seconds
+  offset. Microsecond precision. ``dmy_hms_hifen`` is ``dmy_hms`` with hyphens
+  (``31-12-2024 23:59``). ``sas`` (``15JAN2020:13:45:30``, seconds
   required, no offset) reads the SAS datetime with the same hour, minute and second
   limits. ``dmy_opt_hms`` (``15/01/2020`` or ``15/01/2020 13:45:30``),
+  ``dmy_opt_hms_hifen`` (``15-01-2020`` or ``15-01-2020 13:45:30``),
   ``ymd_opt_hms`` (``2024-01-15`` or ``2024-01-15 13:45:30``), ``dmy_mmm2_opt``
   (``01/mar/12`` or ``01-mar-12 13:45:30``: the ``dmy_mmm2`` date, with its year
   pivot, and an optional `` HH:MM:SS``, no offset) and ``sas_opt``
@@ -388,6 +390,8 @@ _TS_TIME = _TS_TIME_BODY + "$"
 # DuckDB's regexp_extract takes at most 9 groups, so the pieces are read apart:
 # the date at the start, the time after the separator, the offset at the end.
 _TS_DATE_X = {
+    "dmy_hms_hifen": rf"^([0-9]{{1,2}})-([0-9]{{1,2}})-({_YEAR})",
+    "dmy_opt_hms_hifen": rf"^([0-9]{{1,2}})-([0-9]{{1,2}})-({_YEAR})",
     "dmy_mmm2_opt": _DMY_MMM2_DATE,
     "sas": _SAS_DATE,
     "sas_opt": _SAS_DATE,
@@ -404,6 +408,14 @@ _TS_OFF_X = r"(?: *(Z)| *([+-])(0[0-9]|1[0-4]):?([0-5][0-9])?)$"
 _SAS_TIME = rf":{_HOUR}:([0-5][0-9]):([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?"
 _TS_TIME_X_DMM2 = rf" {_HOUR}:([0-5][0-9]):([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?"
 _TS_RX = {
+    "dmy_hms_hifen": (
+        rf"^([0-9]{{1,2}})-([0-9]{{1,2}})-({_YEAR})[T ]" + _TS_TIME,
+        (3, 2, 1),
+    ),
+    "dmy_opt_hms_hifen": (
+        rf"^([0-9]{{1,2}})-([0-9]{{1,2}})-({_YEAR})(?:[T ]{_TS_TIME_BODY})?$",
+        (3, 2, 1),
+    ),
     "dmy_mmm2_opt": (
         _DMY_MMM2_DATE
         + rf"(?: {_HOUR}:([0-5][0-9]):([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?)?$",
@@ -431,6 +443,14 @@ _TS_RX = {
 }
 
 
+# Instant formats whose time is optional (a date alone is midnight).
+_TS_OPTIONAL = (
+    "sas_opt",
+    "dmy_opt_hms",
+    "ymd_opt_hms",
+    "dmy_opt_hms_hifen",
+    "dmy_mmm2_opt",
+)
 # Instant formats whose month is a word, and the one whose year has two digits.
 _TS_WORD_MONTH = ("sas", "sas_opt", "dmy_mmm2_opt")
 
@@ -552,7 +572,7 @@ def _sql_timestamp_one(f: Field, fmt: str, c: str) -> str:
 
     def o(n: int) -> str:
         found = f"regexp_extract({c}, {_q(_TS_OFF_X)}, {n})"
-        if fmt.endswith("_opt") or fmt.endswith("_opt_hms"):
+        if fmt in _TS_OPTIONAL:
             # a date with no time has no offset (``2024-01-02`` ends in ``-02``)
             return f"CASE WHEN {t(1)} = '' THEN '' ELSE {found} END"
         return found
@@ -771,7 +791,7 @@ def _pl_timestamp_one(f: Field, fmt: str, c: pl.Expr) -> pl.Expr:
 
     def o(n: int) -> pl.Expr:
         found = c.str.extract(_TS_OFF_X, n).fill_null("")
-        if fmt.endswith("_opt") or fmt.endswith("_opt_hms"):
+        if fmt in _TS_OPTIONAL:
             return pl.when(t(1) == "").then(pl.lit("")).otherwise(found)
         return found
 
