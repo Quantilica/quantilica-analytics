@@ -249,10 +249,16 @@ def match_columns(
             ``obrigatoria`` is absent. A reserved column (``Match.reserved``) is
             never an error.
     """
+    # A synonym declared in ``nome_na_fonte`` outranks the own name of another column
+    # (``CNPJ`` is the declared name of ``cnpj_basico`` even if ``cnpj`` exists); the
+    # own name is a synonym of its column only. ``check_definition`` rules out two
+    # columns claiming the same declared synonym or the same own name.
     index: dict[str, Field] = {}
     for f in contract.fields:
-        for name in f.source_names:
+        for name in f.nome_na_fonte:
             index.setdefault(fold_name(name), f)
+    for f in contract.fields:
+        index.setdefault(fold_name(f.name), f)
     found: dict[str, str] = {}  # contract name -> source name
     extras: list[str] = []
     reserved: list[tuple[str, str]] = []

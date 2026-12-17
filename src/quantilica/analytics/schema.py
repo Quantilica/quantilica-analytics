@@ -291,7 +291,12 @@ class Field:
 
     @property
     def source_names(self) -> tuple[str, ...]:
-        """Every name the source may use for this column (its own included)."""
+        """Every name the source may use for this column (its own included).
+
+        The own name is a synonym of this column only: when another column
+        declares the same name in ``nome_na_fonte``, that column gets it (see
+        :func:`~quantilica.analytics.lake_tipos.match_columns`).
+        """
         return (self.name, *self.nome_na_fonte)
 
     def to_arrow(self) -> pa.Field:
@@ -364,7 +369,12 @@ class DataContract:
             )
         if not 0 <= self.max_invalid_frac <= 1:
             problems.append("[dataset] max_invalid_frac deve ficar entre 0 e 1")
-        seen: dict[str, str] = {}  # folded source name -> column
+        # folded name -> column, for the declared synonyms and for the own names. A
+        # column's own name is a synonym of that column only, and a synonym declared
+        # (``nome_na_fonte``) by another column takes precedence over it: two columns
+        # claiming the same declared synonym, or the same own name, are the conflict.
+        declared: dict[str, str] = {}
+        own: dict[str, str] = {}
         names: set[str] = set()
         for f in self.fields:
             where = f"coluna {f.name!r}"
@@ -382,12 +392,14 @@ class DataContract:
                 problems.append(f"{where}: nome duplicado")
             names.add(f.name)
             problems.extend(f"{where}: {p}" for p in _field_problems(f))
-            for source in f.source_names:
+            for source, claims in [(f.name, own)] + [
+                (n, declared) for n in f.nome_na_fonte
+            ]:
                 key = fold_name(source)
                 if not key:
                     problems.append(f"{where}: nome na fonte {source!r} vazio")
                     continue
-                owner = seen.setdefault(key, f.name)
+                owner = claims.setdefault(key, f.name)
                 if owner != f.name:
                     problems.append(
                         f"{where}: o nome na fonte {source!r} também casa com "

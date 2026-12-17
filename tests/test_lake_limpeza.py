@@ -345,3 +345,68 @@ def test_coluna_ja_tipada_passa_pela_limpeza_como_texto() -> None:
     flt = pl.DataFrame({"CNPJ_Fundo": [1.0] * 5, "REGIAO": ["a"] * 5, "Qtd": [1] * 5})
     with pytest.raises(lake_tipos.TiposError, match="cnpj"):
         lake_tipos.conform_polars(flt, contract)
+
+
+# --- casamento: o nome da coluna é sinônimo só dela; o sinônimo declarado de outra vence ---
+
+
+def _contrato_cnpj(ordem: str = "cnpj_primeiro") -> DataContract:
+    cnpj = (
+        '[[coluna]]\nnome = "cnpj"\nnome_na_fonte = ["CNPJ_FUNDO"]\ntipo = "string"\n'
+    )
+    basico = (
+        '[[coluna]]\nnome = "cnpj_basico"\nnome_na_fonte = ["CNPJ", "CNPJ_BASICO"]\n'
+        'tipo = "string"\n'
+    )
+    cols = cnpj + basico if ordem == "cnpj_primeiro" else basico + cnpj
+    return DataContract.from_toml('[dataset]\nid = "t"\ncontract_version = 1\n' + cols)
+
+
+@pytest.mark.parametrize("ordem", ["cnpj_primeiro", "cnpj_depois"])
+def test_sinonimo_declarado_de_outra_coluna_vence_o_nome_da_coluna(ordem: str) -> None:
+    c = _contrato_cnpj(ordem)  # o nome 'cnpj' também é o sinônimo 'CNPJ' de cnpj_basico
+    m = lake_tipos.match_columns(c, ["CNPJ", "CNPJ_FUNDO"])
+    por_coluna = {f.name: s for s, f in m.pairs}
+    assert por_coluna == {"cnpj": "CNPJ_FUNDO", "cnpj_basico": "CNPJ"}
+    assert m.missing == [] and m.extras == []
+    # o nome da coluna, sozinho, ainda casa com ela quando ninguém o declara
+    so_nome = lake_tipos.match_columns(c, ["cnpj_basico"])
+    assert {f.name: s for s, f in so_nome.pairs}["cnpj_basico"] == "cnpj_basico"
+
+
+def test_nome_da_coluna_casa_com_ela_quando_nao_ha_sinonimo_de_outra() -> None:
+    c = DataContract.from_toml(
+        '[dataset]\nid = "t"\n[[coluna]]\nnome = "cnpj"\ntipo = "string"\n'
+        '[[coluna]]\nnome = "cnpj_basico"\nnome_na_fonte = ["BASICO"]\ntipo = "string"\n'
+    )
+    m = lake_tipos.match_columns(c, ["CNPJ", "basico"])
+    assert {f.name: s for s, f in m.pairs} == {"cnpj": "CNPJ", "cnpj_basico": "basico"}
+
+
+def test_dois_nomes_na_fonte_iguais_ou_dois_nomes_iguais_seguem_em_conflito() -> None:
+    base = '[dataset]\nid = "t"\n'
+    declarados = (
+        base
+        + '[[coluna]]\nnome = "a"\nnome_na_fonte = ["CNPJ"]\ntipo = "string"\n'
+        + '[[coluna]]\nnome = "b"\nnome_na_fonte = ["c.n.p.j"]\ntipo = "string"\n'
+    )
+    with pytest.raises(ContratoInvalido, match="também casa"):
+        DataContract.from_toml(declarados)
+    proprios = (
+        base
+        + '[[coluna]]\nnome = "a_b"\ntipo = "string"\n'
+        + '[[coluna]]\nnome = "ab"\ntipo = "string"\n'
+    )
+    with pytest.raises(ContratoInvalido, match="também casa"):
+        DataContract.from_toml(proprios)
+
+
+def test_casamento_com_sinonimo_declarado_na_escrita(tmp_path: Path) -> None:
+    contract = _contrato_cnpj()
+    raw = _csv(tmp_path, "a.csv", "CNPJ;CNPJ_FUNDO\n33000167;33000167000101\n")
+    res = _writer(tmp_path / "l").write_duckdb(raw, partitions=PARTS, contract=contract)
+    row = pq.read_table(res.outputs[0]).select(["cnpj", "cnpj_basico"]).to_pylist()[0]
+    assert row == {"cnpj": "33000167000101", "cnpj_basico": "33000167"}
+    frame = pl.read_csv(raw, separator=";", infer_schema=False)
+    out = lake_tipos.conform_polars(frame, contract)
+    assert out.data.row(0, named=True) == row
