@@ -1,0 +1,669 @@
+# ruff: noqa: E501
+"""Contrato de colunas tipado (TOML): parsers, motor DuckDB e Polars, Parquet."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from decimal import Decimal
+from pathlib import Path
+
+import duckdb
+import polars as pl
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from quantilica.core.lake import DatasetDescriptor
+
+from quantilica.analytics import lake_tipos
+from quantilica.analytics.lake import (
+    META_CAST_NULLS,
+    META_CONTRACT_VERSION,
+    META_MISSING_COLUMNS,
+    META_SCHEMA_VERSION,
+    REQUIRED_METADATA,
+    SCHEMA_VERSION,
+    LakeError,
+    LakeWriter,
+)
+from quantilica.analytics.lake_parquet import parquet_options, plain_schema
+from quantilica.analytics.schema import (
+    ContratoInvalido,
+    DataContract,
+    Field,
+    fold_name,
+    parse_type,
+)
+
+PARTS = {"ano": "2024"}
+
+TOML = """
+[dataset]
+id = "teste"
+contract_version = 2
+
+[[coluna]]
+nome = "data_competencia"
+nome_na_fonte = ["DT_COMPTC", "dt_comptc"]
+tipo = "date"
+formato = "dmy"
+sentinelas = ["-"]
+
+[[coluna]]
+nome = "valor"
+nome_na_fonte = ["Valor (R$)", "VL"]
+tipo = "decimal(18,2)"
+
+[[coluna]]
+nome = "quantidade"
+nome_na_fonte = ["Qtd"]
+tipo = "int32"
+
+[[coluna]]
+nome = "ativo"
+nome_na_fonte = ["Situação"]
+tipo = "bool"
+verdadeiro = ["S", "Sim"]
+falso = ["N", "Não"]
+
+[[coluna]]
+nome = "codigo_municipio_ibge"
+nome_na_fonte = ["Município"]
+tipo = "string"
+"""
+
+
+def _contract(**changes: object) -> DataContract:
+    c = DataContract.from_toml(TOML)
+    data = {**c.__dict__, **changes}
+    return DataContract(**data)
+
+
+def _writer(lake: Path, **kwargs) -> LakeWriter:
+    return LakeWriter(
+        lake / "src" / "ds",
+        DatasetDescriptor(
+            source_id="src",
+            dataset_id="ds",
+            alias="ds",
+            partition_keys=["ano"],
+            partition_types={"ano": "varchar"},
+        ),
+        **kwargs,
+    )
+
+
+def _csv(tmp_path: Path, name: str, text: str) -> Path:
+    path = tmp_path / "raw" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _footer(path: Path) -> dict[str, str]:
+    raw = pq.ParquetFile(path).metadata.metadata
+    return {k.decode(): v.decode() for k, v in raw.items()}
+
+
+GOOD = (
+    "DT_COMPTC;Valor (R$);Qtd;Situação;Município\n"
+    "31/12/2024;1.234,56;10;S;0001234\n"
+    "01/01/2025;0,5;2;Não;3550308\n"
+    "-;;;;\n"
+)
+
+
+# --- contrato TOML -----------------------------------------------------------------
+
+
+def test_toml_ida_e_volta() -> None:
+    contract = DataContract.from_toml(TOML)
+    assert contract.conformado and contract.version == 2
+    assert [f.name for f in contract.fields][:2] == ["data_competencia", "valor"]
+    assert contract.fields[1].dtype == pl.Decimal(18, 2)
+    again = DataContract.from_toml(contract.to_toml())
+    assert again.fields == contract.fields
+    assert again.version == 2 and again.colunas_extras == "erro"
+
+
+def test_toml_de_arquivo(tmp_path: Path) -> None:
+    path = tmp_path / "x.columns.toml"
+    path.write_text(TOML, encoding="utf-8")
+    assert DataContract.from_toml(path).dataset_id == "teste"
+    assert DataContract.from_toml(str(path)).dataset_id == "teste"
+
+
+def test_contrato_python_continua_valendo() -> None:
+    contract = DataContract("x", [Field("A", pl.Int64)])
+    assert not contract.conformado
+    assert contract.fields[0].nome_na_fonte == ()
+    assert 'tipo = "int64"' in contract.to_toml()
+
+
+@pytest.mark.parametrize(
+    ("trecho", "mensagem"),
+    [
+        ('nome = "Data"\ntipo = "string"', "fora do padrão"),
+        (f'nome = "a{"b" * 63}"\ntipo = "string"', "fora do padrão"),
+        ('nome = "x"\ntipo = "inteiro"', "não permitido"),
+        ('nome = "x"\ntipo = "decimal(40,2)"', "precisão"),
+        ('nome = "x"\ntipo = "date"', "exige formato"),
+        ('nome = "x"\ntipo = "date"\nformato = "mdy"', "exige formato"),
+        ('nome = "x"\ntipo = "timestamp"', "exige formato"),
+        ('nome = "x"\ntipo = "int32"\nformato = "dmy"', "formato só vale"),
+        ('nome = "x"\ntipo = "bool"', "exige verdadeiro e falso"),
+        (
+            'nome = "x"\ntipo = "bool"\nverdadeiro = ["S"]\nfalso = ["s"]',
+            "em comum",
+        ),
+        ('nome = "x"\ntipo = "string"\nverdadeiro = ["S"]', "só valem para bool"),
+        ('nome = "x"\ntipo = "float64"\nmax_invalid_frac = 2', "entre 0 e 1"),
+        ('nome = "x"\ntipo = "string"\nseparador_decimal = ","', "numéricos"),
+        ('nome = "x"\ntipo = "string"\nnada = 1', "chaves desconhecidas"),
+    ],
+)
+def test_contrato_invalido(trecho: str, mensagem: str) -> None:
+    text = f'[dataset]\nid = "t"\ncontract_version = 1\n[[coluna]]\n{trecho}\n'
+    with pytest.raises(ContratoInvalido, match=mensagem):
+        DataContract.from_toml(text)
+
+
+def test_contrato_duplicados_e_sinonimos_em_conflito() -> None:
+    base = '[dataset]\nid = "t"\n'
+    dup = (
+        base
+        + '[[coluna]]\nnome="a"\ntipo="string"\n[[coluna]]\nnome="a"\ntipo="string"\n'
+    )
+    with pytest.raises(ContratoInvalido, match="duplicado"):
+        DataContract.from_toml(dup)
+    conflito = (
+        base
+        + '[[coluna]]\nnome="a"\nnome_na_fonte=["UF"]\ntipo="string"\n'
+        + '[[coluna]]\nnome="b"\nnome_na_fonte=["u.f."]\ntipo="string"\n'
+    )
+    with pytest.raises(ContratoInvalido, match="também casa"):
+        DataContract.from_toml(conflito)
+    with pytest.raises(ContratoInvalido, match="TOML inválido"):
+        DataContract.from_toml("[dataset\n")
+    with pytest.raises(ContratoInvalido, match="nenhuma"):
+        DataContract.from_toml(base)
+
+
+def test_fold_name() -> None:
+    assert fold_name("  Situação (UF)_") == fold_name("situacao uf") == "situacaouf"
+
+
+# --- parsers: a mesma tabela nos dois motores ----------------------------------------
+
+D = dt.date
+T = dt.datetime
+CASES = [
+    ("date", {"formato": "dmy"}, ["31/12/2024", "1/2/2024", "31/02/2024", "x", " 5-3-2020 ", "", "-"],
+     [D(2024, 12, 31), D(2024, 2, 1), None, None, D(2020, 3, 5), None, None]),
+    ("date", {"formato": "ymd"}, ["2024-12-31", "2024/1/2", "20241231", "2024-02-30", "31/12/2024"],
+     [D(2024, 12, 31), D(2024, 1, 2), D(2024, 12, 31), None, None]),
+    ("date", {"formato": "aaaamm"}, ["202412", "2024-12", "2024/13", "12/2024"],
+     [D(2024, 12, 1), D(2024, 12, 1), None, None]),
+    ("date", {"formato": "mmm-aaaa"}, ["Jan-2024", "dez/2024", "MAR 2024", "Março-2024", "fev.2024", "xyz-2024", "may-2024"],
+     [D(2024, 1, 1), D(2024, 12, 1), D(2024, 3, 1), D(2024, 3, 1), D(2024, 2, 1), None, D(2024, 5, 1)]),
+    ("date", {"formato": "serial_excel"}, ["45000", "45000,5", "44927.9", "0", "abc", "3000000"],
+     [D(2023, 3, 15), D(2023, 3, 15), D(2023, 1, 1), None, None, None]),
+    ("timestamp", {"formato": "iso"}, ["2024-12-31T23:59:59.123456", "2024-12-31 23:59", "2024-12-31T23:59:59Z", "2024-13-31 10:00", "2024-12-31 25:00:00"],
+     [T(2024, 12, 31, 23, 59, 59, 123456), T(2024, 12, 31, 23, 59), None, None, None]),
+    ("timestamp", {"formato": "dmy_hms"}, ["31/12/2024 23:59:59", "1/2/2024 08:05", "31/12/2024"],
+     [T(2024, 12, 31, 23, 59, 59), T(2024, 2, 1, 8, 5), None]),
+    ("timestamp_utc", {"formato": "iso"}, ["2024-12-31T23:59:59.5Z", "2024-12-31 10:00:00-03:00", "2024-12-31 10:00:00 +0530", "2024-12-31 10:00"],
+     [T(2024, 12, 31, 23, 59, 59, 500000), T(2024, 12, 31, 13), T(2024, 12, 31, 4, 30), T(2024, 12, 31, 10)]),
+    ("float64", {}, ["1.234,56", "1,234.56", "1.234.567", "1234.5", "1,5", "-3", "+5", "1e3", "abc", "", "1 2"],
+     [1234.56, 1234.56, 1234567.0, 1234.5, 1.5, -3.0, 5.0, 1000.0, None, None, None]),
+    ("float64", {"separador_decimal": ","}, ["1.234", "1,234", "1.5"], [1234.0, 1.234, None]),
+    ("float64", {"separador_decimal": "."}, ["1.234", "1,234", "1,5"], [1.234, 1234.0, None]),
+    ("int32", {}, ["12", "1.234", "12,0", "12.0", "12.5", "3000000000", "-4", "x"],
+     [12, 1234, 12, 12, None, None, -4, None]),
+    ("int64", {}, ["3000000000", "1.234.567"], [3000000000, 1234567]),
+    ("decimal(18,2)", {}, ["1.234,56", "1,5", "0.50", "1.505", "1,500", "abc", "-0,5", ".5", "12345678901234567890"],
+     [Decimal("1234.56"), Decimal("1.50"), Decimal("0.50"), None, Decimal("1.50"), None, Decimal("-0.50"), Decimal("0.50"), None]),
+    ("bool", {"verdadeiro": ("S", "Sim"), "falso": ("N", "Não")}, ["S", "sim", "n", "NÃO", "x", ""],
+     [True, True, False, False, None, None]),
+    ("string", {"sentinelas": ("-",)}, ["a", "-", " b ", ""], ["a", None, " b ", None]),
+]  # fmt: skip
+
+
+def _field(tipo: str, **kw) -> Field:
+    return Field("c", parse_type(tipo), tipo=tipo, **kw)
+
+
+def _ids(case) -> str:
+    return (
+        f"{case[0]}-{case[1].get('formato') or case[1].get('separador_decimal') or ''}"
+    )
+
+
+@pytest.mark.parametrize(
+    "tipo,kw,entrada,esperado", CASES, ids=[_ids(c) for c in CASES]
+)
+def test_parsers_duckdb_e_polars(tipo, kw, entrada, esperado) -> None:
+    f = _field(tipo, **kw)
+    conn = duckdb.connect()
+    conn.execute("create table t(i integer, v varchar)")
+    conn.executemany("insert into t values (?, ?)", list(enumerate(entrada)))
+    expr = lake_tipos.sql_parse(f, lake_tipos.sql_clean(f, "v"))
+    if tipo == "timestamp_utc":  # the Python driver would need pytz for TIMESTAMPTZ
+        expr = f"epoch_us({expr})"
+    got_sql = [
+        r[0] for r in conn.execute(f"select {expr} from t order by i").fetchall()
+    ]
+    frame = pl.DataFrame({"v": entrada}).select(
+        lake_tipos.polars_parse(f, lake_tipos.polars_clean(f, pl.col("v"))).alias("p")
+    )
+    got_pl = frame["p"].to_list()
+    want = esperado
+    if tipo == "timestamp_utc":
+        got_pl = frame["p"].dt.epoch("us").to_list()
+        want = [int(v.replace(tzinfo=dt.UTC).timestamp() * 1_000_000) for v in esperado]
+        want = [round(v) for v in want]
+    assert got_sql == want
+    assert got_pl == want
+
+
+def test_timestamp_naive_recusa_fuso() -> None:
+    f = _field("timestamp", formato="iso")
+    out = pl.DataFrame({"v": ["2024-12-31 10:00:00-03:00"]}).select(
+        lake_tipos.polars_parse(f, lake_tipos.polars_clean(f, pl.col("v")))
+    )
+    assert out.item() is None
+
+
+# --- casamento de colunas ------------------------------------------------------------
+
+
+def test_casamento_sem_diferenciar_caixa_acento_pontuacao() -> None:
+    c = DataContract.from_toml(TOML)
+    m = lake_tipos.match_columns(c, ["dt_comptc", "VL", "QTD", "SITUACAO", "municipio"])
+    assert [s for s, _ in m.pairs] == [
+        "dt_comptc",
+        "VL",
+        "QTD",
+        "SITUACAO",
+        "municipio",
+    ]
+    assert m.missing == [] and m.extras == []
+
+
+def test_casamento_extra_e_ausente() -> None:
+    c = DataContract.from_toml(TOML)
+    with pytest.raises(lake_tipos.TiposError, match="Outra Coisa"):
+        lake_tipos.match_columns(c, ["DT_COMPTC", "Outra Coisa"])
+    manter = DataContract.from_toml(
+        TOML.replace(
+            "contract_version = 2",
+            'contract_version = 2\ncolunas_extras = "manter_normalizada"',
+        )
+    )
+    m = lake_tipos.match_columns(manter, ["DT_COMPTC", "Outra Coisa", "Valor"])
+    assert m.extras == [("Outra Coisa", "outra_coisa")]
+    assert "quantidade" in m.missing
+    with pytest.raises(lake_tipos.TiposError, match="mesma coluna"):
+        lake_tipos.match_columns(c, ["DT_COMPTC", "dt_comptc"])
+
+
+def test_casamento_coluna_obrigatoria() -> None:
+    c = DataContract.from_toml(
+        TOML.replace('nome = "quantidade"', 'nome = "quantidade"\nobrigatoria = true')
+    )
+    with pytest.raises(lake_tipos.TiposError, match="quantidade"):
+        lake_tipos.match_columns(c, ["DT_COMPTC"])
+
+
+# --- motor DuckDB --------------------------------------------------------------------
+
+
+def _types(path: Path) -> dict[str, pa.DataType]:
+    schema = pq.read_schema(path)
+    return {f.name: f.type for f in schema}
+
+
+def test_write_duckdb_tipado(tmp_path: Path) -> None:
+    raw = _csv(tmp_path, "a.csv", GOOD)
+    res = _writer(tmp_path / "lake").write_duckdb(
+        raw, partitions=PARTS, contract=_contract()
+    )
+    out = res.outputs[0]
+    types = _types(out)
+    assert types == {
+        "data_competencia": pa.date32(),
+        "valor": pa.decimal128(18, 2),
+        "quantidade": pa.int32(),
+        "ativo": pa.bool_(),
+        "codigo_municipio_ibge": pa.string(),
+    }
+    table = pq.read_table(out)
+    assert table["data_competencia"].to_pylist() == [
+        D(2024, 12, 31),
+        D(2025, 1, 1),
+        None,
+    ]
+    assert table["valor"].to_pylist() == [Decimal("1234.56"), Decimal("0.50"), None]
+    assert table["ativo"].to_pylist() == [True, False, None]
+    assert table["codigo_municipio_ibge"].to_pylist() == ["0001234", "3550308", None]
+    footer = _footer(out)
+    assert footer[META_SCHEMA_VERSION] == str(SCHEMA_VERSION) == "2"
+    assert footer[META_CONTRACT_VERSION] == "2"
+    assert all(k in footer for k in REQUIRED_METADATA)
+    assert META_CAST_NULLS not in footer and META_MISSING_COLUMNS not in footer
+    assert res.cast_nulls == {}
+
+
+def test_write_duckdb_sinonimos_por_era_coluna_ausente_e_extra(tmp_path: Path) -> None:
+    lake = tmp_path / "lake"
+    contract = _contract()
+    writer = _writer(lake)
+    era1 = _csv(tmp_path, "e1.csv", GOOD)
+    era2 = _csv(
+        tmp_path,
+        "e2.csv",
+        "dt_comptc;VL;SITUACAO\n05/06/2023;10,5;sim\n",
+    )
+    writer.write_duckdb(era1, partitions={"ano": "2024"}, contract=contract)
+    res = writer.write_duckdb(era2, partitions={"ano": "2023"}, contract=contract)
+    out = res.outputs[0]
+    assert _types(out)["quantidade"] == pa.int32()  # ausente: nulo do tipo
+    assert pq.read_table(out)["quantidade"].to_pylist() == [None]
+    assert json.loads(_footer(out)[META_MISSING_COLUMNS]) == [
+        "quantidade",
+        "codigo_municipio_ibge",
+    ]
+    # mesmo esquema nos dois arquivos
+    a = pq.read_schema(next((lake / "src/ds/ano=2024").glob("*.parquet")))
+    b = pq.read_schema(out)
+    assert a.equals(b, check_metadata=False)
+    # coluna extra: erro por padrão, texto normalizado quando pedido
+    extra = _csv(tmp_path, "x.csv", "DT_COMPTC;Novidade Estranha\n01/01/2024;abc\n")
+    with pytest.raises(LakeError, match="Novidade Estranha"):
+        writer.write_duckdb(extra, partitions={"ano": "2022"}, contract=contract)
+    manter = _contract(colunas_extras="manter_normalizada")
+    res = writer.write_duckdb(extra, partitions={"ano": "2022"}, contract=manter)
+    table = pq.read_table(res.outputs[0])
+    assert table["novidade_estranha"].to_pylist() == ["abc"]
+    assert table.schema.field("novidade_estranha").type == pa.string()
+
+
+def test_write_duckdb_limite_de_falha(tmp_path: Path) -> None:
+    writer = _writer(tmp_path / "lake")
+    linhas = "".join(f"01/01/2024;1;{i};S;1\n" for i in range(2000))
+    cab = "DT_COMPTC;Valor (R$);Qtd;Situação;Município\n"
+    # 1 falha em 2000 (0,05%): abaixo de 0,1% -> nulo e contado
+    ok = _csv(tmp_path, "ok.csv", cab + linhas + "01/01/2024;1;abc;S;1\n")
+    res = writer.write_duckdb(ok, partitions=PARTS, contract=_contract())
+    assert res.cast_nulls == {"quantidade": 1}
+    assert json.loads(_footer(res.outputs[0])[META_CAST_NULLS]) == {"quantidade": 1}
+    assert pq.read_table(res.outputs[0])["quantidade"].null_count == 1
+    # 10 falhas: acima do limite -> derruba, lista coluna, contagem e <= 5 exemplos
+    ruim = _csv(
+        tmp_path,
+        "ruim.csv",
+        cab + linhas + "".join(f"01/01/2024;1;x{i};S;1\n" for i in range(10)),
+    )
+    with pytest.raises(LakeError) as err:
+        writer.write_duckdb(ruim, partitions={"ano": "2023"}, contract=_contract())
+    msg = str(err.value)
+    assert "quantidade" in msg and "10 de 2010" in msg
+    assert msg.count("'x") == 5
+    assert not list((tmp_path / "lake/src/ds/ano=2023").glob("*.parquet"))
+    # limite por coluna
+    frouxo = DataContract.from_toml(
+        TOML.replace(
+            'nome = "quantidade"', 'nome = "quantidade"\nmax_invalid_frac = 0.5'
+        )
+    )
+    res = writer.write_duckdb(ruim, partitions={"ano": "2023"}, contract=frouxo)
+    assert res.cast_nulls == {"quantidade": 10}
+
+
+def test_versao_do_contrato_reconverte(tmp_path: Path) -> None:
+    writer = _writer(tmp_path / "lake")
+    raw = _csv(tmp_path, "a.csv", GOOD)
+    assert (
+        writer.write_duckdb(raw, partitions=PARTS, contract=_contract()).status
+        == "converted"
+    )
+    assert (
+        writer.write_duckdb(raw, partitions=PARTS, contract=_contract()).status
+        == "skipped"
+    )
+    novo = writer.write_duckdb(raw, partitions=PARTS, contract=_contract(version=3))
+    assert novo.status == "converted"
+    assert _footer(novo.outputs[0])[META_CONTRACT_VERSION] == "3"
+
+
+def test_decimal_serial_excel_e_timestamp_de_ponta_a_ponta(tmp_path: Path) -> None:
+    contract = DataContract.from_toml(
+        """
+[dataset]
+id = "t"
+[[coluna]]
+nome = "competencia"
+tipo = "date"
+formato = "serial_excel"
+[[coluna]]
+nome = "data_hora_evento"
+tipo = "timestamp_utc"
+formato = "iso"
+[[coluna]]
+nome = "preco"
+tipo = "decimal(10,3)"
+[[coluna]]
+nome = "latitude"
+tipo = "float64"
+separador_decimal = ","
+"""
+    )
+    raw = _csv(
+        tmp_path,
+        "a.csv",
+        "competencia,data_hora_evento,preco,latitude\n"
+        '45000,2024-01-01T10:00:00-03:00,"1.234,567","-23,55"\n',
+    )
+    res = _writer(tmp_path / "lake").write_duckdb(
+        raw, partitions=PARTS, contract=contract, separator=","
+    )
+    schema = pq.read_schema(res.outputs[0])
+    assert schema.field("data_hora_evento").type == pa.timestamp("us", tz="UTC")
+    assert schema.field("preco").type == pa.decimal128(10, 3)
+    row = pq.read_table(res.outputs[0]).to_pylist()[0]
+    assert row["competencia"] == D(2023, 3, 15)
+    assert row["data_hora_evento"] == T(2024, 1, 1, 13, tzinfo=dt.UTC)
+    assert row["preco"] == Decimal("1234.567") and row["latitude"] == -23.55
+
+
+# --- motor Polars e paridade ---------------------------------------------------------
+
+
+def _read_text(path: Path) -> pl.DataFrame:
+    return pl.read_csv(path, separator=";", infer_schema=False)
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+def test_write_polars_tipado_igual_ao_duckdb(tmp_path: Path, lazy: bool) -> None:
+    raw = _csv(tmp_path, "a.csv", GOOD)
+    contract = _contract()
+    d = _writer(tmp_path / "l1").write_duckdb(raw, partitions=PARTS, contract=contract)
+    frame = _read_text(raw)
+    p = _writer(tmp_path / "l2").write_polars(
+        frame.lazy() if lazy else frame, raw, partitions=PARTS, contract=contract
+    )
+    td, tp = pq.read_table(d.outputs[0]), pq.read_table(p.outputs[0])
+    assert td.schema.equals(tp.schema, check_metadata=False)
+    assert td.to_pylist() == tp.to_pylist()
+    for out in (d.outputs[0], p.outputs[0]):
+        assert not any(
+            pa.types.is_large_string(f.type) or pa.types.is_null(f.type)
+            for f in pq.read_schema(out)
+        )
+    fp = _footer(p.outputs[0])
+    assert fp[META_SCHEMA_VERSION] == "2" and fp[META_CONTRACT_VERSION] == "2"
+
+
+def test_write_polars_limite_e_ausentes(tmp_path: Path) -> None:
+    contract = _contract()
+    writer = _writer(tmp_path / "lake")
+    n = 2000
+    frame = pl.DataFrame(
+        {
+            "DT_COMPTC": ["01/01/2024"] * n + ["99/99/9999"],
+            "Qtd": [str(i) for i in range(n)] + ["1"],
+        }
+    )
+    res = writer.write_polars(
+        frame, None, file_key_name="k1", partitions=PARTS, contract=contract
+    )
+    assert res.cast_nulls == {"data_competencia": 1}
+    footer = _footer(res.outputs[0])
+    assert json.loads(footer[META_CAST_NULLS]) == {"data_competencia": 1}
+    assert json.loads(footer[META_MISSING_COLUMNS]) == [
+        "valor",
+        "ativo",
+        "codigo_municipio_ibge",
+    ]
+    bad = pl.DataFrame({"DT_COMPTC": ["01/01/2024"] * 5 + [f"q{i}" for i in range(8)]})
+    with pytest.raises(LakeError) as err:
+        writer.write_polars(
+            bad.lazy(), None, file_key_name="k2", partitions=PARTS, contract=contract
+        )
+    assert "data_competencia" in str(err.value) and "8 de 13" in str(err.value)
+    assert str(err.value).count("'q") == 5
+
+
+def test_write_polars_colunas_ja_tipadas(tmp_path: Path) -> None:
+    contract = _contract()
+    frame = pl.DataFrame(
+        {
+            "DT_COMPTC": [dt.date(2024, 1, 1), None],
+            "Valor (R$)": [1.5, 2.25],
+            "Qtd": [1.0, 2.0],
+            "Situação": [True, False],
+            "Município": [1234, 3550308],
+        }
+    )
+    res = _writer(tmp_path / "lake").write_polars(
+        frame, None, file_key_name="k", partitions=PARTS, contract=contract
+    )
+    table = pq.read_table(res.outputs[0])
+    assert table["valor"].to_pylist() == [Decimal("1.50"), Decimal("2.25")]
+    assert table["quantidade"].to_pylist() == [1, 2]
+    assert table["codigo_municipio_ibge"].to_pylist() == ["1234", "3550308"]
+    fractional = frame.with_columns(pl.Series("Qtd", [1.5, 2.0]))
+    with pytest.raises(lake_tipos.TiposError, match="quantidade.*1.5"):
+        lake_tipos.conform_polars(fractional, contract)
+
+
+def test_write_polars_sem_contrato_sai_string_e_nao_large_string(
+    tmp_path: Path,
+) -> None:
+    frame = pl.DataFrame(
+        {"a": ["x", "y"], "c": pl.Series(["u", "v"], dtype=pl.Categorical), "n": [1, 2]}
+    )
+    writer = _writer(tmp_path / "lake")
+    res = writer.write_polars(frame, None, file_key_name="e", partitions=PARTS)
+    assert _types(res.outputs[0]) == {
+        "a": pa.string(),
+        "c": pa.string(),
+        "n": pa.int64(),
+    }
+    lazy = writer.write_polars(frame.lazy(), None, file_key_name="l", partitions=PARTS)
+    assert _types(lazy.outputs[0]) == {
+        "a": pa.string(),
+        "c": pa.string(),
+        "n": pa.int64(),
+    }
+    assert (
+        pq.ParquetFile(lazy.outputs[0]).metadata.metadata[b"quantilica.file_key"]
+        == b"l"
+    )
+    # partes de max_part_bytes também
+    parts = _writer(tmp_path / "lake2", max_part_bytes=1).write_polars(
+        frame, None, file_key_name="p", partitions=PARTS
+    )
+    assert len(parts.outputs) > 1
+    assert all(_types(o)["a"] == pa.string() for o in parts.outputs)
+
+
+# --- opções do Parquet ---------------------------------------------------------------
+
+
+def test_opcoes_unicas_do_parquet(tmp_path: Path) -> None:
+    opts = parquet_options()
+    assert opts is parquet_options()
+    assert (opts.compression, opts.compression_level, opts.row_group_size) == (
+        "zstd",
+        3,
+        122_880,
+    )
+    assert (
+        "COMPRESSION_LEVEL 3" in opts.duckdb()
+        and "ROW_GROUP_SIZE 122880" in opts.duckdb()
+    )
+    n = 300_000
+    raw = _csv(
+        tmp_path, "g.csv", "a;b\n" + "".join(f"{i};x{i % 7}\n" for i in range(n))
+    )
+    contract = DataContract.from_toml(
+        '[dataset]\nid="g"\n[[coluna]]\nnome="a"\ntipo="int64"\n'
+        '[[coluna]]\nnome="b"\ntipo="string"\n'
+    )
+    duck = _writer(tmp_path / "l1").write_duckdb(
+        raw, partitions=PARTS, contract=contract
+    )
+    pol = _writer(tmp_path / "l2").write_polars(
+        _read_text(raw), raw, partitions=PARTS, contract=contract
+    )
+    for out in (duck.outputs[0], pol.outputs[0]):
+        meta = pq.ParquetFile(out).metadata
+        assert meta.num_rows == n
+        assert (
+            max(meta.row_group(i).num_rows for i in range(meta.num_row_groups))
+            <= 122_880
+        )
+        col = meta.row_group(0).column(0)
+        assert col.compression == "ZSTD" and col.statistics is not None
+
+
+def test_plain_schema() -> None:
+    schema = pa.schema(
+        [
+            pa.field("a", pa.large_string()),
+            pa.field("b", pa.dictionary(pa.uint32(), pa.large_string())),
+            pa.field("c", pa.large_binary()),
+            pa.field("d", pa.int32()),
+        ]
+    )
+    plain = plain_schema(schema)
+    assert plain.types == [pa.string(), pa.string(), pa.binary(), pa.int32()]
+
+
+# --- membro de arquivo agrupado ------------------------------------------------------
+
+
+def test_write_member_com_contrato(tmp_path: Path) -> None:
+    raw = _csv(tmp_path, "m.csv", GOOD)
+    writer = _writer(tmp_path / "lake")
+    res = writer.write_member(
+        _read_text(raw), raw, group_key="g", partitions=PARTS, contract=_contract()
+    )
+    out = res.outputs[0]
+    schema = pq.read_schema(out)
+    assert schema.field("valor").type == pa.decimal128(18, 2)
+    assert schema.field("data_competencia").type == pa.date32()
+    footer = _footer(out)
+    assert footer[META_SCHEMA_VERSION] == "2"
+    members = json.loads(footer["quantilica.members"])
+    assert members["m"]["contract_version"] == 2
+    again = writer.write_member(
+        _read_text(raw), raw, group_key="g", partitions=PARTS, contract=_contract()
+    )
+    assert again.status == "skipped"
+    with pytest.raises(ValueError, match="typed contract"):
+        writer.write_member(
+            _read_text(raw), raw, group_key="g2", partitions=PARTS,
+            contract=DataContract("x", [Field("a", pl.String)]),
+        )  # fmt: skip

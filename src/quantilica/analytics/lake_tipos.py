@@ -721,7 +721,7 @@ def conform_polars(
         columns.append(f.name)
     for source, out in match.extras:
         typed.append(pl.col(source).cast(pl.String).alias(out))
-    frame = data.lazy() if lazy else data
+    frame = data.lazy()
     cast_nulls: dict[str, int] = {}
     if probes:
         row = _collect(frame.select(probes)).row(0, named=True)

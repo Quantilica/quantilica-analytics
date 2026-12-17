@@ -3395,8 +3395,19 @@ class LakeWriter:
         contract_version: int | None = None,
         converter_version: str | None = None,
         origin_outputs: Collection[str] | None = None,
+        contract: DataContract | None = None,
     ) -> LakeWriteResult:
         """Write ``src`` into the partition's grouped file ``<group_key>.parquet``.
+
+        ``contract`` is a typed contract (:meth:`DataContract.from_toml`): the
+        member's columns are renamed and cast to it before they are merged
+        (``rename``/``colunas_extras`` as in :meth:`write_duckdb`); its version
+        is the member's ``contract_version`` (unless given), the failures within
+        the limit are listed in the member's ``cast_nulls`` and the file's
+        footer carries ``quantilica.schema_version``. :meth:`write_group` does not
+        take a contract: conform each member with
+        :func:`quantilica.analytics.lake_tipos.conform_polars` and pass the typed
+        frames.
 
         One Parquet per partition holds the rows of several raw files (the
         DATASUS publishes one file per state and month, most of them tiny).
@@ -3426,6 +3437,14 @@ class LakeWriter:
         key = member_key or file_key(src)
         digest = sha256_file(src)
         declared = self._declared(origin_outputs, partitions, group_key)
+        if contract is not None:
+            if not contract.conformado:
+                raise ValueError(
+                    "write_member takes a typed contract (DataContract.from_toml); "
+                    "pass contract_version for a Python contract."
+                )
+            if contract_version is None:
+                contract_version = contract.version
         with dataset_lock(self.dataset_dir):
             target = self._target(partitions)
             path = target / f"{group_key}.parquet"
@@ -3457,6 +3476,7 @@ class LakeWriter:
                     contract_version=contract_version,
                     converter_version=converter_version,
                     origin_outputs=declared,
+                    contract=contract,
                 )
             finally:
                 self._cleanup_staging(staging)
@@ -3480,8 +3500,24 @@ class LakeWriter:
         contract_version: int | None = None,
         converter_version: str | None = None,
         origin_outputs: tuple[str, ...] | None = None,
+        contract: DataContract | None = None,
     ) -> LakeWriteResult:
         frame = data.collect() if isinstance(data, pl.LazyFrame) else data
+        typed: dict[str, Any] = {}
+        if contract is not None:
+            try:
+                conformed = lake_tipos.conform_polars(
+                    frame,
+                    contract,
+                    partition_keys={*self.descriptor.partition_keys, *partitions},
+                )
+            except lake_tipos.TiposError as exc:
+                raise LakeError(str(exc)) from exc
+            frame = cast(pl.DataFrame, conformed.data)
+            if conformed.cast_nulls:
+                typed["cast_nulls"] = conformed.cast_nulls
+            if conformed.missing:
+                typed["missing_columns"] = conformed.missing
         reserved = [*member_columns, ORIGIN_COLUMN]
         # A data column named exactly like a member column is dropped (the member
         # value wins); one that differs only in case is refused (see the function).
@@ -3535,8 +3571,12 @@ class LakeWriter:
             ),
             **_outputs_field(origin_outputs),
             **_renamed_field(clashes),
+            **typed,
         }
         meta = self._metadata(group_key, None, None, None, converter)
+        if contract is not None:
+            meta[META_CONTRACT_ID] = contract.dataset_id
+            meta[META_SCHEMA_VERSION] = str(SCHEMA_VERSION)
         meta[META_MEMBERS] = json.dumps(members, sort_keys=True, ensure_ascii=False)
         meta[META_MEMBER_COLUMNS] = json.dumps(list(member_columns))
         if renamed := _renamed_footer(
@@ -4821,7 +4861,9 @@ class LakeWriter:
         raw = (
             list(names)
             if not header
-            else [r[0] for r in conn.execute(f"DESCRIBE SELECT * FROM {read}")]
+            else [
+                r[0] for r in conn.execute(f"DESCRIBE SELECT * FROM {read}").fetchall()
+            ]
         )
         try:
             match = lake_tipos.match_columns(
