@@ -2623,9 +2623,10 @@ class LakeWriter:
         input).
 
         With a typed contract, a reserved column of the file (``geom_wkb``,
-        ``bbox_*``, ``geom_status``, ``_origem``; any case) goes through under its reserved name: ``bbox_*`` is
-        read as ``float64`` (failures count like any column), text stays text and a
-        ``geom_wkb`` from a CSV is an error (a WKB cannot be text).
+        ``bbox_*``, ``geom_status``, ``_origem``; any case) goes through under its
+        reserved name: ``bbox_*`` is read as ``float64`` (failures count like any
+        column), text stays text and a ``geom_wkb`` from a CSV is an error (a WKB
+        cannot be text).
 
         A *typed* contract (:meth:`DataContract.from_toml`) does much more: the
         header is matched to ``nome_na_fonte`` (case, accents, spaces and
