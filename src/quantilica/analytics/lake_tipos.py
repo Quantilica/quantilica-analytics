@@ -41,7 +41,10 @@ never a guess):
   ``2024-12-31 00:00:00.000``) and ``dmy_zero`` (``31/12/2024``, ``31/12/2024
   00:00:00``): a date that may carry a time only when hour, minute and second are
   all zero (a fraction of zeros is fine); any other time is a failure, never
-  truncated, ``mmm-aaaa`` (``Dez-2024``, ``dez/2024``, month names in
+  truncated, ``sas_zero`` (SAS ``DATE9`` and ``DATETIME`` with a zero time:
+  ``15JAN2020``, ``15JAN2020:00:00:00``; three-letter month in Portuguese or
+  English, any case: ``MAI``/``MAY``, ``SET``/``SEP``...; any other time is a
+  failure), ``mmm-aaaa`` (``Dez-2024``, ``dez/2024``, month names in
   Portuguese or English, only the first three letters count, so with or without
   accent) and ``serial_excel`` (days since 1899-12-30; the 1900 leap-year quirk
   of Excel for serials below 61 is not reproduced). An impossible date
@@ -50,7 +53,9 @@ never a guess):
   space may replace the ``T``) and ``dmy_hms`` (``31/12/2024 23:59``), with an
   optional offset (``Z``, ``-03:00``, ``-0300``, ``-03``). ``timestamp_utc``
   converts to UTC (no offset means UTC); ``timestamp`` is naive and refuses an
-  offset. Microsecond precision.
+  offset. Microsecond precision. ``sas`` (``15JAN2020:13:45:30``, seconds
+  required, no offset) reads the SAS datetime with the same hour, minute and second
+  limits.
 * numbers: decimal comma or point and thousands separators are recognised by
   shape (``1.234,56``; ``1,234.56``; ``1.234.567``; ``1234.5``). A number with no
   integer part (``,64``, ``-,5``, ``.5``) is a decimal, never ambiguous. In
@@ -335,6 +340,11 @@ _DATE_RX: dict[str, tuple[str, tuple[int | None, int | None, int | None]]] = {
     ),
     "mmm-aaaa": (rf"(?i)^({_MONTH_WORDS})[/. -]+({_YEAR})$", (2, 1, None)),
 }
+# SAS ``DATE9``/``DATETIME``: day, three-letter month (Portuguese or English, any
+# case) and four-digit year, with no separator (``15JAN2020``).
+_SAS_MONTHS = "|".join(_MONTHS)
+_SAS_DATE = rf"(?i)^([0-9]{{1,2}})({_SAS_MONTHS})({_YEAR})"
+_DATE_RX["sas_zero"] = (_SAS_DATE + r"(?::00:00:00(?:\.0+)?)?$", (3, 2, 1))
 _SERIAL_RX = r"^[0-9]+([.,][0-9]+)?$"
 _SERIAL_MAX = 2958465  # 9999-12-31
 
@@ -346,20 +356,34 @@ _TS_TIME = (
 # DuckDB's regexp_extract takes at most 9 groups, so the pieces are read apart:
 # the date at the start, the time after the separator, the offset at the end.
 _TS_DATE_X = {
+    "sas": _SAS_DATE,
     "iso": rf"^({_YEAR})-([0-9]{{1,2}})-([0-9]{{1,2}})",
     "dmy_hms": rf"^([0-9]{{1,2}})/([0-9]{{1,2}})/({_YEAR})",
 }
 _TS_TIME_X = (
     rf"[T ]{_HOUR}:([0-5][0-9])(?::([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?)?"
 )
+_TS_TIME_X_SAS = rf":{_HOUR}:([0-5][0-9]):([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?"
 _TS_OFF_X = r"(?: *(Z)| *([+-])(0[0-9]|1[0-4]):?([0-5][0-9])?)$"
 _TS_RX = {
+    "sas": (
+        _SAS_DATE
+        + rf":{_HOUR}:([0-5][0-9]):([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?$",
+        (3, 2, 1),
+    ),
     "iso": (rf"^({_YEAR})-([0-9]{{1,2}})-([0-9]{{1,2}})[T ]" + _TS_TIME, (1, 2, 3)),
     "dmy_hms": (
         rf"^([0-9]{{1,2}})/([0-9]{{1,2}})/({_YEAR})[T ]" + _TS_TIME,
         (3, 2, 1),
     ),
 }
+
+
+def _ts_time_x(fmt: str) -> str:
+    return _TS_TIME_X_SAS if fmt == "sas" else _TS_TIME_X
+
+
+_WORD_MONTH = ("mmm-aaaa", "sas_zero")  # formats whose month is a word
 
 
 def _date_formats(fmt: str) -> list[str]:
@@ -408,6 +432,12 @@ def _sql_rules(c: str, rules: _Rules) -> str:
     return "CASE " + " ".join(whens) + " END"
 
 
+def _sql_month_word(word: str) -> str:
+    """Month number text (``01``..``12``) of a month word (first three letters)."""
+    cases = " ".join(f"WHEN {_q(k)} THEN {_q(v)}" for k, v in _MONTHS.items())
+    return f"CASE lower(left({word}, 3)) {cases} END"
+
+
 def _sql_date(f: Field, c: str) -> str:
     fmt = f.formato or ""
     if fmt == "serial_excel":
@@ -422,9 +452,8 @@ def _sql_date(f: Field, c: str) -> str:
     for name in _date_formats(fmt):
         rx, (gy, gm, gd) = _DATE_RX[name]
         year = f"lpad(regexp_extract({c}, {_q(rx)}, {gy}), 4, '0')"
-        if name == "mmm-aaaa":
-            cases = " ".join(f"WHEN {_q(k)} THEN {_q(v)}" for k, v in _MONTHS.items())
-            month = f"CASE lower(left(regexp_extract({c}, {_q(rx)}, 1), 3)) {cases} END"
+        if name in _WORD_MONTH:
+            month = _sql_month_word(f"regexp_extract({c}, {_q(rx)}, {gm})")
         else:
             month = f"lpad(regexp_extract({c}, {_q(rx)}, {gm}), 2, '0')"
         day = f"lpad(regexp_extract({c}, {_q(rx)}, {gd}), 2, '0')" if gd else "'01'"
@@ -443,13 +472,14 @@ def _sql_timestamp(f: Field, c: str) -> str:
         return f"regexp_extract({c}, {_q(dx)}, {n})"
 
     def t(n: int) -> str:
-        return f"regexp_extract({c}, {_q(_TS_TIME_X)}, {n})"
+        return f"regexp_extract({c}, {_q(_ts_time_x(f.formato or ''))}, {n})"
 
     def o(n: int) -> str:
         return f"regexp_extract({c}, {_q(_TS_OFF_X)}, {n})"
 
+    month = _sql_month_word(d(gm)) if f.formato == "sas" else f"lpad({d(gm)}, 2, '0')"
     iso = (
-        f"lpad({d(gy)}, 4, '0') || '-' || lpad({d(gm)}, 2, '0') || '-' || "
+        f"lpad({d(gy)}, 4, '0') || '-' || {month} || '-' || "
         f"lpad({d(gd)}, 2, '0') || ' ' || lpad({t(1)}, 2, '0') || ':' || {t(2)} "
         f"|| ':' || COALESCE(NULLIF({t(3)}, ''), '00') || '.' || "
         f"rpad(left({t(4)}, 6), 6, '0')"
@@ -579,6 +609,14 @@ def _pl_rules(c: pl.Expr, rules: _Rules) -> pl.Expr:
     return chain.otherwise(None)
 
 
+def _pl_month_word(word: pl.Expr) -> pl.Expr:
+    return (
+        word.str.slice(0, 3)
+        .str.to_lowercase()
+        .replace_strict(_MONTHS, default=None, return_dtype=pl.String)
+    )
+
+
 def _pl_date(f: Field, c: pl.Expr) -> pl.Expr:
     fmt = f.formato or ""
     if fmt == "serial_excel":
@@ -599,13 +637,8 @@ def _pl_date(f: Field, c: pl.Expr) -> pl.Expr:
     for name in _date_formats(fmt):
         rx, (gy, gm, gd) = _DATE_RX[name]
         year = c.str.extract(rx, gy).str.zfill(4)
-        if name == "mmm-aaaa":
-            month = (
-                c.str.extract(rx, 1)
-                .str.slice(0, 3)
-                .str.to_lowercase()
-                .replace_strict(_MONTHS, default=None, return_dtype=pl.String)
-            )
+        if name in _WORD_MONTH:
+            month = _pl_month_word(c.str.extract(rx, gm))
         else:
             month = c.str.extract(rx, gm).str.zfill(2)
         day = c.str.extract(rx, gd).str.zfill(2) if gd else pl.lit("01")
@@ -628,7 +661,7 @@ def _pl_timestamp(f: Field, c: pl.Expr) -> pl.Expr:
         return c.str.extract(dx, n).fill_null("")
 
     def t(n: int) -> pl.Expr:
-        return c.str.extract(_TS_TIME_X, n).fill_null("")
+        return c.str.extract(_ts_time_x(f.formato or ""), n).fill_null("")
 
     def o(n: int) -> pl.Expr:
         return c.str.extract(_TS_OFF_X, n).fill_null("")
@@ -637,7 +670,7 @@ def _pl_timestamp(f: Field, c: pl.Expr) -> pl.Expr:
         [
             d(gy).str.zfill(4),
             pl.lit("-"),
-            d(gm).str.zfill(2),
+            _pl_month_word(d(gm)) if f.formato == "sas" else d(gm).str.zfill(2),
             pl.lit("-"),
             d(gd).str.zfill(2),
             pl.lit(" "),

@@ -206,6 +206,99 @@ def _pares(tipo, kw, pares):
 
 _N = None
 _D = Decimal
+DATAS_SAS = [
+    _pares(
+        "date",
+        {"formato": "sas_zero"},
+        [
+            ("15JAN2020", D(2020, 1, 15)),
+            ("15JAN2020:00:00:00", D(2020, 1, 15)),
+            ("15jan2020:00:00:00", D(2020, 1, 15)),
+            ("15Jan2020:00:00:00.000", D(2020, 1, 15)),
+            ("05MAI2021", D(2021, 5, 5)),
+            ("05MAY2021", D(2021, 5, 5)),
+            ("01FEV2022", D(2022, 2, 1)),
+            ("01FEB2022", D(2022, 2, 1)),
+            ("10ABR2022", D(2022, 4, 10)),
+            ("10APR2022", D(2022, 4, 10)),
+            ("31AGO2022", D(2022, 8, 31)),
+            ("31AUG2022", D(2022, 8, 31)),
+            ("30SET2022", D(2022, 9, 30)),
+            ("30SEP2022", D(2022, 9, 30)),
+            ("01OUT2022", D(2022, 10, 1)),
+            ("01OCT2022", D(2022, 10, 1)),
+            ("25DEZ2022", D(2022, 12, 25)),
+            ("25DEC2022", D(2022, 12, 25)),
+            ("5mar1000", D(1000, 3, 5)),
+            ("31DEZ9999", D(9999, 12, 31)),
+            (" 15JAN2020:00:00:00 ", D(2020, 1, 15)),
+            ("15JAN2020:00:00:01", _N),
+            ("15JAN2020:12:00:00", _N),
+            ("15JAN2020:01:00:00", _N),
+            ("15JAN2020:00:01:00", _N),
+            ("15JAN2020:00:00", _N),
+            ("31FEB2020", _N),
+            ("29FEB2020", D(2020, 2, 29)),
+            ("29FEB2021", _N),
+            ("32JAN2020", _N),
+            ("00JAN2020", _N),
+            ("15JAN0999", _N),
+            ("15JAN20", _N),
+            ("15JANEIRO2020", _N),
+            ("15XYZ2020", _N),
+            ("15 JAN 2020", _N),
+            ("15-JAN-2020", _N),
+            ("2020-01-15", _N),
+            ("", _N),
+        ],
+    ),
+    _pares(
+        "date",
+        {"formato": "dmy_zero"},
+        [
+            ("15/01/2020 00:00:00", D(2020, 1, 15)),
+            ("15/01/2020 12:30:00", _N),
+            ("15/01/2020 00:00:59", _N),
+            ("15/01/2020 23:59:59", _N),
+            ("15/01/2020 00:00:00.000", D(2020, 1, 15)),
+        ],
+    ),
+    _pares(
+        "timestamp",
+        {"formato": "sas"},
+        [
+            ("15JAN2020:13:45:30", T(2020, 1, 15, 13, 45, 30)),
+            ("15jan2020:00:00:00", T(2020, 1, 15)),
+            ("05MAI2021:23:59:59", T(2021, 5, 5, 23, 59, 59)),
+            ("05MAY2021:08:05:09.5", T(2021, 5, 5, 8, 5, 9, 500000)),
+            ("30SET2022:00:00:00", T(2022, 9, 30)),
+            ("30SEP2022:12:00:00", T(2022, 9, 30, 12)),
+            ("31DEZ2022:23:59:59.123456", T(2022, 12, 31, 23, 59, 59, 123456)),
+            ("15JAN2020:24:00:00", _N),
+            ("15JAN2020:25:00:00", _N),
+            ("15JAN2020:12:60:00", _N),
+            ("15JAN2020:12:00:60", _N),
+            ("15JAN2020", _N),
+            ("15JAN2020:12:00", _N),
+            ("15JAN2020:12:00:00Z", _N),
+            ("15JAN2020:12:00:00-03:00", _N),
+            ("31FEB2020:12:00:00", _N),
+            ("15XYZ2020:12:00:00", _N),
+            ("15JAN20:12:00:00", _N),
+            ("15JAN0999:12:00:00", _N),
+            ("2020-01-15 12:00:00", _N),
+            ("", _N),
+        ],
+    ),
+    _pares(
+        "timestamp_utc",
+        {"formato": "sas"},
+        [
+            ("15JAN2020:13:45:30", T(2020, 1, 15, 13, 45, 30)),
+            ("31DEZ2022:00:00:00", T(2022, 12, 31)),
+        ],
+    ),
+]
 DATAS_ZERO = [
     _pares(
         "date",
@@ -423,7 +516,7 @@ CASES = [
      [True, True, False, False, None, None]),
     ("string", {"sentinelas": ("-",)}, ["a", "-", " b ", ""], ["a", None, " b ", None]),
 ]  # fmt: skip
-CASES += NUMEROS + DATAS_ZERO
+CASES += NUMEROS + DATAS_ZERO + DATAS_SAS
 
 
 def _field(tipo: str, **kw) -> Field:
@@ -919,9 +1012,19 @@ def test_api_publica_do_modulo_de_tipos() -> None:
 
 
 def test_formatos_zero_no_contrato() -> None:
-    for fmt in ("ymd_zero", "dmy_zero"):
+    for fmt in ("ymd_zero", "dmy_zero", "sas_zero"):
         ok = (
             '[dataset]\nid = "t"\n[[coluna]]\nnome = "data_x"\n'
             f'tipo = "date"\nformato = "{fmt}"\n'
         )
         assert DataContract.from_toml(ok).fields[0].formato == fmt
+
+
+def test_formato_sas_de_instante_no_contrato() -> None:
+    ok = (
+        '[dataset]\nid = "t"\n[[coluna]]\nnome = "data_hora_x"\n'
+        'tipo = "timestamp"\nformato = "sas"\n'
+    )
+    assert DataContract.from_toml(ok).fields[0].formato == "sas"
+    with pytest.raises(ContratoInvalido, match="sas"):
+        DataContract.from_toml(ok.replace('"sas"', '"sas9"'))
