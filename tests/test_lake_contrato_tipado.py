@@ -715,6 +715,69 @@ NUMEROS = [
         ],
     ),
     _pares(
+        "float64",
+        {"separador_decimal": "ambos"},
+        [
+            ("-12,5", -12.5),
+            ("12.5", 12.5),
+            (",5", 0.5),
+            (".5", 0.5),
+            ("-,5", -0.5),
+            ("1,5E-3", 0.0015),
+            ("1.5e3", 1500.0),
+            ("1,5e3", 1500.0),
+            ("12", 12.0),
+            ("1,000", 1.0),
+            ("1.234", 1.234),
+            ("1,234", 1.234),
+            ("+3,5", 3.5),
+            ("0,50", 0.5),
+            ("1.234,56", _N),
+            ("1,234.56", _N),
+            ("1,2,3", _N),
+            ("1.2.3", _N),
+            ("1.234.567", _N),
+            ("1,234,567", _N),
+            ("1,5E", _N),
+            ("e5", _N),
+            (",", _N),
+            ("--1", _N),
+            ("1,5e3,2", _N),
+            ("abc", _N),
+            ("", _N),
+        ],
+    ),
+    _pares(
+        "decimal(18,2)",
+        {"separador_decimal": "ambos"},
+        [
+            ("-12,5", _D("-12.50")),
+            ("12.5", _D("12.50")),
+            (",5", _D("0.50")),
+            (".5", _D("0.50")),
+            ("1,5E-1", _D("0.15")),
+            ("1.5e1", _D("15.00")),
+            ("1,50", _D("1.50")),
+            ("1,000", _D("1.00")),
+            ("1.234", _N),
+            ("1,234", _N),
+            ("1.234,56", _N),
+            ("1,234.56", _N),
+            ("1,2,3", _N),
+            ("1.2.3", _N),
+            ("x", _N),
+        ],
+    ),
+    _pares(
+        "decimal(18,3)",
+        {"separador_decimal": "ambos"},
+        [
+            ("1.234", _D("1.234")),
+            ("1,234", _D("1.234")),
+            ("1,000", _D("1.000")),
+        ],
+    ),
+    _pares(
         "decimal(18,4)",
         {},
         [
@@ -1498,3 +1561,24 @@ def test_formato_dmy_mmm2_opt_no_contrato() -> None:
         DataContract.from_toml(_toml_col("date", '"dmy_mmm2_opt"'))
     with pytest.raises(ContratoInvalido, match="dmy_mmm2"):
         DataContract.from_toml(_toml_col("timestamp", '"dmy_mmm2"'))
+
+
+def test_separador_ambos_so_para_float_e_decimal() -> None:
+    def toml(tipo: str) -> str:
+        return (
+            '[dataset]\nid = "t"\n[[coluna]]\nnome = "x"\n'
+            f'tipo = "{tipo}"\nseparador_decimal = "ambos"\n'
+        )
+
+    for tipo in ("float64", "decimal(18,2)"):
+        c = DataContract.from_toml(toml(tipo))
+        assert c.fields[0].separador_decimal == "ambos"
+        c2 = DataContract.from_toml(c.to_toml())
+        assert c2.sha256() == c.sha256() and c2.fields[0].separador_decimal == "ambos"
+    for tipo in ("int32", "int64"):
+        with pytest.raises(ContratoInvalido, match="ambos"):
+            DataContract.from_toml(toml(tipo))
+    with pytest.raises(ContratoInvalido, match="separador_decimal"):
+        DataContract.from_toml(toml("float64").replace("ambos", "tudo"))
+    ponto = DataContract.from_toml(toml("float64").replace("ambos", "."))
+    assert ponto.sha256() != DataContract.from_toml(toml("float64")).sha256()

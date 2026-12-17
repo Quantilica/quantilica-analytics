@@ -77,7 +77,12 @@ never a guess):
   ``float64`` and ``decimal(p,s)`` scientific notation takes the separator of the
   column (``2,99E-2``, ``1.5e3``); a ``decimal`` keeps it only when the exact value
   fits the ``s`` places (``2,99E-2`` fails in ``decimal(18,2)``). Integers take
-  neither scientific notation nor a non-zero fraction. A lone
+  neither scientific notation nor a non-zero fraction.
+  ``separador_decimal = "ambos"`` (``float64`` and ``decimal`` only) is the
+  contract's explicit choice that the source uses a comma or a point and never a
+  thousands separator: ``-12,5``, ``12.5``, ``,5``, ``.5``, ``1,5E-3`` and ``1.5e3``
+  are numbers, ``1,000`` is 1.0 and ``1.234`` is 1.234, while ``1.234,56``,
+  ``1,234.56``, ``1,2,3`` and ``1.2.3`` are failures. A lone
   ``1.234`` is read as 1.234 and a lone ``1,234`` as 1.234: say
   ``separador_decimal`` in the contract when the column is ambiguous. Integer
   columns read ``1.234`` as 1234 and accept ``12,0``. ``decimal(p,s)`` refuses
@@ -271,6 +276,14 @@ def _number_rules(sep: str | None, *, exponent: bool) -> _Rules:
     if exponent:
         comma.append((_RX_COMMA_EXP, (_COMMA_TO_DOT,)))
     dot: _Rules = [(_RX_B, (_DROP_COMMA,))]
+    if sep == "ambos":
+        # Explicit choice of the contract: one separator, comma or point, and never a
+        # thousands separator (``1,000`` is 1.0, ``1.234`` is 1.234).
+        return [
+            (rf"^{_SIGN}([0-9]+)?,[0-9]+$", (_COMMA_TO_DOT,)),
+            *([(_RX_COMMA_EXP, (_COMMA_TO_DOT,))] if exponent else []),
+            (plain, ()),
+        ]
     if sep == ",":
         thousands = rf"^{_SIGN}{_LEAD}(\.[0-9]{{3}})+$"
         return [*comma, (thousands, (_DROP_DOT,)), (rf"^{_SIGN}[0-9]+$", ())]

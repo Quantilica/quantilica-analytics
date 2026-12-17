@@ -35,7 +35,8 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
     sentinelas = ["-"]   # become null (empty text always does)
     verdadeiro = ["S"]   # bool only
     falso = ["N"]
-    separador_decimal = ","   # optional: "," or "."; absent = automatic
+    separador_decimal = ","   # optional: ",", "." or "ambos" (float64/decimal:
+                              # either one, no thousands); absent = automatic
     max_invalid_frac = 0.001
     obrigatoria = false  # true: a source without the column is an error
     descricao = "..."
@@ -238,7 +239,9 @@ class Field:
         sentinelas (tuple[str, ...]): Texts that mean null (besides empty).
         verdadeiro (tuple[str, ...]): Texts that mean true (``bool``).
         falso (tuple[str, ...]): Texts that mean false (``bool``).
-        separador_decimal (str | None): ``","``, ``"."`` or ``None`` (automatic).
+        separador_decimal (str | None): ``","``, ``"."``, ``"ambos"`` (a
+            ``float64``/``decimal`` column that uses either, never thousands) or
+            ``None`` (automatic).
         max_invalid_frac (float | None): Tolerated share of values that fail
             the cast; ``None`` uses the contract's value.
         unidade (str | None): Unit of the measure.
@@ -652,9 +655,16 @@ def _field_problems(f: Field) -> list[str]:
         problems.append("verdadeiro/falso só valem para bool")
     numeric = tipo in ("int32", "int64", "float64") or tipo.startswith("decimal")
     if f.separador_decimal is not None and (
-        not numeric or f.separador_decimal not in (",", ".")
+        not numeric or f.separador_decimal not in (",", ".", "ambos")
     ):
-        problems.append('separador_decimal só vale para tipos numéricos: "," ou "."')
+        problems.append(
+            'separador_decimal só vale para tipos numéricos: "," , "." ou "ambos"'
+        )
+    elif f.separador_decimal == "ambos" and tipo in ("int32", "int64"):
+        problems.append(
+            'separador_decimal = "ambos" só vale para float64 e decimal(p,s), '
+            "não para inteiros"
+        )
     if f.max_invalid_frac is not None and not 0 <= f.max_invalid_frac <= 1:
         problems.append("max_invalid_frac deve ficar entre 0 e 1")
     return problems
