@@ -62,6 +62,8 @@ from quantilica.core.lake import (
 from quantilica.core.lake import dataset_lock as _core_dataset_lock
 from quantilica.core.manifests import read_manifest_sidecar, trusted_sha256
 
+from quantilica.analytics import lake_tipos
+from quantilica.analytics.lake_parquet import parquet_options, write_polars_parquet
 from quantilica.analytics.schema import DataContract
 from quantilica.analytics.writer import manifest_to_metadata
 
@@ -121,6 +123,13 @@ META_LAYOUT = "quantilica.lake.layout_version"
 META_CONTRACT_ID = "quantilica.contract.id"
 META_CONTRACT_VERSION = "quantilica.contract.version"
 META_CAST_NULLS = "quantilica.cast_nulls"
+# Same values as ``quantilica.core.lake.SCHEMA_VERSION`` / ``META_SCHEMA_VERSION``
+# (declared here so as not to depend on a newer core): 2 marks a Parquet written
+# from a typed contract (typed columns, conformed names).
+SCHEMA_VERSION = 2
+META_SCHEMA_VERSION = "quantilica.schema_version"
+# JSON list of the columns a typed contract declares and the source lacked.
+META_MISSING_COLUMNS = "quantilica.missing_columns"
 META_FILE_KEY = "quantilica.file_key"
 META_CONVERTED_AT = "quantilica.converted_at"
 # Grouped files (one Parquet per partition holding several raw files): the
@@ -1382,9 +1391,7 @@ def _durable_replace(tmp: Path, final: Path, hop_dir: Path | None = None) -> Non
 
 def _kv_options(meta: dict[str, str]) -> str:
     kv = ", ".join(f"{_lit(k)}: {_lit(v)}" for k, v in meta.items())
-    return (
-        f"FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 122880, KV_METADATA {{{kv}}}"
-    )
+    return f"{parquet_options().duckdb()}, KV_METADATA {{{kv}}}"
 
 
 def _ordered_members(
@@ -3314,7 +3321,7 @@ class LakeWriter:
                 )
                 if skipped:
                     return skipped
-            if contract is not None:
+            if contract is not None and not contract.conformado:
                 contract.validate(data)
             staging = self._staging_dir()
             try:
@@ -4369,7 +4376,7 @@ class LakeWriter:
         out = path.with_name(path.name + ".cast")
         conn.execute(
             f"COPY (SELECT {_schema_select(present, targets, fill)} FROM {source}) "
-            f"TO {_lit(str(out))} (FORMAT parquet, COMPRESSION zstd)"
+            f"TO {_lit(str(out))} ({parquet_options().duckdb()})"
         )
         path.unlink()
         return out
@@ -4415,10 +4422,7 @@ class LakeWriter:
                 *(_member_literal(k, v) for k, v in columns.items()),
                 pl.lit(key, dtype=pl.String).alias(ORIGIN_COLUMN),
             )
-            if isinstance(frame, pl.LazyFrame):
-                frame.sink_parquet(out, compression="zstd")  # streaming
-            else:
-                frame.write_parquet(out, compression="zstd")
+            write_polars_parquet(frame, out, {})  # a LazyFrame is streamed
         elif isinstance(data, Path | DuckSource):
             source = (
                 f"read_parquet({_lit(str(data))}, hive_partitioning=false)"
@@ -4446,7 +4450,7 @@ class LakeWriter:
             extra.append(f"{_lit(key)}::VARCHAR AS {_ident(ORIGIN_COLUMN)}")
             conn.execute(
                 f"COPY (SELECT {payload}, {', '.join(extra)} FROM {source}) "
-                f"TO {_lit(str(out))} (FORMAT parquet, COMPRESSION zstd)"
+                f"TO {_lit(str(out))} ({parquet_options().duckdb()})"
             )
         else:
             raise TypeError(
@@ -4556,6 +4560,8 @@ class LakeWriter:
         if contract is not None:
             meta[META_CONTRACT_ID] = contract.dataset_id
             meta[META_CONTRACT_VERSION] = str(contract.version)
+            if contract.conformado:
+                meta[META_SCHEMA_VERSION] = str(SCHEMA_VERSION)
         if origin_outputs is not None:
             meta[META_ORIGIN_OUTPUTS] = json.dumps(
                 list(_normalize_outputs(origin_outputs)), ensure_ascii=False
@@ -4688,51 +4694,67 @@ class LakeWriter:
                     parallel=parallel,
                     skip=skip,
                 )
-                columns = self._columns(conn, read, header, names, rename, required)
                 partition_keys = set(self.descriptor.partition_keys) | set(
                     partitions.keys()
                 )
-                clashes: list[_PartitionClash] = []
-                if partition_keys:
-                    columns, clashes = _duckdb_resolve_partitions(
-                        conn,
-                        read,
-                        columns,
-                        partitions,
-                        self._partition_types(partitions),
-                        label=key,
-                    )
-                if not columns:
-                    raise LakeError(
-                        "No payload columns left to write after dropping partition "
-                        f"keys {partition_keys}"
-                    )
                 cast_nulls: dict[str, int] = {}
-                select = self._select_list(
-                    columns,
-                    contract,
-                    partition_keys=partition_keys,
-                    decimal_comma=decimal_comma,
-                )
-                if contract is not None:
-                    cast_nulls = self._count_cast_nulls(
+                missing: list[str] = []
+                clashes: list[_PartitionClash] = []
+                if contract is not None and contract.conformado:
+                    select, cast_nulls, missing, clashes = self._typed_select(
                         conn,
                         read,
+                        header,
+                        names,
+                        contract,
+                        partitions,
+                        partition_keys,
+                        key,
+                    )
+                    query = select
+                else:
+                    columns = self._columns(conn, read, header, names, rename, required)
+                    if partition_keys:
+                        columns, clashes = _duckdb_resolve_partitions(
+                            conn,
+                            read,
+                            columns,
+                            partitions,
+                            self._partition_types(partitions),
+                            label=key,
+                        )
+                    if not columns:
+                        raise LakeError(
+                            "No payload columns left to write after dropping "
+                            f"partition keys {partition_keys}"
+                        )
+                    select = self._select_list(
                         columns,
                         contract,
                         partition_keys=partition_keys,
                         decimal_comma=decimal_comma,
                     )
+                    if contract is not None:
+                        cast_nulls = self._count_cast_nulls(
+                            conn,
+                            read,
+                            columns,
+                            contract,
+                            partition_keys=partition_keys,
+                            decimal_comma=decimal_comma,
+                        )
+                    query = f"SELECT {select} FROM {read}"
                 meta = self._metadata(
                     key, origin or src, digest, contract, converter, origin_outputs
                 )
                 if cast_nulls:
                     meta[META_CAST_NULLS] = json.dumps(cast_nulls, sort_keys=True)
+                if missing:
+                    meta[META_MISSING_COLUMNS] = json.dumps(missing)
                 if renamed := _renamed_footer([_renamed_record(clashes)]):
                     meta[META_PARTITION_RENAMED] = renamed
                 kv = ", ".join(f"{_lit(k)}: {_lit(v)}" for k, v in meta.items())
-                options = f"FORMAT parquet, COMPRESSION zstd, KV_METADATA {{{kv}}}"
-                query = f"SELECT {select} FROM {read}"
+                options = f"{parquet_options().duckdb()}, KV_METADATA {{{kv}}}"
                 target.mkdir(parents=True, exist_ok=True)
                 if self.max_part_bytes is None:
                     tmp_out = staging / f"{key}.parquet{TMP_SUFFIX}"
@@ -4776,6 +4798,118 @@ class LakeWriter:
         return LakeWriteResult(
             origin or src, outputs, "converted", int(rows or 0), cast_nulls
         )
+
+    def _typed_select(
+        self,
+        conn,
+        read: str,
+        header: bool,
+        names: tuple[str, ...],
+        contract: DataContract,
+        partitions: dict[str, Any],
+        partition_keys: set[str],
+        key: str,
+    ) -> tuple[str, dict[str, int], list[str], list[_PartitionClash]]:
+        """Query that conforms the CSV to a typed contract, and what it found.
+
+        Returns ``(query, cast_nulls, missing, partition clashes)``. The columns
+        are matched to the contract by ``nome_na_fonte``; each is cleaned
+        (sentinels), parsed and counted for failures (one extra pass over the
+        input) before anything is written, and a column over its
+        ``max_invalid_frac`` raises :class:`LakeError`.
+        """
+        raw = (
+            list(names)
+            if not header
+            else [r[0] for r in conn.execute(f"DESCRIBE SELECT * FROM {read}")]
+        )
+        try:
+            match = lake_tipos.match_columns(
+                contract, raw, partition_keys=partition_keys
+            )
+        except lake_tipos.TiposError as exc:
+            raise LakeError(str(exc)) from exc
+        fields = {src: f for src, f in match.pairs if src is not None}
+        pairs = [(src, f.name) for src, f in match.pairs if src is not None]
+        pairs += match.extras
+        clashes: list[_PartitionClash] = []
+        if partition_keys:
+            pairs, clashes = _duckdb_resolve_partitions(
+                conn,
+                read,
+                pairs,
+                partitions,
+                self._partition_types(partitions),
+                label=key,
+            )
+        out_of = dict(pairs)
+        inner: list[str] = []
+        outer: list[str] = []
+        tried: list[tuple[str, Any, str]] = []  # (output name, field, inner alias)
+        alias_of: dict[str, str] = {}
+        for i, (src, _) in enumerate(pairs):
+            alias = f"c{i}"
+            alias_of[src] = alias
+            f = fields.get(src)
+            if f is None:  # an extra column kept as text
+                inner.append(f"{_ident(src)} AS {_ident(alias)}")
+            else:
+                inner.append(
+                    f"{lake_tipos.sql_clean(f, _ident(src))} AS {_ident(alias)}"
+                )
+        for src, f in match.pairs:
+            if src is None:
+                if f.name in match.missing:
+                    outer.append(
+                        f"CAST(NULL AS {lake_tipos.sql_type(f)}) AS {_ident(f.name)}"
+                    )
+                continue
+            if src not in out_of:  # dropped: it repeats the partition value
+                continue
+            alias = alias_of[src]
+            value = lake_tipos.sql_parse(f, _ident(alias))
+            outer.append(f"{value} AS {_ident(out_of[src])}")
+            if f.tipo != "string":
+                tried.append((f.name, f, alias))
+        for src, _ in match.extras:
+            if src in out_of:
+                outer.append(f"{_ident(alias_of[src])} AS {_ident(out_of[src])}")
+        if not outer:
+            raise LakeError(
+                "No payload columns left to write after dropping partition "
+                f"keys {partition_keys}"
+            )
+        base = f"(SELECT {', '.join(inner)} FROM {read})"
+        cast_nulls: dict[str, int] = {}
+        if tried:
+            counts = ", ".join(
+                f"count(*) FILTER (WHERE {_ident(a)} IS NOT NULL AND "
+                f"{lake_tipos.sql_parse(f, _ident(a))} IS NULL), count({_ident(a)})"
+                for _, f, a in tried
+            )
+            row = conn.execute(f"SELECT {counts} FROM {base}").fetchone()
+            stats = {
+                name: (int(row[2 * j]), int(row[2 * j + 1]))
+                for j, (name, _, _) in enumerate(tried)
+            }
+            by_name = {name: (f, a) for name, f, a in tried}
+
+            def examples(name: str) -> list[str]:
+                f, a = by_name[name]
+                rows = conn.execute(
+                    f"SELECT DISTINCT {_ident(a)} FROM {base} "
+                    f"WHERE {_ident(a)} IS NOT NULL AND "
+                    f"{lake_tipos.sql_parse(f, _ident(a))} IS NULL "
+                    f"LIMIT {lake_tipos.EXAMPLES}"
+                ).fetchall()
+                return [r[0] for r in rows]
+
+            try:
+                cast_nulls = lake_tipos.check_failures(contract, stats, examples)
+            except lake_tipos.TiposError as exc:
+                raise LakeError(str(exc)) from exc
+        query = f"SELECT {', '.join(outer)} FROM {base}"
+        return query, cast_nulls, list(match.missing), clashes
 
     def _columns(
         self,
@@ -4888,6 +5022,20 @@ class LakeWriter:
         partition_keys = set(self.descriptor.partition_keys)
         if partitions:
             partition_keys.update(partitions.keys())
+        cast_nulls: dict[str, int] = {}
+        missing: list[str] = []
+        if contract is not None and contract.conformado:
+            try:
+                conformed = lake_tipos.conform_polars(
+                    data, contract, partition_keys=partition_keys
+                )
+            except lake_tipos.TiposError as exc:
+                raise LakeError(str(exc)) from exc
+            data, cast_nulls, missing = (
+                conformed.data,
+                conformed.cast_nulls,
+                conformed.missing,
+            )
         clashes: list[_PartitionClash] = []
         if partition_keys:
             data, clashes = _polars_resolve_partitions(
@@ -4904,17 +5052,17 @@ class LakeWriter:
                 f"keys {partition_keys}"
             )
         meta = self._metadata(key, src, digest, contract, converter, origin_outputs)
+        if cast_nulls:
+            meta[META_CAST_NULLS] = json.dumps(cast_nulls, sort_keys=True)
+        if missing:
+            meta[META_MISSING_COLUMNS] = json.dumps(missing)
         if renamed := _renamed_footer([_renamed_record(clashes)]):
             meta[META_PARTITION_RENAMED] = renamed
         target.mkdir(parents=True, exist_ok=True)
         if self.max_part_bytes is None:
             tmp_out = staging / f"{key}.parquet{TMP_SUFFIX}"
             try:
-                if isinstance(data, pl.LazyFrame):
-                    data.sink_parquet(tmp_out, compression="zstd", metadata=meta)
-                else:
-                    data.write_parquet(tmp_out, compression="zstd", metadata=meta)
-                rows = pq.ParquetFile(tmp_out).metadata.num_rows
+                rows = write_polars_parquet(data, tmp_out, meta)
                 outputs = self._publish(target, key, [tmp_out])
             except BaseException:
                 tmp_out.unlink(missing_ok=True)
@@ -4927,12 +5075,10 @@ class LakeWriter:
             staged = []
             for i, offset in enumerate(range(0, max(rows, 1), size), 1):
                 path = staging / f"{key}-{i:03d}.parquet{TMP_SUFFIX}"
-                frame.slice(offset, size).write_parquet(
-                    path, compression="zstd", metadata=meta
-                )
+                write_polars_parquet(frame.slice(offset, size), path, meta)
                 staged.append(path)
             outputs = self._publish(target, key, staged)
-        return LakeWriteResult(src, outputs, "converted", int(rows))
+        return LakeWriteResult(src, outputs, "converted", int(rows), cast_nulls)
 
 
 # --- compaction --------------------------------------------------------------------

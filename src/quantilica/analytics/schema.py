@@ -1,9 +1,52 @@
-"""Data contracts and schema validation."""
+"""Data contracts and schema validation.
+
+Two kinds of contract share :class:`DataContract`:
+
+* the *Python* contract (``Field(name, pl.Int64)``): the engine only checks
+  and casts columns that already carry the contract names;
+* the *typed* contract, read from a per-dataset TOML file with
+  :meth:`DataContract.from_toml`, which also says how each column is named in
+  the source (``nome_na_fonte``, one synonym per era), how its text is parsed
+  (``formato``, ``sentinelas``, ``verdadeiro``/``falso``) and how many failures
+  it tolerates (``max_invalid_frac``). The lake writers use it to produce a
+  typed Parquet (see :mod:`quantilica.analytics.lake_tipos`).
+
+TOML layout (keys in Portuguese, as the contracts are written by hand)::
+
+    [dataset]
+    id = "fi-extrato"
+    contract_version = 2
+    colunas_extras = "erro"          # or "manter_normalizada"
+    max_invalid_frac = 0.001         # default for every column
+
+    [[coluna]]
+    nome = "data_competencia"        # name in the lake: ^[a-z][a-z0-9_]*$, <= 63
+    nome_na_fonte = ["DT_COMPTC"]    # synonyms; matching ignores case, accents,
+                                     # spaces and punctuation
+    tipo = "date"        # string|int32|int64|float64|decimal(p,s)|date|
+                         # timestamp|timestamp_utc|bool
+    formato = "ymd"      # date: dmy|ymd|aaaamm|mmm-aaaa|serial_excel;
+                         # timestamp: iso|dmy_hms
+    sentinelas = ["-"]   # become null (empty text always does)
+    verdadeiro = ["S"]   # bool only
+    falso = ["N"]
+    separador_decimal = ","   # optional: "," or "."; absent = automatic
+    max_invalid_frac = 0.001
+    obrigatoria = false  # true: a source without the column is an error
+    descricao = "..."
+    unidade = "..."
+    chave_cruzamento = false
+"""
 
 from __future__ import annotations
 
+import json
 import logging
+import re
+import tomllib
+import unicodedata
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import polars as pl
@@ -42,6 +85,86 @@ def _arrow_types_compatible(actual: pa.DataType, expected: pa.DataType) -> bool:
 _DType = pl.DataType | type[pl.DataType]
 """A Polars dtype given as an instance (``pl.Int64()``) or a class (``pl.Int64``)."""
 
+COLUMN_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+COLUMN_NAME_MAX = 63
+DEFAULT_MAX_INVALID_FRAC = 0.001
+EXTRA_COLUMN_POLICIES = ("erro", "manter_normalizada")
+BASIC_TYPES = (
+    "string",
+    "int32",
+    "int64",
+    "float64",
+    "date",
+    "timestamp",
+    "timestamp_utc",
+    "bool",
+)
+DATE_FORMATS = ("dmy", "ymd", "aaaamm", "mmm-aaaa", "serial_excel")
+TIMESTAMP_FORMATS = ("iso", "dmy_hms")
+_DECIMAL_TYPE = re.compile(r"^decimal\(\s*(\d{1,2})\s*,\s*(\d{1,2})\s*\)$")
+
+
+class ContratoInvalido(ValueError):
+    """The column contract is malformed (every problem found is listed)."""
+
+
+def fold_name(text: str) -> str:
+    """Name without case, accents, spaces or punctuation (``"Dt. X"`` -> ``dtx``).
+
+    Source headers are matched to contract columns through this key.
+    """
+    decomposed = unicodedata.normalize("NFKD", text)
+    ascii_text = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return re.sub(r"[^0-9a-z]+", "", ascii_text.lower())
+
+
+def parse_type(tipo: str) -> pl.DataType:
+    """Polars dtype of a contract ``tipo`` (``"decimal(18,2)"``, ``"date"``...)."""
+    if (m := _DECIMAL_TYPE.match(tipo)) is not None:
+        precision, scale = int(m.group(1)), int(m.group(2))
+        if not (1 <= precision <= 38 and 0 <= scale <= precision):
+            raise ContratoInvalido(
+                f"tipo {tipo!r}: precisão deve ficar entre 1 e 38 e a escala "
+                "entre 0 e a precisão"
+            )
+        return pl.Decimal(precision, scale)
+    simple: dict[str, pl.DataType] = {
+        "string": pl.String(),
+        "int32": pl.Int32(),
+        "int64": pl.Int64(),
+        "float64": pl.Float64(),
+        "date": pl.Date(),
+        "timestamp": pl.Datetime("us"),
+        "timestamp_utc": pl.Datetime("us", "UTC"),
+        "bool": pl.Boolean(),
+    }
+    if tipo not in simple:
+        raise ContratoInvalido(
+            f"tipo {tipo!r} não permitido (use {', '.join(BASIC_TYPES)} ou "
+            "decimal(p,s))"
+        )
+    return simple[tipo]
+
+
+def type_name(dtype: _DType) -> str:
+    """Contract ``tipo`` of a Polars dtype (the inverse of :func:`parse_type`)."""
+    if isinstance(dtype, pl.Decimal):
+        return f"decimal({dtype.precision or 38},{dtype.scale or 0})"
+    if dtype == pl.Datetime:
+        zone = getattr(dtype, "time_zone", None)
+        return "timestamp_utc" if zone else "timestamp"
+    for name, simple in (
+        ("string", pl.String),
+        ("int32", pl.Int32),
+        ("int64", pl.Int64),
+        ("float64", pl.Float64),
+        ("date", pl.Date),
+        ("bool", pl.Boolean),
+    ):
+        if dtype == simple:
+            return name
+    raise ContratoInvalido(f"o tipo {dtype} não tem equivalente no contrato TOML")
+
 
 @dataclass(frozen=True)
 class Field:
@@ -57,6 +180,23 @@ class Field:
             Defaults to None.
         nullable (bool, optional): Whether the field may contain null values.
             Defaults to True.
+
+    The attributes below belong to the *typed* contract (see the module
+    docstring) and are ignored by a Python contract:
+
+    Attributes:
+        nome_na_fonte (tuple[str, ...]): Synonyms of the column in the source,
+            one per era; matched ignoring case, accents, spaces and punctuation.
+        tipo (str | None): The TOML type (``"date"``, ``"decimal(18,2)"``...).
+        formato (str | None): Parser of a ``date``/``timestamp`` column.
+        sentinelas (tuple[str, ...]): Texts that mean null (besides empty).
+        verdadeiro (tuple[str, ...]): Texts that mean true (``bool``).
+        falso (tuple[str, ...]): Texts that mean false (``bool``).
+        separador_decimal (str | None): ``","``, ``"."`` or ``None`` (automatic).
+        max_invalid_frac (float | None): Tolerated share of values that fail
+            the cast; ``None`` uses the contract's value.
+        unidade (str | None): Unit of the measure.
+        chave_cruzamento (bool): Whether the column is a join key.
     """
 
     name: str
@@ -64,6 +204,21 @@ class Field:
     required: bool = True
     description: str | None = None
     nullable: bool = True
+    nome_na_fonte: tuple[str, ...] = ()
+    tipo: str | None = None
+    formato: str | None = None
+    sentinelas: tuple[str, ...] = ()
+    verdadeiro: tuple[str, ...] = ()
+    falso: tuple[str, ...] = ()
+    separador_decimal: str | None = None
+    max_invalid_frac: float | None = None
+    unidade: str | None = None
+    chave_cruzamento: bool = False
+
+    @property
+    def source_names(self) -> tuple[str, ...]:
+        """Every name the source may use for this column (its own included)."""
+        return (self.name, *self.nome_na_fonte)
 
     def to_arrow(self) -> pa.Field:
         """Convert the field to a PyArrow field.
@@ -90,13 +245,132 @@ class DataContract:
         fields (list[Field]): A list of field specifications.
         metadata (dict[str, Any], optional): Additional metadata for the contract.
             Defaults to an empty dict.
-        version (int, optional): Contract schema version. Defaults to 1.
+        version (int, optional): Contract schema version. Defaults to 1. For a
+            typed contract it is the TOML ``contract_version``; the writers record
+            it in the footer, and changing it reconverts the dataset.
+        conformado (bool, optional): True for a typed contract (read with
+            :meth:`from_toml`): the writers then rename, parse and cast the
+            source columns. Defaults to False.
+        colunas_extras (str, optional): What a typed contract does with a source
+            column it does not declare: ``"erro"`` (default) or
+            ``"manter_normalizada"`` (kept as text under a snake_case name).
+        max_invalid_frac (float, optional): Default tolerated share of values
+            that fail the cast, per column (typed contract). Defaults to 0.001.
     """
 
     dataset_id: str
     fields: list[Field]
     metadata: dict[str, Any] = field(default_factory=dict)
     version: int = 1
+    conformado: bool = False
+    colunas_extras: str = "erro"
+    max_invalid_frac: float = DEFAULT_MAX_INVALID_FRAC
+
+    # -- typed contract (TOML) --
+
+    def check_definition(self) -> None:
+        """Check the rules of a typed contract.
+
+        Names (``^[a-z][a-z0-9_]*$``, at most 63), allowed types, mandatory
+        ``formato`` for ``date``/``timestamp``, ``verdadeiro``/``falso`` for
+        ``bool``, duplicated names and synonyms that two columns share.
+
+        Raises:
+            ContratoInvalido: With every problem found, one per line.
+        """
+        problems: list[str] = []
+        if not self.dataset_id:
+            problems.append("[dataset] id vazio")
+        if not isinstance(self.version, int) or self.version < 1:
+            problems.append("[dataset] contract_version deve ser um inteiro >= 1")
+        if self.colunas_extras not in EXTRA_COLUMN_POLICIES:
+            problems.append(
+                f"[dataset] colunas_extras={self.colunas_extras!r}: use "
+                f"{' ou '.join(EXTRA_COLUMN_POLICIES)}"
+            )
+        if not 0 <= self.max_invalid_frac <= 1:
+            problems.append("[dataset] max_invalid_frac deve ficar entre 0 e 1")
+        seen: dict[str, str] = {}  # folded source name -> column
+        names: set[str] = set()
+        for f in self.fields:
+            where = f"coluna {f.name!r}"
+            if not COLUMN_NAME_RE.match(f.name) or len(f.name) > COLUMN_NAME_MAX:
+                problems.append(
+                    f"{where}: nome fora do padrão ^[a-z][a-z0-9_]*$ com no "
+                    f"máximo {COLUMN_NAME_MAX} caracteres"
+                )
+            if f.name in names:
+                problems.append(f"{where}: nome duplicado")
+            names.add(f.name)
+            problems.extend(f"{where}: {p}" for p in _field_problems(f))
+            for source in f.source_names:
+                key = fold_name(source)
+                if not key:
+                    problems.append(f"{where}: nome na fonte {source!r} vazio")
+                    continue
+                owner = seen.setdefault(key, f.name)
+                if owner != f.name:
+                    problems.append(
+                        f"{where}: o nome na fonte {source!r} também casa com "
+                        f"a coluna {owner!r}"
+                    )
+        if problems:
+            raise ContratoInvalido(
+                f"contrato {self.dataset_id!r} inválido:\n- " + "\n- ".join(problems)
+            )
+
+    @classmethod
+    def from_toml(cls, source: str | Path) -> DataContract:
+        """Read a typed contract from a TOML file (a ``Path``) or its text.
+
+        A ``str`` is taken as text when it has a line break or is not an
+        existing file, and as a file path otherwise.
+
+        Raises:
+            ContratoInvalido: The TOML is malformed, has unknown keys or breaks
+                the rules of :meth:`check_definition`.
+        """
+        text: str
+        if isinstance(source, Path):
+            text = source.read_text(encoding="utf-8")
+        else:
+            try:
+                is_file = "\n" not in source and Path(source).is_file()
+            except OSError:
+                is_file = False
+            text = Path(source).read_text(encoding="utf-8") if is_file else source
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as exc:
+            raise ContratoInvalido(f"TOML inválido: {exc}") from exc
+        return _contract_from_mapping(data)
+
+    def to_toml(self) -> str:
+        """The contract as TOML text (:meth:`from_toml` reads it back)."""
+        out = ["[dataset]", f"id = {_toml(self.dataset_id)}"]
+        out.append(f"contract_version = {self.version}")
+        out.append(f"colunas_extras = {_toml(self.colunas_extras)}")
+        out.append(f"max_invalid_frac = {_toml(self.max_invalid_frac)}")
+        for f in self.fields:
+            tipo = f.tipo or type_name(f.dtype)
+            out += ["", "[[coluna]]", f"nome = {_toml(f.name)}"]
+            if f.nome_na_fonte:
+                out.append(f"nome_na_fonte = {_toml(list(f.nome_na_fonte))}")
+            out.append(f"tipo = {_toml(tipo)}")
+            pairs: list[tuple[str, Any]] = [
+                ("formato", f.formato),
+                ("sentinelas", list(f.sentinelas) or None),
+                ("verdadeiro", list(f.verdadeiro) or None),
+                ("falso", list(f.falso) or None),
+                ("separador_decimal", f.separador_decimal),
+                ("max_invalid_frac", f.max_invalid_frac),
+                ("obrigatoria", True if f.required else None),
+                ("descricao", f.description),
+                ("unidade", f.unidade),
+                ("chave_cruzamento", True if f.chave_cruzamento else None),
+            ]
+            out += [f"{k} = {_toml(v)}" for k, v in pairs if v is not None]
+        return "\n".join(out) + "\n"
 
     def to_arrow_schema(self) -> pa.Schema:
         """Build an equivalent PyArrow schema from the contract.
@@ -200,6 +474,135 @@ class DataContract:
             if field_spec.name in df.columns:
                 expressions.append(pl.col(field_spec.name).cast(field_spec.dtype))
         return df.with_columns(expressions)
+
+
+def _toml(value: Any) -> str:
+    """A TOML literal for a string, number, bool or list of those."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml(v) for v in value) + "]"
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    return repr(value)
+
+
+_COLUMN_KEYS = {
+    "nome",
+    "nome_na_fonte",
+    "tipo",
+    "formato",
+    "sentinelas",
+    "verdadeiro",
+    "falso",
+    "separador_decimal",
+    "max_invalid_frac",
+    "obrigatoria",
+    "descricao",
+    "unidade",
+    "chave_cruzamento",
+}
+_DATASET_KEYS = {"id", "contract_version", "colunas_extras", "max_invalid_frac"}
+
+
+def _text_list(value: Any, where: str, key: str) -> tuple[str, ...]:
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ContratoInvalido(f"{where}: {key} deve ser uma lista de textos")
+    return tuple(value)
+
+
+def _field_problems(f: Field) -> list[str]:
+    """Rules of a column that depend only on the column."""
+    problems: list[str] = []
+    tipo = f.tipo or type_name(f.dtype)
+    try:
+        parse_type(tipo)
+    except ContratoInvalido as exc:
+        return [str(exc)]
+    if tipo == "date":
+        if f.formato not in DATE_FORMATS:
+            problems.append(
+                f"date exige formato entre {', '.join(DATE_FORMATS)} "
+                f"(veio {f.formato!r})"
+            )
+    elif tipo in ("timestamp", "timestamp_utc"):
+        if f.formato not in TIMESTAMP_FORMATS:
+            problems.append(
+                f"{tipo} exige formato entre {', '.join(TIMESTAMP_FORMATS)} "
+                f"(veio {f.formato!r})"
+            )
+    elif f.formato is not None:
+        problems.append("formato só vale para date e timestamp")
+    if tipo == "bool":
+        if not f.verdadeiro or not f.falso:
+            problems.append("bool exige verdadeiro e falso")
+        elif {v.lower() for v in f.verdadeiro} & {v.lower() for v in f.falso}:
+            problems.append("verdadeiro e falso têm valores em comum")
+    elif f.verdadeiro or f.falso:
+        problems.append("verdadeiro/falso só valem para bool")
+    numeric = tipo in ("int32", "int64", "float64") or tipo.startswith("decimal")
+    if f.separador_decimal is not None and (
+        not numeric or f.separador_decimal not in (",", ".")
+    ):
+        problems.append('separador_decimal só vale para tipos numéricos: "," ou "."')
+    if f.max_invalid_frac is not None and not 0 <= f.max_invalid_frac <= 1:
+        problems.append("max_invalid_frac deve ficar entre 0 e 1")
+    return problems
+
+
+def _contract_from_mapping(data: dict[str, Any]) -> DataContract:
+    unknown = set(data) - {"dataset", "coluna"}
+    if unknown:
+        raise ContratoInvalido(f"seções desconhecidas: {sorted(unknown)}")
+    dataset = data.get("dataset")
+    if not isinstance(dataset, dict) or "id" not in dataset:
+        raise ContratoInvalido("falta a seção [dataset] com id")
+    if bad := set(dataset) - _DATASET_KEYS:
+        raise ContratoInvalido(f"[dataset]: chaves desconhecidas {sorted(bad)}")
+    columns = data.get("coluna") or []
+    if not isinstance(columns, list) or not columns:
+        raise ContratoInvalido("o contrato não declara nenhuma [[coluna]]")
+    fields: list[Field] = []
+    for i, col in enumerate(columns, 1):
+        where = f"coluna {col.get('nome', f'#{i}')!r}"
+        if bad := set(col) - _COLUMN_KEYS:
+            raise ContratoInvalido(f"{where}: chaves desconhecidas {sorted(bad)}")
+        for key in ("nome", "tipo"):
+            if not isinstance(col.get(key), str):
+                raise ContratoInvalido(f"{where}: falta {key}")
+        tipo = col["tipo"].strip()
+        fields.append(
+            Field(
+                name=col["nome"],
+                dtype=parse_type(tipo),
+                required=bool(col.get("obrigatoria", False)),
+                description=col.get("descricao"),
+                nome_na_fonte=_text_list(
+                    col.get("nome_na_fonte", []), where, "nome_na_fonte"
+                ),
+                tipo=tipo,
+                formato=col.get("formato"),
+                sentinelas=_text_list(col.get("sentinelas", []), where, "sentinelas"),
+                verdadeiro=_text_list(col.get("verdadeiro", []), where, "verdadeiro"),
+                falso=_text_list(col.get("falso", []), where, "falso"),
+                separador_decimal=col.get("separador_decimal"),
+                max_invalid_frac=col.get("max_invalid_frac"),
+                unidade=col.get("unidade"),
+                chave_cruzamento=bool(col.get("chave_cruzamento", False)),
+            )
+        )
+    contract = DataContract(
+        dataset_id=str(dataset["id"]),
+        fields=fields,
+        version=dataset.get("contract_version", 1),
+        conformado=True,
+        colunas_extras=dataset.get("colunas_extras", "erro"),
+        max_invalid_frac=dataset.get("max_invalid_frac", DEFAULT_MAX_INVALID_FRAC),
+    )
+    contract.check_definition()
+    return contract
 
 
 class EraSchemaResolver:
