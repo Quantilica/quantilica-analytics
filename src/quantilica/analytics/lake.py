@@ -72,7 +72,7 @@ from quantilica.analytics.lake_parquet import (
     plain_table,
     write_polars_parquet,
 )
-from quantilica.analytics.schema import DataContract, Field
+from quantilica.analytics.schema import CODE_CLEANINGS, DataContract, Field
 from quantilica.analytics.writer import manifest_to_metadata
 
 try:
@@ -5195,7 +5195,7 @@ class LakeWriter:
             alias = alias_of[src]
             value = lake_tipos.sql_parse(f, _ident(alias))
             outer.append(f"{value} AS {_ident(out_of[src])}")
-            if f.tipo != "string" or f.limpeza == "digitos":
+            if f.tipo != "string" or f.limpeza in CODE_CLEANINGS:
                 tried.append((f.name, f, alias))
         for src, _ in match.extras:
             if src in out_of:

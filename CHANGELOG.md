@@ -7,6 +7,19 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+### Alterado
+
+- **`limpeza = "digitos"`: letra no valor é falha de cast, não é mais descartada.** Antes, `12.ABC.345/01DE-35` virava `00000123450135` como sucesso (as letras eram removidas e o resto completado com zeros). Agora qualquer letra (ASCII ou não) no valor, depois de aparado, faz o valor virar nulo e contar em `cast_nulls`. Um `float` continua sendo falha (`1.0` não é código). Muda o resultado de contratos que usam `digitos` sobre fonte com letras; o `sha256` dos contratos não muda.
+
+### Adicionado
+
+- **`limpeza = "alfanumerico"`** para identificador que pode trazer letras (o CNPJ alfanumérico da Receita Federal): tira a máscara (tudo que não é `0-9A-Za-z`), converte para maiúsculas (`12.abc.345/01de-35` vira `12ABC34501DE35`) e, com `tamanho = N`, completa com zeros à esquerda só o valor de dígitos; um valor com letra precisa ter exatamente `N` caracteres. Letra fora de `A-Z` (`É`) é falha. Nos dois motores (`write_duckdb`, `write_polars`, `conform_polars`), com paridade; entra no `sha256` do contrato.
+- **`minimo = M`** (1 a `tamanho`; só com `tamanho` e `digitos`/`alfanumerico`): um valor com menos de `M` caracteres é falha de cast, em vez de ser completado com zeros. Serve para só consertar o zero inicial perdido (`minimo = 7` num CEP de 8 dígitos: `28020` deixa de virar `00028020`). Entra no `sha256` só nas colunas que o declaram.
+
+### Corrigido
+
+- `conform_polars` não perde mais linhas quando a única coluna da fonte que casa com o contrato é um `float` indo para uma coluna `string` (o valor nulo era um literal e o resultado encolhia para uma linha); uma coluna do contrato ausente da fonte também passa a ter o comprimento do quadro.
+
 ## [0.22.1] - 2026-12-18
 
 ### Corrigido

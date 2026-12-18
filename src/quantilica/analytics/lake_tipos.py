@@ -115,6 +115,7 @@ import polars as pl
 
 from quantilica.analytics.lake_nomes import RESERVADOS, normalizar_nome
 from quantilica.analytics.schema import (
+    CODE_CLEANINGS,
     DataContract,
     Field,
     fold_name,
@@ -600,7 +601,7 @@ def sql_clean(f: Field, ident: str) -> str:
     """SQL text of ``ident`` with empty text and sentinels as ``NULL``.
 
     A column of another type than ``string`` is trimmed first, and so is a
-    ``string`` column with ``limpeza`` (``aparar`` or ``digitos``).
+    ``string`` column with ``limpeza`` (``aparar``, ``digitos`` or ``alfanumerico``).
     """
     if f.tipo == "string" and not f.limpeza:
         nulls = _sql_in(["", *f.sentinelas])
@@ -748,17 +749,30 @@ def _sql_time(f: Field, c: str) -> str:
 
 
 def _sql_digits(f: Field, c: str) -> str:
-    """``limpeza = "digitos"``: the digits, padded to ``tamanho``; failure is ``NULL``.
+    """``limpeza`` ``digitos`` or ``alfanumerico``: the code, padded to ``tamanho``.
 
-    No digit left, or more digits than ``tamanho``, is a failure.
+    ``digitos`` keeps the digits and a letter in the value is a failure;
+    ``alfanumerico`` keeps digits and letters (upper case) and a letter outside
+    ``A-Z``/``a-z`` is a failure. Nothing left, more than ``tamanho`` characters,
+    fewer than ``minimo`` (or, with letters, not exactly ``tamanho``) is a failure
+    (``NULL``); an all-digit value is padded with zeros on the left.
     """
-    digits = f"regexp_replace({c}, '[^0-9]', '', 'g')"
+    alnum = f.limpeza == "alfanumerico"
+    body = f"regexp_replace({c}, '[^{'0-9A-Za-z' if alnum else '0-9'}]', '', 'g')"
+    if alnum:
+        body = f"upper({body})"
+        letter = f"regexp_matches(regexp_replace({c}, '[A-Za-z]', '', 'g'), '\\pL')"
+    else:
+        letter = f"regexp_matches({c}, '\\pL')"
+    ok = f"NOT {letter} AND {body} <> ''"
     if f.tamanho is None:
-        return f"CASE WHEN {digits} <> '' THEN {digits} END"
-    return (
-        f"CASE WHEN {digits} <> '' AND length({digits}) <= {int(f.tamanho)} "
-        f"THEN lpad({digits}, {int(f.tamanho)}, '0') END"
+        return f"CASE WHEN {ok} THEN {body} END"
+    n, low = int(f.tamanho), int(f.minimo or 1)
+    size = (
+        f"CASE WHEN regexp_matches({body}, '^[0-9]+$') "
+        f"THEN length({body}) BETWEEN {low} AND {n} ELSE length({body}) = {n} END"
     )
+    return f"CASE WHEN {ok} AND {size} THEN lpad({body}, {n}, '0') END"
 
 
 def sql_parse(f: Field, c: str) -> str:
@@ -768,7 +782,7 @@ def sql_parse(f: Field, c: str) -> str:
     """
     tipo = f.tipo or ""
     if tipo == "string":
-        return _sql_digits(f, c) if f.limpeza == "digitos" else c
+        return _sql_digits(f, c) if f.limpeza in CODE_CLEANINGS else c
     if tipo == "bool":
         true = _sql_in(v.lower() for v in f.verdadeiro)
         false = _sql_in(v.lower() for v in f.falso)
@@ -1066,12 +1080,25 @@ def _pl_time(f: Field, c: pl.Expr) -> pl.Expr:
 
 def _pl_digits(f: Field, c: pl.Expr) -> pl.Expr:
     """Polars twin of :func:`_sql_digits`."""
-    digits = c.str.replace_all("[^0-9]", "")
-    ok = digits.str.len_chars() > 0
+    alnum = f.limpeza == "alfanumerico"
+    if alnum:
+        body = c.str.replace_all("[^0-9A-Za-z]", "").str.to_uppercase()
+        letter = c.str.replace_all("[A-Za-z]", "").str.contains(r"\p{L}")
+    else:
+        body = c.str.replace_all("[^0-9]", "")
+        letter = c.str.contains(r"\p{L}")
+    n = body.str.len_chars()
+    ok = ~letter & (n > 0)
     if f.tamanho is not None:
-        ok = ok & (digits.str.len_chars() <= f.tamanho)
-        digits = digits.str.zfill(f.tamanho)
-    return pl.when(ok).then(digits).otherwise(None)
+        low = f.minimo or 1
+        only_digits = body.str.contains("^[0-9]+$")
+        ok = ok & (
+            pl.when(only_digits)
+            .then((n >= low) & (n <= f.tamanho))
+            .otherwise(n == f.tamanho)
+        )
+        body = body.str.zfill(f.tamanho)
+    return pl.when(ok).then(body).otherwise(None)
 
 
 def polars_parse(f: Field, c: pl.Expr, *, exponent: bool = True) -> pl.Expr:
@@ -1085,7 +1112,7 @@ def polars_parse(f: Field, c: pl.Expr, *, exponent: bool = True) -> pl.Expr:
     """
     tipo = f.tipo or ""
     if tipo == "string":
-        return _pl_digits(f, c) if f.limpeza == "digitos" else c
+        return _pl_digits(f, c) if f.limpeza in CODE_CLEANINGS else c
     if tipo == "bool":
         low = c.str.to_lowercase()
         return (
@@ -1321,7 +1348,7 @@ class _Col:
         """Whether its failures are checked (a text column is not: it never fails)."""
         return (
             self.f.tipo != "string"
-            or self.f.limpeza == "digitos"
+            or self.f.limpeza in CODE_CLEANINGS
             or self.direct is not None
         )
 
@@ -1417,7 +1444,7 @@ def conform_polars(
     def value_of(c: _Col, mat: bool) -> pl.Expr:
         if c.direct is not None:
             return c.direct[0]
-        if c.f.tipo == "string" and c.f.limpeza != "digitos":
+        if c.f.tipo == "string" and c.f.limpeza not in CODE_CLEANINGS:
             return pl.col(c.q)
         if mat:
             return pl.col(c.v)
@@ -1456,7 +1483,7 @@ def conform_polars(
                     polars_parse(c.f, pl.col(c.q), exponent=False).alias(c.v)
                     for c in cols
                     if c.direct is None
-                    and (c.f.tipo != "string" or c.f.limpeza == "digitos")
+                    and (c.f.tipo != "string" or c.f.limpeza in CODE_CLEANINGS)
                 ]
                 frame, mat = staged.with_columns(parsed), True
             probes: list[pl.Expr] = []
@@ -1521,7 +1548,9 @@ def conform_polars(
     for source, f in match.pairs:
         if source is None:
             if f.name in match.missing:
-                typed.append(pl.lit(None, dtype=parse_type(f.tipo or "")).alias(f.name))
+                # as long as the frame, even if no other column is left in the select
+                nulls = pl.repeat(None, pl.len(), dtype=parse_type(f.tipo or ""))
+                typed.append(nulls.alias(f.name))
             continue
         typed.append(value_of(by_source[f.name], mat).alias(f.name))
     for source, out in match.extras:
@@ -1565,7 +1594,9 @@ def _direct_cast(f: Field, src: Any, col: pl.Expr) -> tuple[pl.Expr, pl.Expr] | 
     null = pl.lit(None, dtype=target)
     if tipo == "string":
         if is_float:  # a code that arrived as a float is not text ("1.0")
-            return null, not_null
+            # as long as the column (a bare literal would collapse the frame to one
+            # row when this is the only column that matches the contract)
+            return pl.when(not_null).then(null).otherwise(null), not_null
         if f.limpeza:  # cleaned as text, like a column that arrived as text
             return None
         return col.cast(pl.String), pl.lit(False)

@@ -60,6 +60,71 @@ CASOS = [
             ("-", None),
             ("***.456.789-**", "456789"),
             ("", None),
+            ("   ", None),
+            ("12.ABC.345/01DE-35", None),  # letra: falha, nunca descartada
+            ("12a34", None),
+            ("é123", None),
+            ("123é", None),
+            ("١٢٣", None),  # algarismos não ASCII não são dígitos 0-9
+        ],
+    ),
+    (
+        {"limpeza": "digitos", "sentinelas": ("NA",)},
+        [("NA", None), ("na", None), ("12", "12")],
+    ),
+    (
+        {"limpeza": "alfanumerico"},
+        [
+            ("12.ABC.345/01DE-35", "12ABC34501DE35"),
+            ("12.abc.345/01de-35", "12ABC34501DE35"),
+            ("33.000.167/0001-01", "33000167000101"),
+            (" 33 000 167 ", "33000167"),
+            ("ab", "AB"),
+            ("", None),
+            ("   ", None),
+            ("-/.", None),
+            ("é12", None),
+            ("12é", None),
+            ("ÁB12", None),
+            ("1-2", "12"),
+        ],
+    ),
+    (
+        {"limpeza": "alfanumerico", "tamanho": 14},
+        [
+            ("12.ABC.345/01DE-35", "12ABC34501DE35"),
+            ("12.abc.345/01de-35", "12ABC34501DE35"),
+            ("33.000.167/0001-01", "33000167000101"),
+            ("167000101", "00000167000101"),
+            ("12ABC34501DE3", None),  # com letra o comprimento é exato
+            ("12ABC34501DE355", None),
+            ("NA", None),
+            ("123456789012345", None),
+            ("", None),
+            ("---", None),
+        ],
+    ),
+    (
+        {"limpeza": "alfanumerico", "tamanho": 14, "minimo": 11, "sentinelas": ("NA",)},
+        [
+            ("NA", None),
+            ("33000167000101", "33000167000101"),
+            ("3000167000101", "03000167000101"),  # 13 dígitos: zero inicial perdido
+            ("00167000101", "00000167000101"),  # 11 dígitos
+            ("0167000101", None),  # 10 dígitos: menos que o mínimo
+            ("12.ABC.345/01DE-35", "12ABC34501DE35"),
+            ("12ABC34501DE3", None),
+        ],
+    ),
+    (
+        {"limpeza": "digitos", "tamanho": 8, "minimo": 7},
+        [
+            ("01.001-000", "01001000"),
+            ("1001000", "01001000"),  # 7 dígitos
+            ("28020", None),  # 5 dígitos não viram CEP
+            ("280200", None),
+            ("123456789", None),
+            ("1.001-000", "01001000"),
         ],
     ),
     (
@@ -71,6 +136,7 @@ CASOS = [
             ("33000167000101", "33000167000101"),
             ("133.000.167/0001-01", None),
             ("sem digitos", None),
+            ("12.ABC.345/01DE-35", None),
             ("", None),
         ],
     ),
@@ -141,11 +207,31 @@ def test_limpeza_no_contrato_ida_e_volta() -> None:
         ('limpeza = "digitos"\ntamanho = 65', "tamanho deve ser"),
         ('limpeza = "digitos"\ntamanho = 2.5', "tamanho deve ser"),
         ('limpeza = "digitos"\ntamanho = true', "tamanho deve ser"),
+        ('limpeza = "alfanumerico"\ntamanho = 0', "tamanho deve ser"),
+        ('limpeza = "alfanumerico"\ntamanho = 65', "tamanho deve ser"),
+        ('limpeza = "digitos"\nminimo = 3', "minimo só vale com tamanho"),
+        ('limpeza = "aparar"\ntamanho = 3\nminimo = 2', "tamanho só vale com limpeza"),
+        ("minimo = 2", "minimo só vale com tamanho"),
+        ('limpeza = "digitos"\ntamanho = 8\nminimo = 0', "minimo deve ser"),
+        ('limpeza = "digitos"\ntamanho = 8\nminimo = 9', "minimo deve ser"),
+        ('limpeza = "digitos"\ntamanho = 8\nminimo = 2.5', "minimo deve ser"),
+        ('limpeza = "digitos"\ntamanho = 8\nminimo = true', "minimo deve ser"),
     ],
 )
 def test_limpeza_invalida(extra: str, msg: str) -> None:
     with pytest.raises(ContratoInvalido, match=msg):
         DataContract.from_toml(_toml(extra))
+
+
+def test_alfanumerico_e_minimo_no_contrato_ida_e_volta() -> None:
+    c = DataContract.from_toml(
+        _toml('limpeza = "alfanumerico"\ntamanho = 14\nminimo = 11')
+    )
+    f = c.fields[0]
+    assert (f.limpeza, f.tamanho, f.minimo) == ("alfanumerico", 14, 11)
+    again = DataContract.from_toml(c.to_toml())
+    assert again.fields[0].minimo == 11 and again.sha256() == c.sha256()
+    assert DataContract.from_toml(_toml('limpeza = "digitos"')).fields[0].minimo is None
 
 
 def test_limpeza_so_vale_para_string() -> None:
@@ -159,6 +245,14 @@ def test_limpeza_entra_no_sha_e_contrato_sem_limpeza_nao_muda() -> None:
     dig = DataContract.from_toml(_toml('limpeza = "digitos"'))
     dig14 = DataContract.from_toml(_toml('limpeza = "digitos"\ntamanho = 14'))
     dig8 = DataContract.from_toml(_toml('limpeza = "digitos"\ntamanho = 8'))
+    alnum = DataContract.from_toml(_toml('limpeza = "alfanumerico"'))
+    alnum14 = DataContract.from_toml(_toml('limpeza = "alfanumerico"\ntamanho = 14'))
+    alnum14m = DataContract.from_toml(
+        _toml('limpeza = "alfanumerico"\ntamanho = 14\nminimo = 11')
+    )
+    dig8m = DataContract.from_toml(
+        _toml('limpeza = "digitos"\ntamanho = 8\nminimo = 7')
+    )
     assert (
         len(
             {
@@ -167,9 +261,13 @@ def test_limpeza_entra_no_sha_e_contrato_sem_limpeza_nao_muda() -> None:
                 dig.sha256(),
                 dig14.sha256(),
                 dig8.sha256(),
+                alnum.sha256(),
+                alnum14.sha256(),
+                alnum14m.sha256(),
+                dig8m.sha256(),
             }
         )
-        == 5
+        == 9
     )
     # o hash de um contrato que não declara limpeza é o de antes da chave existir
     assert (
@@ -410,3 +508,98 @@ def test_casamento_com_sinonimo_declarado_na_escrita(tmp_path: Path) -> None:
     frame = pl.read_csv(raw, separator=";", infer_schema=False)
     out = lake_tipos.conform_polars(frame, contract)
     assert out.data.row(0, named=True) == row
+
+
+# --- a máscara de um CNPJ com letras e o mínimo de um código ------------------------------
+
+
+CONTRATO_ALFA = """
+[dataset]
+id = "teste"
+contract_version = 1
+max_invalid_frac = 1
+
+[[coluna]]
+nome = "cnpj"
+nome_na_fonte = ["CNPJ"]
+tipo = "string"
+limpeza = "alfanumerico"
+tamanho = 14
+minimo = 11
+
+[[coluna]]
+nome = "cpf"
+nome_na_fonte = ["CPF"]
+tipo = "string"
+limpeza = "digitos"
+tamanho = 11
+"""
+
+LINHAS_ALFA = [
+    ("33.000.167/0001-01", "123.456.789-09"),
+    ("12.ABC.345/01DE-35", "123.456.789-0A"),
+    ("12.abc.345/01de-35", "12345678909"),
+    ("0167000101", "12345"),
+    ("", ""),
+]
+ESPERADO_CNPJ = ["33000167000101", "12ABC34501DE35", "12ABC34501DE35", None, None]
+ESPERADO_CPF = ["12345678909", None, "12345678909", "00000012345", None]
+
+
+def test_cnpj_alfanumerico_nos_tres_caminhos(tmp_path: Path) -> None:
+    contract = DataContract.from_toml(CONTRATO_ALFA)
+    texto = "CNPJ;CPF\n" + "".join(f"{a};{b}\n" for a, b in LINHAS_ALFA)
+    raw = _csv(tmp_path, "a.csv", texto)
+    d = _writer(tmp_path / "l1").write_duckdb(raw, partitions=PARTS, contract=contract)
+    td = pq.read_table(d.outputs[0])
+    assert td["cnpj"].to_pylist() == ESPERADO_CNPJ
+    assert td["cpf"].to_pylist() == ESPERADO_CPF
+    assert d.cast_nulls == {"cnpj": 1, "cpf": 1}  # o vazio não é falha
+    frame = pl.read_csv(raw, separator=";", infer_schema=False)
+    for dado in (frame, frame.lazy()):
+        out = lake_tipos.conform_polars(dado, contract)
+        got = out.data.lazy().collect()
+        assert got["cnpj"].to_list() == ESPERADO_CNPJ
+        assert got["cpf"].to_list() == ESPERADO_CPF
+        assert out.cast_nulls == {"cnpj": 1, "cpf": 1}
+    p = _writer(tmp_path / "l2").write_polars(
+        frame.lazy(), raw, partitions=PARTS, contract=contract
+    )
+    assert pq.read_table(p.outputs[0]).to_pylist() == td.to_pylist()
+    assert p.cast_nulls == {"cnpj": 1, "cpf": 1}
+
+
+def test_float_continua_falhando_com_alfanumerico() -> None:
+    contract = DataContract.from_toml(
+        CONTRATO_ALFA.replace("= 1\n\n[[", "= 0.001\n\n[[", 1)
+    )
+    flt = pl.DataFrame({"CNPJ": [1.0] * 5, "CPF": ["1"] * 5})
+    with pytest.raises(lake_tipos.TiposError, match="cnpj"):
+        lake_tipos.conform_polars(flt, contract)
+    inteiro = pl.DataFrame({"CNPJ": [33000167000101, None], "CPF": ["1", "2"]})
+    out = lake_tipos.conform_polars(inteiro, contract)
+    assert out.data["cnpj"].to_list() == ["33000167000101", None]
+
+
+def test_conform_polars_mantem_as_linhas_com_so_um_float_para_string() -> None:
+    # a única coluna da fonte que casa é um float indo para ``string``: o resultado
+    # não encolhe para uma linha (o valor era um literal sem o comprimento do quadro)
+    c = DataContract.from_toml(
+        '[dataset]\nid = "t"\nmax_invalid_frac = 1\n'
+        '[[coluna]]\nnome = "codigo"\nnome_na_fonte = ["X"]\ntipo = "string"\n'
+        '[[coluna]]\nnome = "outra"\ntipo = "int32"\n'
+    )
+    frame = pl.DataFrame({"X": [1.0, None, 2.0]})
+    for dado in (frame, frame.lazy()):
+        out = lake_tipos.conform_polars(dado, c)
+        got = out.data.lazy().collect()
+        assert got.height == 3
+        assert got["codigo"].to_list() == [None, None, None]
+        assert got["outra"].to_list() == [None, None, None]
+        assert out.cast_nulls == {"codigo": 2}
+    so_float = DataContract.from_toml(
+        '[dataset]\nid = "t"\nmax_invalid_frac = 1\n'
+        '[[coluna]]\nnome = "codigo"\nnome_na_fonte = ["X"]\ntipo = "string"\n'
+    )
+    got = lake_tipos.conform_polars(frame, so_float).data
+    assert got.height == 3
