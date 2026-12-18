@@ -109,7 +109,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any
+from typing import Any, cast
 
 import polars as pl
 
@@ -454,7 +454,7 @@ _YEAR = "[1-9][0-9]{3}"  # 1000 to 9999
 # midnight, an optional zero fraction and an optional ``Z`` or ``+-HH[:MM]`` offset
 _ZERO_TIME = r"00:00:00(?:\.0+)? *(?:Z|[+-](?:0[0-9]|1[0-4]):?(?:[0-5][0-9])?)?"
 # (regex, (year group, month group, day group)); None = fixed.
-_DATE_RX: dict[str, tuple[str, tuple[int | None, int | None, int | None]]] = {
+_DATE_RX: dict[str, tuple[str, tuple[int, int, int | None]]] = {
     "dmy": (rf"^([0-9]{{1,2}})[/.-]([0-9]{{1,2}})[/.-]({_YEAR})$", (3, 2, 1)),
     "ymd": (rf"^({_YEAR})[/.-]([0-9]{{1,2}})[/.-]([0-9]{{1,2}})$", (1, 2, 3)),
     "ymd8": (rf"^({_YEAR})([0-9]{{2}})([0-9]{{2}})$", (1, 2, 3)),
@@ -1256,8 +1256,8 @@ def check_failures(
                 if f.separador_decimal is None
                 and (
                     f.tipo in ("int32", "int64", "float64")
-                    or f.tipo.startswith("decimal")
-                )  # type: ignore[union-attr]
+                    or cast(str, f.tipo).startswith("decimal")
+                )
                 else ""
             )
             over.append(
@@ -1510,7 +1510,7 @@ def conform_polars(
             if mat:  # the exponent branch only on the rows that need it
                 for c in counted:
                     if c.name in found:
-                        frame = _patch_exponent(frame, c)
+                        frame = _patch_exponent(cast(pl.DataFrame, frame), c)
             if lazy:
                 staged = staged.with_columns(
                     [

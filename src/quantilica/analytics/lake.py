@@ -6411,16 +6411,18 @@ def _convert_spec_file_with(
     converter: str,
     enc: str,
 ) -> LakeWriteResult:
+    # ``_convert_spec_file`` resolves a contract given as a function before this call.
+    contract = cast("DataContract | None", spec.contract)
     suffix = path.suffix.lower()
 
     def write_eager(read: Callable[[], pl.DataFrame]) -> LakeWriteResult:
         # An unchanged file is skipped before the plan runs, so do not decode it.
-        current = writer.is_current(path, partitions=partitions, contract=spec.contract)
+        current = writer.is_current(path, partitions=partitions, contract=contract)
         return writer.write_polars(
             pl.DataFrame() if current else read(),
             path,
             partitions=partitions,
-            contract=spec.contract,
+            contract=contract,
             converter=converter,
         )
 
@@ -6429,7 +6431,7 @@ def _convert_spec_file_with(
             pl.scan_parquet(path),
             path,
             partitions=partitions,
-            contract=spec.contract,
+            contract=contract,
             converter=converter,
         )
 
@@ -6449,7 +6451,9 @@ def _convert_spec_file_with(
             separator = _sniff_separator(path, codec, 0, separator)
         # A typed contract parses text: type inference would lose leading zeros
         # (``007``) and the sentinels before the contract sees them.
-        as_text = {"infer_schema": False} if _is_typed(spec.contract) else {}
+        as_text: dict[str, Any] = (
+            {"infer_schema": False} if _is_typed(spec.contract) else {}
+        )
         if codec in ("utf-8", "utf-8-sig"):
             return writer.write_polars(
                 pl.scan_csv(
@@ -6461,7 +6465,7 @@ def _convert_spec_file_with(
                 ),
                 path,
                 partitions=partitions,
-                contract=spec.contract,
+                contract=contract,
                 converter=converter,
             )
         # Polars' lazy CSV scan only decodes UTF-8; other codecs are read eagerly.
@@ -6490,7 +6494,7 @@ def _convert_spec_file_with(
             header=spec.header,
             rename=dict(spec.rename),
             required=spec.required,
-            contract=spec.contract,
+            contract=contract,
             converter=converter,
             skip=skip,
             decimal_comma=spec.decimal_comma,

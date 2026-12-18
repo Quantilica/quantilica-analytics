@@ -19,6 +19,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 ### Corrigido
 
 - `conform_polars` não perde mais linhas quando a única coluna da fonte que casa com o contrato é um `float` indo para uma coluna `string` (o valor nulo era um literal e o resultado encolhia para uma linha); uma coluna do contrato ausente da fonte também passa a ter o comprimento do quadro.
+- **Tipagem do contrato tipado do lake.** Anotações e estreitamentos de tipo em `lake.py` e `lake_tipos.py` zeram os erros do `pyright`; sem mudança de comportamento.
 
 ## [0.22.1] - 2026-12-18
 
