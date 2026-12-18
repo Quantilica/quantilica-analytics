@@ -7,6 +7,12 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+## [0.22.1] - 2026-12-18
+
+### Corrigido
+
+- **O piso do `quantilica-core` sobe para 0.36.0.** O 0.22.0 usa `DatasetDescriptor(schema_version=...)` e as constantes `SCHEMA_VERSION` e `META_SCHEMA_VERSION`, que só existem no `quantilica-core` 0.36.0; com o core 0.35.0 ou anterior, o lake tipado falhava com `TypeError`. - **O piso do `polars` sobe para 1.37.0.** Com o `polars` 1.36 ou anterior, a conversão de colunas `decimal` tipadas (inclusive com expoente) falha com `not yet implemented for dtype: decimal`.
+
 ## [0.22.0] - 2026-12-18
 
 ### Alterado
