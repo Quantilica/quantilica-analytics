@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+## [0.23.0] - 2026-12-18
+
 ### Alterado
 
 - **`limpeza = "digitos"`: letra no valor é falha de cast, não é mais descartada.** Antes, `12.ABC.345/01DE-35` virava `00000123450135` como sucesso (as letras eram removidas e o resto completado com zeros). Agora qualquer letra (ASCII ou não) no valor, depois de aparado, faz o valor virar nulo e contar em `cast_nulls`. Um `float` continua sendo falha (`1.0` não é código). Muda o resultado de contratos que usam `digitos` sobre fonte com letras; o `sha256` dos contratos não muda.
