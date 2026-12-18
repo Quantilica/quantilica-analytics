@@ -7,6 +7,12 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+## [0.22.0] - 2026-12-18
+
+### Alterado
+
+- **Piso do `pyarrow` sobe para 22.0.0 em todas as versões do Python** (antes 15, 18 no 3.13 e 22 só no 3.14). Com o `pyarrow` 21 ou anterior, o valor lido de uma coluna `time64[us]` (tipo `time` do contrato tipado) vem errado; o piso do `pandas` de teste sobe para 2.2.3 (compatível com numpy 2).
+
 ### Adicionado
 
 - **Casamento do cabeçalho: o nome da coluna é sinônimo só dela.** Um `nome_na_fonte` declarado por outra coluna passa a ter prioridade sobre o nome da própria coluna no casamento, e `check_definition` deixa de recusar essa combinação: num contrato com `cnpj` e `cnpj_basico` (`nome_na_fonte = ["CNPJ"]`), o cabeçalho `CNPJ` vai para `cnpj_basico` em qualquer ordem das colunas, e `cnpj` casa com o seu próprio `nome_na_fonte`. Segue sendo erro de definição duas colunas declararem o mesmo `nome_na_fonte`, ou dois nomes de coluna que só diferem em pontuação. Nenhum contrato válido antes muda de resultado (o caso só existia como erro).
