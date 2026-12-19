@@ -281,9 +281,11 @@ class Field:
             (then, differing only in case) goes to its column; one that matches
             only ignoring punctuation (``Q-6-7``) is an error.
         tipo (str | None): The TOML type (``"date"``, ``"decimal(18,2)"``...).
-        formato (str | tuple[str, ...] | None): Parser of a ``date``/``timestamp``
-            column: one name or several, tried in order (the first that
-            recognises the text wins; see :func:`formatos_de`).
+        formato (str | tuple[str, ...] | None): Parser of a ``date``/``timestamp``/
+            ``time`` column: one name or several, tried in order (the first that
+            recognises the text wins; see :func:`formatos_de`). A ``float64``
+            column may declare ``"dms_lat"`` or ``"dms_lon"`` (one only): degrees,
+            minutes and seconds read as decimal degrees.
         sentinelas (tuple[str, ...]): Texts that mean null (besides empty).
         verdadeiro (tuple[str, ...]): Texts that mean true (``bool``).
         falso (tuple[str, ...]): Texts that mean false (``bool``).
