@@ -52,15 +52,19 @@ never a guess):
   ``15JAN2020``, ``15JAN2020:00:00:00``; three-letter month in Portuguese or
   English, any case: ``MAI``/``MAY``, ``SET``/``SEP``...; any other time is a
   failure), ``dmy_mmm2`` (``01/mar/12``, ``01-mar-12``: two-digit year with pivot
-  50, so 00-49 is 2000-2049 and 50-99 is 1950-1999; a four-digit year is a
-  failure, use ``dmy`` or ``mmm-aaaa``),
+  50, so 00-49 is 2000-2049 and 50-99 is 1950-1999, unless the column declares
+  another ``pivo_ano``; a four-digit year is a failure, use ``dmy`` or
+  ``mmm-aaaa``),
   ``ddmmaaaa`` (``31122021``: exactly eight digits, day, month and four-digit year,
   no separator; the day and the month are validated, ``31022021`` is a failure)
   and ``dmmaaaa`` (``1122021``: exactly seven digits, the same date with the
   leading zero of the day lost, e.g. by a spreadsheet; only a day from 1 to 9, so it
   never overlaps ``ddmmaaaa``: a seven-digit value is a failure for ``ddmmaaaa``
   alone, say ``formato = ["ddmmaaaa", "dmmaaaa"]`` to repair it),
-  ``mmm-aaaa`` (``Dez-2024``, ``dez/2024``, month names in Portuguese or English,
+  ``dmy2`` (``31/12/21``, ``31-12-21``, ``31.12.21``: two-digit year, so the
+  column must declare ``pivo_ano``: the year below it is 20aa and from it 19aa,
+  with ``pivo_ano = 50`` ``49`` is 2049 and ``50`` is 1950; a four-digit year is a
+  failure, use ``dmy``), ``mmm-aaaa`` (``Dez-2024``, ``dez/2024``, month names in Portuguese or English,
   only the first three letters count, so with or without accent) and
   ``serial_excel`` (days since 1899-12-30; the 1900 leap-year quirk
   of Excel for serials below 61 is not reproduced). An impossible date
@@ -548,7 +552,21 @@ _DATE_RX["dmy_mmm2"] = (
     rf"(?i)^([0-9]{{1,2}})[/-]({_SAS_MONTHS})[/-]([0-9]{{2}})$",
     (3, 2, 1),
 )
-_YEAR_PIVOT = "50"
+# ``01/03/12``: two-digit year too, but the pivot is the column's (``pivo_ano``).
+_DATE_RX["dmy2"] = (
+    r"^([0-9]{1,2})[/.-]([0-9]{1,2})[/.-]([0-9]{2})$",
+    (3, 2, 1),
+)
+_YEAR_PIVOT = "50"  # default pivot of the formats that never asked for one
+# Formats whose year has two digits (the pivot decides the century), for dates and
+# for instants.
+_YEAR2_DATE = ("dmy_mmm2", "dmy2")
+_YEAR2_TS = ("dmy_mmm2_opt",)
+
+
+def _pivot(f: Field) -> str:
+    """``pivo_ano`` of the column as two digits (``"50"`` by default)."""
+    return f"{f.pivo_ano:02d}" if f.pivo_ano is not None else _YEAR_PIVOT
 _DMY_MMM2_DATE = rf"(?i)^([0-9]{{1,2}})[/-]({_SAS_MONTHS})[/-]([0-9]{{2}})"
 _SERIAL_RX = r"^[0-9]+([.,][0-9]+)?$"
 _SERIAL_MAX = 2958465  # 9999-12-31
@@ -755,18 +773,23 @@ def _sql_month_word(word: str) -> str:
 
 def _sql_date(f: Field, c: str) -> str:
     """First format of the list that recognises the text (``COALESCE``)."""
-    exprs = [_sql_date_one(fmt, c) for fmt in formatos_de(f)]
+    exprs = [_sql_date_one(fmt, c, _pivot(f)) for fmt in formatos_de(f)]
     return exprs[0] if len(exprs) == 1 else f"COALESCE({', '.join(exprs)})"
 
 
-def _sql_year(rx: str, c: str, gy: int, name: str) -> str:
+def _sql_year2(y: str, pivot: str) -> str:
+    """Century of a two-digit year: below the pivot is 20yy, from it 19yy."""
+    return f"CASE WHEN {y} < '{pivot}' THEN '20' || {y} ELSE '19' || {y} END"
+
+
+def _sql_year(rx: str, c: str, gy: int, name: str, pivot: str) -> str:
     y = f"regexp_extract({c}, {_q(rx)}, {gy})"
-    if name == "dmy_mmm2":
-        return f"CASE WHEN {y} < '{_YEAR_PIVOT}' THEN '20' || {y} ELSE '19' || {y} END"
+    if name in _YEAR2_DATE:
+        return _sql_year2(y, pivot)
     return f"lpad({y}, 4, '0')"
 
 
-def _sql_date_one(fmt: str, c: str) -> str:
+def _sql_date_one(fmt: str, c: str, pivot: str = _YEAR_PIVOT) -> str:
     if fmt == "serial_excel":
         num = f"TRY_CAST(replace({c}, ',', '.') AS DOUBLE)"
         return (
@@ -778,7 +801,7 @@ def _sql_date_one(fmt: str, c: str) -> str:
     whens = []
     for name in _date_formats(fmt):
         rx, (gy, gm, gd) = _DATE_RX[name]
-        year = _sql_year(rx, c, gy, name)
+        year = _sql_year(rx, c, gy, name, pivot)
         if name in _WORD_MONTH:
             month = _sql_month_word(f"regexp_extract({c}, {_q(rx)}, {gm})")
         else:
@@ -816,9 +839,8 @@ def _sql_timestamp_one(f: Field, fmt: str, c: str) -> str:
 
     word = fmt in _TS_WORD_MONTH
     month = _sql_month_word(d(gm)) if word else f"lpad({d(gm)}, 2, '0')"
-    if fmt == "dmy_mmm2_opt":  # two-digit year, pivot 50
-        y = d(gy)
-        year = f"CASE WHEN {y} < '{_YEAR_PIVOT}' THEN '20' || {y} ELSE '19' || {y} END"
+    if fmt in _YEAR2_TS:  # two-digit year: the pivot of the column
+        year = _sql_year2(d(gy), _pivot(f))
     else:
         year = f"lpad({d(gy)}, 4, '0')"
     iso = (
@@ -1047,11 +1069,16 @@ def _pl_month_word(word: pl.Expr) -> pl.Expr:
 
 def _pl_date(f: Field, c: pl.Expr) -> pl.Expr:
     """First format of the list that recognises the text (``coalesce``)."""
-    exprs = [_pl_date_one(fmt, c) for fmt in formatos_de(f)]
+    exprs = [_pl_date_one(fmt, c, _pivot(f)) for fmt in formatos_de(f)]
     return exprs[0] if len(exprs) == 1 else pl.coalesce(exprs)
 
 
-def _pl_date_one(fmt: str, c: pl.Expr) -> pl.Expr:
+def _pl_year2(y: pl.Expr, pivot: str) -> pl.Expr:
+    """Century of a two-digit year: below the pivot is 20yy, from it 19yy."""
+    return pl.when(y < pivot).then(pl.lit("20") + y).otherwise(pl.lit("19") + y)
+
+
+def _pl_date_one(fmt: str, c: pl.Expr, pivot: str = _YEAR_PIVOT) -> pl.Expr:
     if fmt == "serial_excel":
         num = c.str.replace(",", ".", literal=True).cast(pl.Float64, strict=False)
         days = num.floor().cast(pl.Int64, strict=False)
@@ -1069,13 +1096,8 @@ def _pl_date_one(fmt: str, c: pl.Expr) -> pl.Expr:
     chain: Any = None
     for name in _date_formats(fmt):
         rx, (gy, gm, gd) = _DATE_RX[name]
-        if name == "dmy_mmm2":
-            y = c.str.extract(rx, gy)
-            year = (
-                pl.when(y < _YEAR_PIVOT)
-                .then(pl.lit("20") + y)
-                .otherwise(pl.lit("19") + y)
-            )
+        if name in _YEAR2_DATE:
+            year = _pl_year2(c.str.extract(rx, gy), pivot)
         else:
             year = c.str.extract(rx, gy).str.zfill(4)
         if name in _WORD_MONTH:
@@ -1116,11 +1138,8 @@ def _pl_timestamp_one(f: Field, fmt: str, c: pl.Expr) -> pl.Expr:
             return pl.when(t(1) == "").then(pl.lit("")).otherwise(found)
         return found
 
-    if fmt == "dmy_mmm2_opt":  # two-digit year, pivot 50
-        y = d(gy)
-        year = (
-            pl.when(y < _YEAR_PIVOT).then(pl.lit("20") + y).otherwise(pl.lit("19") + y)
-        )
+    if fmt in _YEAR2_TS:  # two-digit year: the pivot of the column
+        year = _pl_year2(d(gy), _pivot(f))
     else:
         year = d(gy).str.zfill(4)
     iso = pl.concat_str(

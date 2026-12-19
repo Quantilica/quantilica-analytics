@@ -204,3 +204,134 @@ def test_ddmmaaaa_falha_de_cast(tmp_path: Path) -> None:
     _falha_de_cast(
         tmp_path, "date", 'formato = "ddmmaaaa"', "31122021", "31022021", D(2021, 12, 31)
     )
+
+
+# --- 2) dmy2 e pivo_ano ---------------------------------------------------------------------
+
+CASOS_DMY2 = [
+    (
+        {"tipo": "date", "formato": "dmy2", "pivo_ano": 50},
+        [
+            ("31/12/21", D(2021, 12, 31)),
+            ("31-12-21", D(2021, 12, 31)),
+            ("31.12.21", D(2021, 12, 31)),
+            ("1/2/03", D(2003, 2, 1)),
+            ("01/01/49", D(2049, 1, 1)),  # abaixo do pivô: 20aa
+            ("01/01/50", D(1950, 1, 1)),  # a partir do pivô: 19aa
+            ("01/01/99", D(1999, 1, 1)),
+            ("01/01/00", D(2000, 1, 1)),
+            ("29/02/20", D(2020, 2, 29)),
+            ("29/02/21", None),
+            ("31/04/21", None),
+            ("32/01/21", None),
+            ("01/13/21", None),
+            ("31/12/2021", None),  # ano de quatro dígitos é do dmy
+            ("31/12/1", None),
+            ("311221", None),
+            ("", None),
+        ],
+    ),
+    (
+        {"tipo": "date", "formato": "dmy2", "pivo_ano": 30},
+        [
+            ("01/01/29", D(2029, 1, 1)),
+            ("01/01/30", D(1930, 1, 1)),
+            ("01/01/21", D(2021, 1, 1)),
+        ],
+    ),
+    (
+        {"tipo": "date", "formato": "dmy2", "pivo_ano": 99},
+        [("01/01/98", D(2098, 1, 1)), ("01/01/99", D(1999, 1, 1))],
+    ),
+    (
+        {"tipo": "date", "formato": "dmy2", "pivo_ano": 1},
+        [("01/01/00", D(2000, 1, 1)), ("01/01/01", D(1901, 1, 1))],
+    ),
+    (
+        # o mesmo pivô serve a todos os formatos de ano de dois dígitos da lista
+        {"tipo": "date", "formato": ["dmy2", "dmy_mmm2"], "pivo_ano": 30},
+        [
+            ("01/01/40", D(1940, 1, 1)),
+            ("01/mar/40", D(1940, 3, 1)),
+            ("01/mar/12", D(2012, 3, 1)),
+        ],
+    ),
+    (
+        # dmy_mmm2 sem pivo_ano segue com 50, como antes
+        {"tipo": "date", "formato": "dmy_mmm2"},
+        [("01/mar/49", D(2049, 3, 1)), ("01/mar/50", D(1950, 3, 1))],
+    ),
+    (
+        {"tipo": "date", "formato": "dmy_mmm2", "pivo_ano": 20},
+        [("01/mar/19", D(2019, 3, 1)), ("01/mar/20", D(1920, 3, 1))],
+    ),
+    (
+        {"tipo": "timestamp", "formato": "dmy_mmm2_opt", "pivo_ano": 20},
+        [
+            ("01/mar/19 10:00:00", dt.datetime(2019, 3, 1, 10)),
+            ("01/mar/20", dt.datetime(1920, 3, 1)),
+        ],
+    ),
+    (
+        {"tipo": "timestamp", "formato": "dmy_mmm2_opt"},
+        [("01/mar/49", dt.datetime(2049, 3, 1)), ("01/mar/50", dt.datetime(1950, 3, 1))],
+    ),
+]
+
+
+@pytest.mark.parametrize("kw,pares", CASOS_DMY2, ids=[_id(c) for c in CASOS_DMY2])
+def test_dmy2_e_pivo_duckdb_e_polars(kw: dict[str, Any], pares: list) -> None:
+    _confere(_field(**kw), pares)
+
+
+def test_dmy2_exige_pivo_ano() -> None:
+    _invalido(_toml("date", 'formato = "dmy2"'), "pivo_ano")
+    _invalido(_toml("date", 'formato = ["dmy", "dmy2"]'), "pivo_ano")
+    # dmy_mmm2 tem pivô padrão: declarar é opcional
+    DataContract.from_toml(_toml("date", 'formato = "dmy_mmm2"'))
+    DataContract.from_toml(_toml("date", 'formato = "dmy_mmm2"\npivo_ano = 40'))
+
+
+@pytest.mark.parametrize("valor", ["0", "100", "-1", "50.5", '"50"', "true"])
+def test_pivo_ano_fora_de_1_a_99_ou_nao_inteiro(valor: str) -> None:
+    _invalido(
+        _toml("date", f'formato = "dmy2"\npivo_ano = {valor}'),
+        "pivo_ano deve ser um inteiro de 1 a 99",
+    )
+
+
+@pytest.mark.parametrize(
+    "tipo,extra",
+    [
+        ("date", 'formato = "dmy"\npivo_ano = 50'),
+        ("date", 'formato = "ddmmaaaa"\npivo_ano = 50'),
+        ("timestamp", 'formato = "iso"\npivo_ano = 50'),
+        ("string", "pivo_ano = 50"),
+        ("int32", "pivo_ano = 50"),
+    ],
+)
+def test_pivo_ano_so_com_formato_de_ano_de_dois_digitos(tipo: str, extra: str) -> None:
+    _invalido(_toml(tipo, extra), "pivo_ano só vale com formato de ano de dois dígitos")
+
+
+def test_pivo_ano_ida_e_volta_e_sha_so_onde_declarado() -> None:
+    sem = DataContract.from_toml(_toml("date", 'formato = "dmy_mmm2"'))
+    com = DataContract.from_toml(_toml("date", 'formato = "dmy_mmm2"\npivo_ano = 50'))
+    outro = DataContract.from_toml(_toml("date", 'formato = "dmy_mmm2"\npivo_ano = 40'))
+    assert com.fields[0].pivo_ano == 50 and sem.fields[0].pivo_ano is None
+    assert len({sem.sha256(), com.sha256(), outro.sha256()}) == 3
+    for c in (sem, com, outro):
+        again = DataContract.from_toml(c.to_toml())
+        assert again.sha256() == c.sha256() and again.to_toml() == c.to_toml()
+    assert "pivo_ano" not in sem.to_toml()
+
+
+def test_dmy2_falha_de_cast(tmp_path: Path) -> None:
+    _falha_de_cast(
+        tmp_path,
+        "date",
+        'formato = "dmy2"\npivo_ano = 50',
+        "31/12/21",
+        "31/02/21",
+        D(2021, 12, 31),
+    )

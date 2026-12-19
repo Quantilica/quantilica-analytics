@@ -26,7 +26,8 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
     tipo = "date"        # string|int32|int64|float64|decimal(p,s)|date|
                          # timestamp|timestamp_utc|bool|time
     formato = "ymd"      # date: dmy|ymd|aaaamm|mmaaaa|mmm-aaaa|serial_excel|
-                         # ymd_zero|dmy_zero|sas_zero|dmy_mmm2|ddmmaaaa|dmmaaaa;
+                         # ymd_zero|dmy_zero|sas_zero|dmy_mmm2|ddmmaaaa|dmmaaaa|
+                         # dmy2 (two-digit year: needs pivo_ano);
                          # timestamp: iso|dmy_hms|sas|dmy_opt_hms|ymd_opt_hms|
                          # sas_opt|dmy_mmm2_opt|dmy_hms_hifen|dmy_opt_hms_hifen.
                          # A list ("formato = [...]") is tried in order: the
@@ -50,6 +51,9 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
                                # ("R$ 1.234,56", "-R$ 5", "80,0%"); optional in
                                # each value, case-sensitive, blanks between the
                                # literal and the number ignored
+    pivo_ano = 50        # two-digit year formats (dmy2...): yy below it is 20yy,
+                         # from it 19yy (50: 49 is 2049, 50 is 1950). Required by
+                         # dmy2; optional (default 50) for dmy_mmm2/dmy_mmm2_opt
     max_invalid_frac = 0.001
     obrigatoria = false  # true: a source without the column is an error
     descricao = "..."
@@ -134,6 +138,7 @@ DATE_FORMATS = (
     "dmy_mmm2",
     "ddmmaaaa",
     "dmmaaaa",
+    "dmy2",
 )
 TIME_FORMATS = ("hms", "hm", "hms_ou_hm")
 TEXT_CLEANINGS = ("aparar", "digitos", "alfanumerico")
@@ -141,6 +146,8 @@ CODE_CLEANINGS = ("digitos", "alfanumerico")
 MAX_DIGITS_SIZE = 64
 MAX_DECORATIONS = 16  # literals per remover_prefixo / remover_sufixo
 MAX_DECORATION_LEN = 32  # characters per literal
+PIVOT_FORMATS = ("dmy2", "dmy_mmm2", "dmy_mmm2_opt")  # two-digit year: pivo_ano
+PIVOT_REQUIRED = ("dmy2",)  # the others have a default pivot (50)
 TIMESTAMP_FORMATS = (
     "iso",
     "dmy_hms",
@@ -296,6 +303,12 @@ class Field:
             literal, or whose rest is not a number, is a cast failure.
         remover_sufixo (tuple[str, ...]): The same for literals that follow the
             number (``("%", "KG")``), with the blanks before it.
+        pivo_ano (int | None): Pivot of a two-digit year, 1 to 99: ``yy`` below it is
+            ``20yy`` and from it ``19yy`` (``50``: ``49`` is 2049 and ``50`` is
+            1950). A two-digit year is ambiguous, so ``dmy2`` (and the other
+            formats of that kind that have no default) cannot be declared without
+            it; ``dmy_mmm2`` and ``dmy_mmm2_opt`` use 50 when it is absent. One
+            pivot serves every two-digit-year format of the column's list.
         unidade (str | None): Unit of the measure.
         chave_cruzamento (bool): Whether the column is a join key.
     """
@@ -320,6 +333,7 @@ class Field:
     minimo: int | None = None
     remover_prefixo: tuple[str, ...] = ()
     remover_sufixo: tuple[str, ...] = ()
+    pivo_ano: int | None = None
 
     def __post_init__(self) -> None:
         for key in ("remover_prefixo", "remover_sufixo"):
@@ -503,8 +517,8 @@ class DataContract:
         order, ``nome``, ``nome_na_fonte``, ``tipo`` (normalised: ``decimal(18, 2)``
         is ``decimal(18,2)``), ``formato``, ``sentinelas``, ``verdadeiro``,
         ``falso``, ``separador_decimal``, ``max_invalid_frac`` and ``obrigatoria``,
-        plus ``limpeza``, ``tamanho``, ``minimo``, ``remover_prefixo`` and
-        ``remover_sufixo`` only on the columns that declare them (the hash of a
+        plus ``limpeza``, ``tamanho``, ``minimo``, ``remover_prefixo``,
+        ``remover_sufixo`` and ``pivo_ano`` only on the columns that declare them (the hash of a
         contract without them does not change).
         ``descricao``, ``unidade`` and ``chave_cruzamento`` are documentation: they
         do not enter, so editing them does not reconvert. The TOML key order does
@@ -548,6 +562,7 @@ class DataContract:
                         if f.remover_sufixo
                         else {}
                     ),
+                    **({"pivo_ano": f.pivo_ano} if f.pivo_ano is not None else {}),
                 }
                 for f in self.fields
             ],
@@ -583,6 +598,7 @@ class DataContract:
                 ("minimo", f.minimo),
                 ("remover_prefixo", list(f.remover_prefixo) or None),
                 ("remover_sufixo", list(f.remover_sufixo) or None),
+                ("pivo_ano", f.pivo_ano),
                 ("max_invalid_frac", f.max_invalid_frac),
                 ("obrigatoria", True if f.required else None),
                 ("descricao", f.description),
@@ -721,6 +737,7 @@ _COLUMN_KEYS = {
     "minimo",
     "remover_prefixo",
     "remover_sufixo",
+    "pivo_ano",
     "max_invalid_frac",
     "obrigatoria",
     "descricao",
@@ -766,6 +783,7 @@ def _field_problems(f: Field) -> list[str]:
                 problems.append(f"formato repetido na lista: {', '.join(dup)}")
     elif f.formato is not None:
         problems.append("formato só vale para date, timestamp e time")
+    problems.extend(_pivot_problems(f, tipo))
     if tipo == "bool":
         if not f.verdadeiro or not f.falso:
             problems.append("bool exige verdadeiro e falso")
@@ -814,6 +832,32 @@ def _field_problems(f: Field) -> list[str]:
     if f.max_invalid_frac is not None and not 0 <= f.max_invalid_frac <= 1:
         problems.append("max_invalid_frac deve ficar entre 0 e 1")
     return problems
+
+
+def _pivot_problems(f: Field, tipo: str) -> list[str]:
+    """Rules of ``pivo_ano``: needed (or allowed) only by two-digit-year formats."""
+    fmts = formatos_de(f) if tipo in ("date", "timestamp", "timestamp_utc") else ()
+    uses = [x for x in fmts if x in PIVOT_FORMATS]
+    needs = [x for x in fmts if x in PIVOT_REQUIRED]
+    if f.pivo_ano is None:
+        if needs:
+            return [
+                f"o formato {needs[0]!r} tem ano de dois dígitos: declare pivo_ano "
+                "(1 a 99: o ano abaixo dele é 20aa, a partir dele 19aa)"
+            ]
+        return []
+    if (
+        isinstance(f.pivo_ano, bool)
+        or not isinstance(f.pivo_ano, int)
+        or not 1 <= f.pivo_ano <= 99
+    ):
+        return ["pivo_ano deve ser um inteiro de 1 a 99"]
+    if not uses:
+        return [
+            "pivo_ano só vale com formato de ano de dois dígitos "
+            f"({', '.join(PIVOT_FORMATS)})"
+        ]
+    return []
 
 
 def _decoration_problems(f: Field, numeric: bool) -> list[str]:
@@ -922,6 +966,7 @@ def _contract_from_mapping(data: dict[str, Any]) -> DataContract:
                 remover_sufixo=_text_list(
                     col.get("remover_sufixo", []), where, "remover_sufixo"
                 ),
+                pivo_ano=col.get("pivo_ano"),
                 unidade=col.get("unidade"),
                 chave_cruzamento=bool(col.get("chave_cruzamento", False)),
             )
