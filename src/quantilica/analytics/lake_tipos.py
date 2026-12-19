@@ -59,9 +59,11 @@ never a guess):
   ``ddmmaaaa`` (``31122021``: exactly eight digits, day, month and four-digit year,
   no separator; the day and the month are validated, ``31022021`` is a failure)
   and ``dmmaaaa`` (``1122021``: exactly seven digits, the same date with the
-  leading zero of the day lost, e.g. by a spreadsheet; only a day from 1 to 9, so it
-  never overlaps ``ddmmaaaa``: a seven-digit value is a failure for ``ddmmaaaa``
-  alone, say ``formato = ["ddmmaaaa", "dmmaaaa"]`` to repair it),
+  leading zero of the day lost, e.g. by a spreadsheet; only a day from 1 to 9 and
+  only a year in 19xx or 20xx, so it never overlaps ``ddmmaaaa`` and a ``ddmmaaaa``
+  cut short (``3112202``) is a failure, not 03/11/2202: a seven-digit value is a
+  failure for ``ddmmaaaa`` alone, say ``formato = ["ddmmaaaa", "dmmaaaa"]`` to
+  repair it),
   ``dmy2`` (``31/12/21``, ``31-12-21``, ``31.12.21``: two-digit year, so the
   column must declare ``pivo_ano``: the year below it is 20aa and from it 19aa,
   with ``pivo_ano = 50`` ``49`` is 2049 and ``50`` is 1950; a four-digit year is a
@@ -569,8 +571,13 @@ _DATE_RX: dict[str, tuple[str, tuple[int, int, int | None]]] = {
     # checked by the date cast (``31022021`` and ``00012021`` are failures).
     "ddmmaaaa": (rf"^([0-9]{{2}})([0-9]{{2}})({_YEAR})$", (3, 2, 1)),
     # The same with the leading zero of the day lost (``1122021``, seven digits):
-    # only a one-digit day, so the text is never ambiguous.
-    "dmmaaaa": (rf"^([0-9])([0-9]{{2}})({_YEAR})$", (3, 2, 1)),
+    # only a one-digit day, and only a year in 19xx or 20xx. Seven digits can also be
+    # a ``ddmmaaaa`` that lost its last digit (``3112202``, read as 03/11/2202): a
+    # year outside the two centuries is what tells them apart, so that value is a
+    # failure. A truncated one that still ends in 19xx or 20xx (``3112019``) cannot
+    # be told from a real date; the format is for a column known to have lost the
+    # zero of the day.
+    "dmmaaaa": (r"^([0-9])([0-9]{2})((?:19|20)[0-9]{2})$", (3, 2, 1)),
 }
 # SAS ``DATE9``/``DATETIME``: day, three-letter month (Portuguese or English, any
 # case) and four-digit year, with no separator (``15JAN2020``).

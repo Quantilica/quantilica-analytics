@@ -192,6 +192,11 @@ CASOS_DDMMAAAA = [
             ("31122021", None),  # oito dígitos é do ddmmaaaa
             ("112202", None),
             ("1132021", None),
+            ("3112202", None),  # ddmmaaaa cortado: não é 03/11/2202
+            ("1011999", D(1999, 1, 1)),
+            ("1011900", D(1900, 1, 1)),
+            ("1011800", None),  # ano fora de 19xx e 20xx
+            ("1012100", None),
         ],
     ),
     (
@@ -202,6 +207,7 @@ CASOS_DDMMAAAA = [
             ("01122021", D(2021, 12, 1)),
             ("29022021", None),
             ("122021", None),
+            ("3112202", None),  # ddmmaaaa cortado, nem o outro formato o lê
         ],
     ),
 ]
