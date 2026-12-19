@@ -34,7 +34,7 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
                          # A list ("formato = [...]") is tried in order: the
                          # first that recognises the text wins; formats
                          # should be mutually exclusive;
-                         # time: hms|hm|hms_ou_hm
+                         # time: hms|hm|hms_ou_hm|hhmm (0730)|hh (13)
     sentinelas = ["-"]   # become null (empty text always does)
     verdadeiro = ["S"]   # bool only
     falso = ["N"]
@@ -141,7 +141,7 @@ DATE_FORMATS = (
     "dmmaaaa",
     "dmy2",
 )
-TIME_FORMATS = ("hms", "hm", "hms_ou_hm")
+TIME_FORMATS = ("hms", "hm", "hms_ou_hm", "hhmm", "hh")
 TEXT_CLEANINGS = ("aparar", "digitos", "alfanumerico")
 CODE_CLEANINGS = ("digitos", "alfanumerico")
 MAX_DIGITS_SIZE = 64

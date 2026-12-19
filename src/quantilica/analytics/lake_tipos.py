@@ -111,7 +111,9 @@ never a guess):
   more fractional digits than ``s`` (nothing is rounded silently).
 * ``time`` (time of day, ``time64[us]`` in the Parquet, DuckDB ``TIME``): ``hms``
   (``13:45:30``, ``9:05:00.5``: fraction up to 6 digits), ``hm`` (``13:45``) and
-  ``hms_ou_hm`` (either); hour up to 23 (``24:00:00`` is a failure), minute and
+  ``hms_ou_hm`` (either), ``hhmm`` (``0730``, ``1945``: exactly four digits, no
+  separator; ``730`` with the zero lost and ``2400`` are failures) and ``hh``
+  (``13``: exactly two digits, the hour on the dot, ``13:00:00``); hour up to 23 (``24:00:00`` is a failure), minute and
   second up to 59. A list of formats works as for dates.
 * ``bool``: the values of ``verdadeiro``/``falso`` (case-insensitive).
 * sentinels: for every type but ``string`` the text is trimmed first; empty text
@@ -659,6 +661,10 @@ _TS_WORD_MONTH = ("sas", "sas2", "sas_opt", "dmy_mmm2_opt")
 _TIME_RX = {
     "hms": rf"^{_HOUR}:([0-5][0-9]):([0-5][0-9])(?:[.,]([0-9]{{1,6}})0{{0,3}})?$",
     "hm": rf"^{_HOUR}:([0-5][0-9])$",
+    # no separator: exactly four digits ``HHMM`` (``0730``, ``1945``) or two ``HH``
+    # (``13``, the hour on the dot); a lost leading zero (``730``) is a failure
+    "hhmm": r"^([01][0-9]|2[0-3])([0-5][0-9])$",
+    "hh": r"^([01][0-9]|2[0-3])$",
 }
 
 
@@ -890,7 +896,9 @@ def _sql_time(f: Field, c: str) -> str:
                     f"lpad({g(1)}, 2, '0') || ':' || {g(2)} || ':' || {g(3)} || "
                     f"'.' || rpad(left({g(4)}, 6), 6, '0')"
                 )
-            else:
+            elif name == "hh":
+                text = f"{g(1)} || ':00:00.000000'"
+            else:  # hm, hhmm
                 text = f"lpad({g(1)}, 2, '0') || ':' || {g(2)} || ':00.000000'"
             whens.append(
                 f"WHEN regexp_matches({c}, {_q(rx)}) THEN TRY_CAST({text} AS TIME)"
@@ -1216,7 +1224,9 @@ def _pl_time(f: Field, c: pl.Expr) -> pl.Expr:
                         (g(4).str.slice(0, 6) + pl.lit("000000")).str.slice(0, 6),
                     ]
                 )
-            else:
+            elif name == "hh":
+                text = pl.concat_str([g(1), pl.lit(":00:00.000000")])
+            else:  # hm, hhmm
                 text = pl.concat_str(
                     [g(1).str.zfill(2), pl.lit(":"), g(2), pl.lit(":00.000000")]
                 )

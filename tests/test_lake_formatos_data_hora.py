@@ -491,3 +491,76 @@ def test_sas2_falha_de_cast(tmp_path: Path) -> None:
         "31FEB21:09:17:16",
         DT(2021, 11, 16, 9, 17, 16),
     )
+
+
+# --- 5) time: hhmm e hh (saeb 1999 a 2003) --------------------------------------------------
+
+T = dt.time
+
+CASOS_HHMM = [
+    (
+        {"tipo": "time", "formato": "hhmm"},
+        [
+            ("0730", T(7, 30)),  # amostras reais da turma do saeb 2001
+            ("1300", T(13, 0)),
+            ("2230", T(22, 30)),
+            ("0000", T(0, 0)),
+            ("2359", T(23, 59)),
+            ("  0715 ", T(7, 15)),
+            ("730", None),  # zero à esquerda perdido: falha, não palpite
+            ("73", None),
+            ("13  x", None),
+            ("2400", None),
+            ("2460", None),
+            ("1260", None),
+            ("1960", None),
+            ("07:30", None),
+            ("07300", None),
+            ("07h30", None),
+            ("**", None),
+            ("", None),
+        ],
+    ),
+    (
+        {"tipo": "time", "formato": "hh"},
+        [
+            ("13", T(13, 0)),  # no saeb 2001 vem "13  " (aparado)
+            ("13  ", T(13, 0)),
+            ("07", T(7, 0)),
+            ("00", T(0, 0)),
+            ("23", T(23, 0)),
+            ("7", None),  # um dígito: zero perdido
+            ("24", None),
+            ("99", None),
+            ("1300", None),
+            ("13:00", None),
+        ],
+    ),
+    (
+        {"tipo": "time", "formato": ["hhmm", "hh"]},
+        [("0730", T(7, 30)), ("13", T(13, 0)), ("1330", T(13, 30)), ("730", None)],
+    ),
+    (
+        {"tipo": "time", "formato": ["hhmm", "hms_ou_hm"], "sentinelas": ["**"]},
+        [("0730", T(7, 30)), ("07:30", T(7, 30)), ("07:30:15", T(7, 30, 15)), ("**", None)],
+    ),
+]
+
+
+@pytest.mark.parametrize("kw,pares", CASOS_HHMM, ids=[_id(c) for c in CASOS_HHMM])
+def test_hhmm_e_hh_duckdb_e_polars(kw: dict[str, Any], pares: list) -> None:
+    _confere(_field(**kw), pares)
+
+
+def test_hhmm_e_hh_no_contrato() -> None:
+    for fmt in ("hhmm", "hh", '["hhmm", "hh"]'):
+        arg = fmt if fmt.startswith("[") else f'"{fmt}"'
+        c = DataContract.from_toml(_toml("time", f"formato = {arg}"))
+        assert DataContract.from_toml(c.to_toml()).sha256() == c.sha256()
+    _invalido(_toml("time", 'formato = ["hhmm", "hhmm"]'), "repetido")
+    for tipo in ("date", "timestamp"):
+        _invalido(_toml(tipo, 'formato = "hhmm"'), "hhmm")
+
+
+def test_hhmm_falha_de_cast(tmp_path: Path) -> None:
+    _falha_de_cast(tmp_path, "time", 'formato = "hhmm"', "0730", "2460", T(7, 30))
