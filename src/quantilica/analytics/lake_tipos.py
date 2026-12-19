@@ -1332,16 +1332,23 @@ def _pl_dms(f: Field, c: pl.Expr) -> pl.Expr:
     fmt = formatos_de(f)[0]
     rx = _dms_rx(fmt)
 
-    def g(n: int) -> pl.Expr:
-        return c.str.extract(rx, n).fill_null("")
+    # One pass of the regex for every field (it ran once per field, and once more
+    # per use of a field: 13.7 s against 0.35 s of a plain float in 1 M rows). A
+    # group that did not take part is null, as ``str.extract`` gave; no group that
+    # takes part is empty, so "taken part" is "not null", and the match itself is
+    # group 3 (the degrees are not optional): no second ``contains`` either.
+    groups = c.str.extract_groups(rx)
 
-    letter = (
-        pl.when(g(2) != "").then(g(2)).when(g(6) != "").then(g(6)).otherwise(g(7))
-    ).str.to_uppercase()
+    def g(n: int) -> pl.Expr:
+        return groups.struct.field(str(n))
+
+    # ``coalesce`` is the first letter that took part (before the degrees, or
+    # after the seconds with or without the quote), as the SQL twin.
+    letter = pl.coalesce(g(2), g(6), g(7)).str.to_uppercase()
     marks = (
-        (g(1) != "").cast(pl.Int8)
-        + (g(2) != "").cast(pl.Int8)
-        + ((g(6) + g(7)) != "").cast(pl.Int8)
+        g(1).is_not_null().cast(pl.Int8)
+        + g(2).is_not_null().cast(pl.Int8)
+        + (g(6).is_not_null() | g(7).is_not_null()).cast(pl.Int8)
     )
     mins = g(4).cast(pl.Float64, strict=False)
     secs = g(5).str.replace(",", ".", literal=True).cast(pl.Float64, strict=False)
@@ -1351,8 +1358,8 @@ def _pl_dms(f: Field, c: pl.Expr) -> pl.Expr:
     # correctly rounded quotient that DuckDB gives); a divisor that is a column of
     # 3600.0 forces the true division, so both engines write the same double.
     value = total / (total * 0.0 + 3600.0)
-    negative = (g(1) == "-") | letter.is_in(list(_DMS_NEGATIVE))
-    ok = c.str.contains(rx) & (marks == 1) & (mins < 60) & (secs < 60)
+    negative = ((g(1) == "-") | letter.is_in(list(_DMS_NEGATIVE))).fill_null(False)
+    ok = g(3).is_not_null() & (marks == 1) & (mins < 60) & (secs < 60)
     ok = ok & (value <= _DMS_LIMIT[fmt])
     return (
         pl.when(ok)

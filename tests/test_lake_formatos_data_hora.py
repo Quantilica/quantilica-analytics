@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import random
 from pathlib import Path
 from typing import Any
 
@@ -782,6 +783,106 @@ def test_dms_inteiro_numerico_fora_do_limite_e_falha() -> None:
     out = lake_tipos.conform_polars(frame, contract)
     assert out.data["valor"].to_list() == [-23.0, 7.0, None, None]
     assert out.cast_nulls == {"valor": 2}
+
+
+def _pl_dms_anterior(f: Field, c: pl.Expr) -> pl.Expr:
+    """A leitura Polars das coordenadas antes de ler os campos de uma vez só.
+
+    Cópia da versão que rodava a regex uma vez por campo (``str.extract`` por
+    grupo, ``contains`` para o casamento); serve de referência ao fuzz.
+    """
+    fmt = lake_tipos.formatos_de(f)[0]
+    rx = lake_tipos._dms_rx(fmt)
+
+    def g(n: int) -> pl.Expr:
+        return c.str.extract(rx, n).fill_null("")
+
+    letter = (
+        pl.when(g(2) != "").then(g(2)).when(g(6) != "").then(g(6)).otherwise(g(7))
+    ).str.to_uppercase()
+    marks = (
+        (g(1) != "").cast(pl.Int8)
+        + (g(2) != "").cast(pl.Int8)
+        + ((g(6) + g(7)) != "").cast(pl.Int8)
+    )
+    mins = g(4).cast(pl.Float64, strict=False)
+    secs = g(5).str.replace(",", ".", literal=True).cast(pl.Float64, strict=False)
+    deg = g(3).cast(pl.Float64, strict=False)
+    total = deg * 3600.0 + mins * 60.0 + secs
+    value = total / (total * 0.0 + 3600.0)
+    negative = (g(1) == "-") | letter.is_in(list(lake_tipos._DMS_NEGATIVE))
+    ok = c.str.contains(rx) & (marks == 1) & (mins < 60) & (secs < 60)
+    ok = ok & (value <= lake_tipos._DMS_LIMIT[fmt])
+    return (
+        pl.when(ok)
+        .then(pl.when(negative & (value > 0)).then(-value).otherwise(value))
+        .otherwise(None)
+    )
+
+
+def _texto_de_coordenada(rng: random.Random, fmt: str) -> str:
+    """Uma coordenada, certa ou estragada de um jeito que o fuzz sabe."""
+    letras = "NSns" if fmt == "dms_lat" else "EWLOewlo"
+    limite = 90 if fmt == "dms_lat" else 180
+    graus = rng.choice([rng.randint(0, limite), rng.randint(0, limite + 20)])
+    minutos = rng.choice([rng.randint(0, 59), rng.randint(0, 99)])
+    segundos = rng.choice(
+        [str(rng.randint(0, 59)), f"{rng.uniform(0, 59.99):.{rng.randint(1, 4)}f}"]
+    )
+    if rng.random() < 0.3:
+        segundos = segundos.replace(".", ",")
+    letra = rng.choice(letras)
+    sinal = rng.choice(["", "", "-", "+"])
+    grau_m = rng.choice(["°", "º", " ", "  "])
+    min_m = rng.choice(["'", "′", "’", " "])
+    seg_m = rng.choice(['"', "″", "''", "", " "])
+    forma = rng.randrange(6)
+    corpo = f"{graus:0{rng.choice([1, 2, 3])}d}{grau_m}{minutos}{min_m}{segundos}"
+    if forma == 0:
+        texto = f"{sinal}{corpo}{seg_m}{letra}"
+    elif forma == 1:
+        texto = f"{letra}{sinal}{corpo}{seg_m}"
+    elif forma == 2:
+        texto = f"{sinal}{corpo}{letra}{seg_m.strip()}"
+    elif forma == 3:
+        texto = f"{sinal}{corpo}{seg_m}"
+    elif forma == 4:
+        texto = f"{letra} {corpo}"
+    else:
+        texto = f"{sinal}{corpo}{seg_m} {letra}"
+    if rng.random() < 0.15:  # estraga: tira, troca ou repete um caractere
+        i = rng.randrange(len(texto))
+        texto = rng.choice(
+            [
+                texto[:i] + texto[i + 1 :],
+                texto[:i] + "x" + texto[i + 1 :],
+                texto + texto[i],
+            ]
+        )
+    return rng.choice(["", " ", "\u00a0"]) + texto
+
+
+@pytest.mark.parametrize("fmt", ["dms_lat", "dms_lon"])
+def test_dms_polars_igual_a_versao_que_lia_campo_por_campo(fmt: str) -> None:
+    """Fuzz de ~20 mil valores: a leitura nova dá o mesmo valor, bit a bit."""
+    rng = random.Random(20261219)
+    textos = [_texto_de_coordenada(rng, fmt) for _ in range(10_000)]
+    textos += [None, "", "S/I", "233251S", "23°32'S", "-23 32 51.2"]  # type: ignore[list-item]
+    f = _field("float64", formato=fmt)
+    frame = pl.DataFrame({"v": textos}, schema={"v": pl.String})
+    novo = frame.select(
+        lake_tipos.polars_parse(f, lake_tipos.polars_clean(f, pl.col("v"))).alias("p")
+    )["p"].to_list()
+    antigo = frame.select(
+        _pl_dms_anterior(f, lake_tipos.polars_clean(f, pl.col("v"))).alias("p")
+    )["p"].to_list()
+    assert [repr(v) for v in novo] == [repr(v) for v in antigo]
+    # o fuzz acerta de verdade: boa parte lê, boa parte falha
+    lidos = sum(v is not None for v in novo)
+    assert 0.2 * len(textos) < lidos < 0.9 * len(textos)
+    # e o DuckDB concorda com os dois nos mesmos textos
+    sql, pol = _por_motor(f, [t or "" for t in textos[:5000]])
+    assert sql == pol
 
 
 def test_dms_no_contrato() -> None:
