@@ -7,6 +7,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+### Adicionado
+
+- **`GroupMember(period=...)` e `write_member(period=...)`: o mês do membro no rodapé, sem coluna `mes`.** Um grupo anual cujo Parquet tem a competência como dado (`competencia`, `date`) e nenhuma coluna `mes` passa a ter perfil mensal no `quantilica-core`: cada membro declara o seu mês (`"AAAA-MM"`; também `"AAAAMM"`, `date` ou `datetime`) e a entrada dele em `quantilica.members` ganha o campo `period`, sem acrescentar coluna ao arquivo. O rodapé ganha `quantilica.member_period` (versão do formato, `1`; constantes `META_MEMBER_PERIOD` e `MEMBER_PERIOD_VERSION`), gravado só quando algum membro tem período. Com `member_stats=True` o perfil do core soma linhas e nulos exatos por mês, como já fazia com a coluna de membro `mes`. Regras: todos os membros do grupo têm período ou nenhum tem; o período tem de estar no `ano` (e no `mes`) das partições; formato inválido ou mês fora de 1-12 levanta `ValueError`; `period` passa a ser nome reservado de entrada (`ENTRY_FIELDS`), não pode ser coluna de membro. Um `period` diferente do registrado na entrada torna o membro desatualizado (é regravado; um arquivo gravado antes do campo é reescrito uma vez ao declará-lo), e `period=None` não compara nem grava nada. `member_matches` e `_entry_is_current` aceitam `period`. Quem não passa `period` grava o mesmo rodapé e as mesmas entradas de antes. O perfil mensal exige o `quantilica-core` que lê o `period` (o posterior ao 0.37.0); com um core anterior o arquivo continua legível e o perfil sai anual, sem erro. O analytics não passa a exigir core novo para gravar (as constantes são declaradas aqui, como as de `schema_version`).
+
 ## [0.23.0] - 2026-12-18
 
 ### Alterado
