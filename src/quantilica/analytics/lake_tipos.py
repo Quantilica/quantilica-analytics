@@ -650,11 +650,64 @@ def _sql_in(values: Iterable[str]) -> str:
     return ", ".join(_q(v) for v in values)
 
 
+# --- literals around a number (``remover_prefixo`` / ``remover_sufixo``) --------------
+
+_BLANKS = "[ \\t\\r\\n\u00a0]*"  # TRIM_CHARS as a regex class
+_RX_META = "\\.+*?()|[]{}^$"
+
+
+def _rx_literal(text: str) -> str:
+    """The literal as a regex of RE2 (DuckDB) and of the Rust ``regex`` (Polars)."""
+    return "".join("\\" + ch if ch in _RX_META else ch for ch in text)
+
+
+def _decoration_rx(f: Field) -> tuple[str | None, str | None]:
+    """``(prefix regex, suffix regex)`` that remove the declared literals.
+
+    The prefix regex keeps a sign before the literal in its first group
+    (``-R$ 5`` is ``-5``) and takes the blanks after it; the suffix regex takes the
+    blanks before the literal. At most one literal is removed at each end, matched
+    exactly (case included); the longest first, though the contract validation
+    already rules out a literal that is the prefix/suffix of another.
+    """
+
+    def alt(lits: tuple[str, ...]) -> str:
+        return "|".join(_rx_literal(x) for x in sorted(lits, key=len, reverse=True))
+
+    pre = (
+        f"^([+-]?)(?:{alt(f.remover_prefixo)}){_BLANKS}" if f.remover_prefixo else None
+    )
+    suf = f"{_BLANKS}(?:{alt(f.remover_sufixo)})$" if f.remover_sufixo else None
+    return pre, suf
+
+
+def _sql_strip_literals(f: Field, text: str) -> str:
+    pre, suf = _decoration_rx(f)
+    if pre:
+        text = f"regexp_replace({text}, {_q(pre)}, '\\1')"
+    if suf:
+        text = f"regexp_replace({text}, {_q(suf)}, '')"
+    return text
+
+
+def _pl_strip_literals(f: Field, text: pl.Expr) -> pl.Expr:
+    pre, suf = _decoration_rx(f)
+    if pre:
+        text = text.str.replace(pre, "${1}")
+    if suf:
+        text = text.str.replace(suf, "")
+    return text
+
+
 def sql_clean(f: Field, ident: str) -> str:
     """SQL text of ``ident`` with empty text and sentinels as ``NULL``.
 
     A column of another type than ``string`` is trimmed first, and so is a
     ``string`` column with ``limpeza`` (``aparar``, ``digitos`` or ``alfanumerico``).
+    A numeric column with ``remover_prefixo``/``remover_sufixo`` then loses those
+    literals (``R$ 1.234,56`` becomes ``1.234,56``); the sentinels are compared with
+    the text before that, and a value that is only the literal is left empty (a
+    value that fails to parse, not a null).
     """
     if f.tipo == "string" and not f.limpeza:
         nulls = _sql_in(["", *f.sentinelas])
@@ -662,7 +715,7 @@ def sql_clean(f: Field, ident: str) -> str:
     trimmed = f"trim({ident}, {_q(TRIM_CHARS)})"
     return (
         f"CASE WHEN {trimmed} IN ({_sql_in(['', *f.sentinelas])}) THEN NULL "
-        f"ELSE {trimmed} END"
+        f"ELSE {_sql_strip_literals(f, trimmed)} END"
     )
 
 
@@ -924,7 +977,11 @@ def polars_clean(f: Field, col: pl.Expr) -> pl.Expr:
     if f.tipo == "string" and not f.limpeza:
         return pl.when(col.is_in(["", *f.sentinelas])).then(null).otherwise(col)
     trimmed = col.str.strip_chars(TRIM_CHARS)
-    return pl.when(trimmed.is_in(["", *f.sentinelas])).then(null).otherwise(trimmed)
+    return (
+        pl.when(trimmed.is_in(["", *f.sentinelas]))
+        .then(null)
+        .otherwise(_pl_strip_literals(f, trimmed))
+    )
 
 
 def _pl_rules(c: pl.Expr, rules: _Rules) -> pl.Expr:

@@ -5247,8 +5247,20 @@ class LakeWriter:
             }
             by_name = {name: (f, a) for name, f, a in tried}
 
+            src_of = {a: s for s, a in alias_of.items()}
+
             def examples(name: str) -> list[str]:
                 f, a = by_name[name]
+                if f.remover_prefixo or f.remover_sufixo:
+                    # the value as the source wrote it, not without its literals
+                    s = _ident(src_of[a])
+                    clean = lake_tipos.sql_clean(f, s)
+                    rows = conn.execute(
+                        f"SELECT DISTINCT {s} FROM {read} WHERE {clean} IS NOT NULL "
+                        f"AND {lake_tipos.sql_parse(f, clean)} IS NULL "
+                        f"LIMIT {lake_tipos.EXAMPLES}"
+                    ).fetchall()
+                    return [r[0] for r in rows]
                 rows = conn.execute(
                     f"SELECT DISTINCT {_ident(a)} FROM {base} "
                     f"WHERE {_ident(a)} IS NOT NULL AND "

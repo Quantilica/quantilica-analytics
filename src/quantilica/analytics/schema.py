@@ -45,6 +45,11 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
                          # tamanho = 14 pads an all-digit value on the left
                          # with zeros and fails a longer one; minimo = 13
                          # fails a value with fewer characters (no padding)
+    remover_prefixo = ["R$"]   # numeric only: literal(s) removed from the start of
+    remover_sufixo = ["%"]     # / the end of the text before the number is read
+                               # ("R$ 1.234,56", "-R$ 5", "80,0%"); optional in
+                               # each value, case-sensitive, blanks between the
+                               # literal and the number ignored
     max_invalid_frac = 0.001
     obrigatoria = false  # true: a source without the column is an error
     descricao = "..."
@@ -132,6 +137,8 @@ TIME_FORMATS = ("hms", "hm", "hms_ou_hm")
 TEXT_CLEANINGS = ("aparar", "digitos", "alfanumerico")
 CODE_CLEANINGS = ("digitos", "alfanumerico")
 MAX_DIGITS_SIZE = 64
+MAX_DECORATIONS = 16  # literals per remover_prefixo / remover_sufixo
+MAX_DECORATION_LEN = 32  # characters per literal
 TIMESTAMP_FORMATS = (
     "iso",
     "dmy_hms",
@@ -277,6 +284,16 @@ class Field:
             (1 to ``tamanho``): a value with fewer characters is a cast failure
             instead of being padded (``minimo = 7`` on a CEP of 8: only a lost
             leading zero is repaired).
+        remover_prefixo (tuple[str, ...]): Numeric columns only: literals that may
+            precede the number (``("R$",)``). At most one is removed from the start
+            of the text (after the sentinels are looked up and the ends trimmed,
+            before the number is read), together with the blanks after it; a sign
+            before the literal is kept (``-R$ 5`` is ``-5``). The literal is
+            optional in each value (``1.234,56`` stays valid), compared exactly (a
+            ``kg`` does not remove ``KG``; declare both). A value that is only the
+            literal, or whose rest is not a number, is a cast failure.
+        remover_sufixo (tuple[str, ...]): The same for literals that follow the
+            number (``("%", "KG")``), with the blanks before it.
         unidade (str | None): Unit of the measure.
         chave_cruzamento (bool): Whether the column is a join key.
     """
@@ -299,8 +316,13 @@ class Field:
     limpeza: str | None = None
     tamanho: int | None = None
     minimo: int | None = None
+    remover_prefixo: tuple[str, ...] = ()
+    remover_sufixo: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        for key in ("remover_prefixo", "remover_sufixo"):
+            if isinstance(getattr(self, key), list):
+                object.__setattr__(self, key, tuple(getattr(self, key)))
         # A list of one name is that name; a list is a tuple (hashable, canonical).
         fmt = self.formato
         if isinstance(fmt, (list, tuple)):
@@ -479,8 +501,9 @@ class DataContract:
         order, ``nome``, ``nome_na_fonte``, ``tipo`` (normalised: ``decimal(18, 2)``
         is ``decimal(18,2)``), ``formato``, ``sentinelas``, ``verdadeiro``,
         ``falso``, ``separador_decimal``, ``max_invalid_frac`` and ``obrigatoria``,
-        plus ``limpeza``, ``tamanho`` and ``minimo`` only on the columns that
-        declare them (the hash of a contract without them does not change).
+        plus ``limpeza``, ``tamanho``, ``minimo``, ``remover_prefixo`` and
+        ``remover_sufixo`` only on the columns that declare them (the hash of a
+        contract without them does not change).
         ``descricao``, ``unidade`` and ``chave_cruzamento`` are documentation: they
         do not enter, so editing them does not reconvert. The TOML key order does
         not matter. Recorded in the footer (``quantilica.contract.sha256``) so that
@@ -513,6 +536,16 @@ class DataContract:
                         else {}
                     ),
                     **({"minimo": f.minimo} if f.minimo is not None else {}),
+                    **(
+                        {"remover_prefixo": list(f.remover_prefixo)}
+                        if f.remover_prefixo
+                        else {}
+                    ),
+                    **(
+                        {"remover_sufixo": list(f.remover_sufixo)}
+                        if f.remover_sufixo
+                        else {}
+                    ),
                 }
                 for f in self.fields
             ],
@@ -546,6 +579,8 @@ class DataContract:
                 ("limpeza", f.limpeza),
                 ("tamanho", f.tamanho),
                 ("minimo", f.minimo),
+                ("remover_prefixo", list(f.remover_prefixo) or None),
+                ("remover_sufixo", list(f.remover_sufixo) or None),
                 ("max_invalid_frac", f.max_invalid_frac),
                 ("obrigatoria", True if f.required else None),
                 ("descricao", f.description),
@@ -682,6 +717,8 @@ _COLUMN_KEYS = {
     "limpeza",
     "tamanho",
     "minimo",
+    "remover_prefixo",
+    "remover_sufixo",
     "max_invalid_frac",
     "obrigatoria",
     "descricao",
@@ -771,8 +808,69 @@ def _field_problems(f: Field) -> list[str]:
             or not 1 <= f.minimo <= f.tamanho
         ):
             problems.append("minimo deve ser um inteiro de 1 até o tamanho")
+    problems.extend(_decoration_problems(f, numeric))
     if f.max_invalid_frac is not None and not 0 <= f.max_invalid_frac <= 1:
         problems.append("max_invalid_frac deve ficar entre 0 e 1")
+    return problems
+
+
+def _decoration_problems(f: Field, numeric: bool) -> list[str]:
+    """Rules of ``remover_prefixo`` and ``remover_sufixo`` (literals around a number).
+
+    Numeric columns only; each literal is a non-empty text without blanks or control
+    characters at the ends (the blanks between the literal and the number are
+    ignored anyway), does not touch the number with a digit, sign or decimal
+    separator (``R$1`` would swallow the number), and no literal of a list is a
+    prefix (``remover_prefixo``) or a suffix (``remover_sufixo``) of another of the
+    same list, which would make the one removed depend on the order.
+    """
+    problems: list[str] = []
+    for key, lits, edge in (
+        ("remover_prefixo", f.remover_prefixo, -1),
+        ("remover_sufixo", f.remover_sufixo, 0),
+    ):
+        if not lits:
+            continue
+        if not numeric:
+            problems.append(
+                f"{key} só vale para tipos numéricos (int32, int64, float64, decimal)"
+            )
+            continue
+        if not isinstance(lits, tuple) or not all(isinstance(x, str) for x in lits):
+            problems.append(f"{key} deve ser uma lista de textos")
+            continue
+        if len(lits) > MAX_DECORATIONS:
+            problems.append(f"{key} aceita no máximo {MAX_DECORATIONS} literais")
+        for lit in lits:
+            if not lit:
+                problems.append(f"{key}: literal vazio")
+            elif len(lit) > MAX_DECORATION_LEN:
+                problems.append(
+                    f"{key}: o literal {lit!r} passa de {MAX_DECORATION_LEN} caracteres"
+                )
+            elif lit[0].isspace() or lit[-1].isspace():
+                problems.append(
+                    f"{key}: o literal {lit!r} tem espaço nas pontas (o espaço entre "
+                    "o literal e o número já é ignorado)"
+                )
+            elif any(ord(ch) < 32 for ch in lit):
+                problems.append(f"{key}: o literal {lit!r} tem caractere de controle")
+            elif lit[edge].isdigit() or lit[edge] in "+-.,":
+                problems.append(
+                    f"{key}: o literal {lit!r} "
+                    f"{'termina' if edge else 'começa'} em dígito, sinal ou separador "
+                    "decimal, que se confunde com o número"
+                )
+        dup = sorted({x for x in lits if lits.count(x) > 1})
+        if dup:
+            problems.append(f"{key} repetido: {', '.join(map(repr, dup))}")
+        for a in lits:
+            for b in lits:
+                if a != b and a and (b.startswith(a) if edge else b.endswith(a)):
+                    problems.append(
+                        f"{key}: {a!r} é {'prefixo' if edge else 'sufixo'} de {b!r}; "
+                        "o literal removido dependeria da ordem"
+                    )
     return problems
 
 
@@ -816,6 +914,12 @@ def _contract_from_mapping(data: dict[str, Any]) -> DataContract:
                 limpeza=col.get("limpeza"),
                 tamanho=col.get("tamanho"),
                 minimo=col.get("minimo"),
+                remover_prefixo=_text_list(
+                    col.get("remover_prefixo", []), where, "remover_prefixo"
+                ),
+                remover_sufixo=_text_list(
+                    col.get("remover_sufixo", []), where, "remover_sufixo"
+                ),
                 unidade=col.get("unidade"),
                 chave_cruzamento=bool(col.get("chave_cruzamento", False)),
             )
