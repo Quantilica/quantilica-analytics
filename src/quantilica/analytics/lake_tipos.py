@@ -131,7 +131,9 @@ never a guess):
   ``10°27'53S"``) **or** a sign, exactly one of the two: a value with neither
   (``23°32'51"``), with both or with the wrong kind of letter is a failure, so a
   swapped latitude/longitude column is found. The result must be within +-90
-  (``dms_lat``) or +-180 (``dms_lon``) degrees. ``separador_decimal`` and
+  (``dms_lat``) or +-180 (``dms_lon``) degrees (a column that arrives as a number,
+  from a spreadsheet, holds decimal degrees and skips the text grammar, but not this
+  limit: ``233251.0`` or ``500.0`` is a failure). ``separador_decimal`` and
   ``remover_prefixo``/``remover_sufixo`` do not combine with it. The value is not
   rounded: ``(deg * 3600 + min * 60 + sec) / 3600``, one division of an exact sum of
   seconds (``23°32'51"S`` is exactly -23.5475), in this order, in both engines.
@@ -1890,6 +1892,12 @@ def _direct_cast(f: Field, src: Any, col: pl.Expr) -> tuple[pl.Expr, pl.Expr] | 
             return None
         value = col.cast(pl.Float64, strict=False)
         finite = value.is_finite()
+        if f.formato is not None:
+            # A coordinate column that is already a number (a spreadsheet) holds
+            # decimal degrees and skips the text grammar, but not the limit: a
+            # latitude beyond +-90 (a longitude beyond +-180) is a failure, as the
+            # text path makes it (``233251.0`` is the compact ``23 32 51``).
+            finite = finite & (value.abs() <= _DMS_LIMIT[formatos_de(f)[0]])
         return pl.when(finite).then(value).otherwise(None), not_null & ~finite
     if isinstance(target, pl.Decimal):
         if not numeric:

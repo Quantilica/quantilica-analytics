@@ -732,6 +732,52 @@ def test_dms_valores_que_ja_sao_numericos_nao_passam_pela_coordenada() -> None:
     assert out.data["valor"].to_list() == [1.5, -2.0] and out.cast_nulls == {}
 
 
+@pytest.mark.parametrize(
+    "fmt,entrada,esperado,falhas",
+    [
+        ("dms_lat", [-23.5475, 233251.0, 500.0, 90.0, -90.0, 90.5], None, 3),
+        ("dms_lon", [-46.6, 233251.0, 180.0, -180.0, 181.0], None, 2),
+    ],
+)
+def test_dms_numerico_fora_do_limite_e_falha_de_cast(
+    fmt: str, entrada: list[float], esperado: None, falhas: int
+) -> None:
+    """Coluna que já chega numérica (planilha): graus decimais, mas com o limite.
+
+    ``233251.0`` é o ``23 32 51`` compacto: antes passava como latitude.
+    """
+    limite = 90.0 if fmt == "dms_lat" else 180.0
+    contract = DataContract.from_toml(
+        _toml("float64", f'formato = "{fmt}"\nmax_invalid_frac = 1.0')
+    )
+    for dtype in (pl.Float64, pl.Float32):
+        frame = pl.DataFrame({"Valor": entrada}, schema={"Valor": dtype})
+        out = lake_tipos.conform_polars(frame, contract)
+        got = out.data["valor"].to_list()
+        assert out.cast_nulls == {"valor": falhas}
+        for original, lido in zip(entrada, got, strict=True):
+            if abs(original) <= limite:
+                assert lido == pytest.approx(original, abs=1e-4)
+            else:
+                assert lido is None
+    # o mesmo valor, como texto, também é falha nos dois motores (sem hemisfério)
+    sql, pol = _por_motor(
+        _field("float64", formato=fmt),
+        [str(int(v)) for v in entrada if abs(v) > limite],
+    )
+    assert sql == pol == [None] * len([v for v in entrada if abs(v) > limite])
+
+
+def test_dms_inteiro_numerico_fora_do_limite_e_falha() -> None:
+    contract = DataContract.from_toml(
+        _toml("float64", 'formato = "dms_lat"\nmax_invalid_frac = 1.0')
+    )
+    frame = pl.DataFrame({"Valor": [-23, 7, 91, 233251]}, schema={"Valor": pl.Int64})
+    out = lake_tipos.conform_polars(frame, contract)
+    assert out.data["valor"].to_list() == [-23.0, 7.0, None, None]
+    assert out.cast_nulls == {"valor": 2}
+
+
 def test_dms_no_contrato() -> None:
     for fmt in ("dms_lat", "dms_lon"):
         c = DataContract.from_toml(_toml("float64", f'formato = "{fmt}"'))
