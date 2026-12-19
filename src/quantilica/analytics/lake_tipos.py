@@ -54,6 +54,12 @@ never a guess):
   failure), ``dmy_mmm2`` (``01/mar/12``, ``01-mar-12``: two-digit year with pivot
   50, so 00-49 is 2000-2049 and 50-99 is 1950-1999; a four-digit year is a
   failure, use ``dmy`` or ``mmm-aaaa``),
+  ``ddmmaaaa`` (``31122021``: exactly eight digits, day, month and four-digit year,
+  no separator; the day and the month are validated, ``31022021`` is a failure)
+  and ``dmmaaaa`` (``1122021``: exactly seven digits, the same date with the
+  leading zero of the day lost, e.g. by a spreadsheet; only a day from 1 to 9, so it
+  never overlaps ``ddmmaaaa``: a seven-digit value is a failure for ``ddmmaaaa``
+  alone, say ``formato = ["ddmmaaaa", "dmmaaaa"]`` to repair it),
   ``mmm-aaaa`` (``Dez-2024``, ``dez/2024``, month names in Portuguese or English,
   only the first three letters count, so with or without accent) and
   ``serial_excel`` (days since 1899-12-30; the 1900 leap-year quirk
@@ -525,6 +531,12 @@ _DATE_RX: dict[str, tuple[str, tuple[int, int, int | None]]] = {
         (3, 2, 1),
     ),
     "mmm-aaaa": (rf"(?i)^({_MONTH_WORDS})[/. -]+({_YEAR})$", (2, 1, None)),
+    # Eight digits with no separator, day first (``31122021``). Day and month are
+    # checked by the date cast (``31022021`` and ``00012021`` are failures).
+    "ddmmaaaa": (rf"^([0-9]{{2}})([0-9]{{2}})({_YEAR})$", (3, 2, 1)),
+    # The same with the leading zero of the day lost (``1122021``, seven digits):
+    # only a one-digit day, so the text is never ambiguous.
+    "dmmaaaa": (rf"^([0-9])([0-9]{{2}})({_YEAR})$", (3, 2, 1)),
 }
 # SAS ``DATE9``/``DATETIME``: day, three-letter month (Portuguese or English, any
 # case) and four-digit year, with no separator (``15JAN2020``).

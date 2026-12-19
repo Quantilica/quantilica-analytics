@@ -1,0 +1,206 @@
+# ruff: noqa: E501
+"""Formatos de data, instante, hora e coordenada do contrato tipado, nos dois motores.
+
+Cada formato tem: tabela de casos com paridade DuckDB x Polars, validação da
+definição do contrato, ida e volta do TOML (`sha256` só muda onde o campo é
+declarado) e, de ponta a ponta, o valor que não converte contando em
+``cast_nulls`` e derrubando a conversão acima de ``max_invalid_frac``.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import polars as pl
+import pyarrow.parquet as pq
+import pytest
+from quantilica.core.lake import DatasetDescriptor
+
+from quantilica.analytics import lake_tipos
+from quantilica.analytics.lake import LakeError, LakeWriter
+from quantilica.analytics.schema import ContratoInvalido, DataContract, Field, parse_type
+
+PARTS = {"ano": "2024"}
+
+
+def _field(tipo: str, **kw: Any) -> Field:
+    return Field("c", parse_type(tipo), tipo=tipo, **kw)
+
+
+def _por_motor(f: Field, entrada: list[str]) -> tuple[list[Any], list[Any]]:
+    """O valor que cada motor lê (``sql_parse``/``polars_parse``), na ordem da entrada."""
+    conn = duckdb.connect()
+    conn.execute("create table t(i integer, v varchar)")
+    conn.executemany("insert into t values (?, ?)", list(enumerate(entrada)))
+    expr = lake_tipos.sql_parse(f, lake_tipos.sql_clean(f, "v"))
+    sql = [r[0] for r in conn.execute(f"select {expr} from t order by i").fetchall()]
+    pol = (
+        pl.DataFrame({"v": entrada})
+        .select(
+            lake_tipos.polars_parse(f, lake_tipos.polars_clean(f, pl.col("v"))).alias(
+                "p"
+            )
+        )["p"]
+        .to_list()
+    )
+    return sql, pol
+
+
+def _confere(f: Field, pares: list[tuple[str, Any]]) -> None:
+    sql, pol = _por_motor(f, [p[0] for p in pares])
+    esperado = [p[1] for p in pares]
+    assert sql == esperado, "DuckDB"
+    assert pol == esperado, "Polars"
+
+
+def _id(c: Any) -> str:
+    return json.dumps(c[0], default=list, sort_keys=True)
+
+
+# --- ponta a ponta: falha de cast ---------------------------------------------------------
+
+
+def _writer(lake: Path) -> LakeWriter:
+    return LakeWriter(
+        lake / "src" / "ds",
+        DatasetDescriptor(
+            source_id="src",
+            dataset_id="ds",
+            alias="ds",
+            partition_keys=["ano"],
+            partition_types={"ano": "varchar"},
+        ),
+    )
+
+
+def _toml(tipo: str, extra: str = "") -> str:
+    return (
+        '[dataset]\nid = "t"\ncontract_version = 1\n[[coluna]]\n'
+        f'nome = "valor"\nnome_na_fonte = ["Valor"]\ntipo = "{tipo}"\n{extra}\n'
+    )
+
+
+def _csv(tmp_path: Path, bons: str, ruins: str, n_bons: int, n_ruins: int) -> Path:
+    path = tmp_path / "raw" / "a.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "Valor\n" + (bons + "\n") * n_bons + (ruins + "\n") * n_ruins, encoding="utf-8"
+    )
+    return path
+
+
+def _falha_de_cast(
+    tmp_path: Path, tipo: str, extra: str, bom: str, ruim: str, valor_bom: Any
+) -> None:
+    """1 ruim em 2001 conta em ``cast_nulls``; 10 derrubam; os motores concordam."""
+    contract = DataContract.from_toml(_toml(tipo, extra))
+    raw = _csv(tmp_path, bom, ruim, 2000, 1)
+    d = _writer(tmp_path / "l1").write_duckdb(raw, partitions=PARTS, contract=contract)
+    assert d.cast_nulls == {"valor": 1}
+    tabela = pq.read_table(d.outputs[0])
+    assert tabela["valor"].null_count == 1
+    assert tabela["valor"][0].as_py() == valor_bom
+    frame = pl.read_csv(raw, separator=";", infer_schema=False)
+    for i, dado in enumerate((frame, frame.lazy())):
+        p = _writer(tmp_path / f"l2{i}").write_polars(
+            dado, raw, partitions=PARTS, contract=contract
+        )
+        assert p.cast_nulls == {"valor": 1}
+        assert pq.read_table(p.outputs[0]).to_pylist() == tabela.to_pylist()
+    assert lake_tipos.conform_polars(frame, contract).cast_nulls == {"valor": 1}
+    # acima do limite: derruba nos dois motores, com o valor original no exemplo
+    muitas = _csv(tmp_path / "m", bom, ruim, 2000, 10)
+    with pytest.raises(LakeError) as err:
+        _writer(tmp_path / "l3").write_duckdb(
+            muitas, partitions=PARTS, contract=contract
+        )
+    assert "10 de 2010" in str(err.value) and ruim in str(err.value)
+    quadro = pl.read_csv(muitas, separator=";", infer_schema=False)
+    with pytest.raises(LakeError, match="10 de 2010"):
+        _writer(tmp_path / "l4").write_polars(
+            quadro.lazy(), muitas, partitions=PARTS, contract=contract
+        )
+    with pytest.raises(lake_tipos.TiposError, match="valor"):
+        lake_tipos.conform_polars(quadro, contract)
+
+
+def _invalido(toml: str, msg: str) -> None:
+    with pytest.raises(ContratoInvalido, match=msg):
+        DataContract.from_toml(toml)
+
+
+# --- 1) ddmmaaaa e dmmaaaa ---------------------------------------------------------------
+
+D = dt.date
+
+CASOS_DDMMAAAA = [
+    (
+        {"tipo": "date", "formato": "ddmmaaaa"},
+        [
+            ("31122021", D(2021, 12, 31)),
+            ("01012000", D(2000, 1, 1)),
+            ("29022020", D(2020, 2, 29)),  # bissexto
+            ("  05062019  ", D(2019, 6, 5)),  # aparado como todo tipo não texto
+            ("29022021", None),  # 2021 não é bissexto
+            ("31042021", None),  # abril tem 30 dias
+            ("32012021", None),
+            ("00012021", None),
+            ("01132021", None),  # mês 13
+            ("01002021", None),  # mês 00
+            ("1122021", None),  # sete dígitos: o zero perdido não é reparado
+            ("311220211", None),  # nove dígitos
+            ("31/12/2021", None),
+            ("3112202a", None),
+            ("20211231", None),  # aaaammdd não é ddmmaaaa (mês 21)
+            ("", None),
+            ("-", None),
+        ],
+    ),
+    (
+        {"tipo": "date", "formato": "dmmaaaa"},
+        [
+            ("1122021", D(2021, 12, 1)),
+            ("9012000", D(2000, 1, 9)),
+            ("0122021", None),  # dia 0
+            ("31122021", None),  # oito dígitos é do ddmmaaaa
+            ("112202", None),
+            ("1132021", None),
+        ],
+    ),
+    (
+        {"tipo": "date", "formato": ["ddmmaaaa", "dmmaaaa"]},
+        [
+            ("31122021", D(2021, 12, 31)),
+            ("1122021", D(2021, 12, 1)),
+            ("01122021", D(2021, 12, 1)),
+            ("29022021", None),
+            ("122021", None),
+        ],
+    ),
+]
+
+
+@pytest.mark.parametrize("kw,pares", CASOS_DDMMAAAA, ids=[_id(c) for c in CASOS_DDMMAAAA])
+def test_ddmmaaaa_duckdb_e_polars(kw: dict[str, Any], pares: list) -> None:
+    _confere(_field(**kw), pares)
+
+
+def test_ddmmaaaa_e_dmmaaaa_so_valem_para_date() -> None:
+    for tipo in ("timestamp", "timestamp_utc"):
+        _invalido(_toml(tipo, 'formato = "ddmmaaaa"'), "ddmmaaaa")
+    _invalido(_toml("time", 'formato = "dmmaaaa"'), "dmmaaaa")
+    c = DataContract.from_toml(_toml("date", 'formato = ["ddmmaaaa", "dmmaaaa"]'))
+    assert c.fields[0].formato == ("ddmmaaaa", "dmmaaaa")
+    assert DataContract.from_toml(c.to_toml()).sha256() == c.sha256()
+    outro = DataContract.from_toml(_toml("date", 'formato = "ddmmaaaa"'))
+    assert outro.sha256() != c.sha256()
+
+
+def test_ddmmaaaa_falha_de_cast(tmp_path: Path) -> None:
+    _falha_de_cast(
+        tmp_path, "date", 'formato = "ddmmaaaa"', "31122021", "31022021", D(2021, 12, 31)
+    )

@@ -26,7 +26,7 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
     tipo = "date"        # string|int32|int64|float64|decimal(p,s)|date|
                          # timestamp|timestamp_utc|bool|time
     formato = "ymd"      # date: dmy|ymd|aaaamm|mmaaaa|mmm-aaaa|serial_excel|
-                         # ymd_zero|dmy_zero|sas_zero|dmy_mmm2;
+                         # ymd_zero|dmy_zero|sas_zero|dmy_mmm2|ddmmaaaa|dmmaaaa;
                          # timestamp: iso|dmy_hms|sas|dmy_opt_hms|ymd_opt_hms|
                          # sas_opt|dmy_mmm2_opt|dmy_hms_hifen|dmy_opt_hms_hifen.
                          # A list ("formato = [...]") is tried in order: the
@@ -132,6 +132,8 @@ DATE_FORMATS = (
     "dmy_zero",
     "sas_zero",
     "dmy_mmm2",
+    "ddmmaaaa",
+    "dmmaaaa",
 )
 TIME_FORMATS = ("hms", "hm", "hms_ou_hm")
 TEXT_CLEANINGS = ("aparar", "digitos", "alfanumerico")
