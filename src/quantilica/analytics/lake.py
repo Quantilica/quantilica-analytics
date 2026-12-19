@@ -1210,6 +1210,30 @@ def _typed_meta_ok(meta: Mapping[str, str], contract: DataContract) -> bool:
     )
 
 
+def _replaced_shape_differs(
+    entry: Mapping[str, Any] | None, contract: DataContract | None
+) -> bool:
+    """Whether the member being replaced, alone in its file, has another shape.
+
+    ``entry`` is the footer entry of the member in the existing file when it is
+    the file's only member (``None`` otherwise): replacing it leaves no row of the
+    old shape, so its columns must not survive in the file. Its columns are those
+    of an untyped member, or of another contract, when the new member is typed
+    (or the other way round); the merge of the file would keep them as empty
+    columns and the ordered write would then select columns the new member does
+    not have.
+    """
+    if entry is None:
+        return False
+    typed = entry.get("schema_version") == SCHEMA_VERSION
+    mine = contract is not None and contract.conformado
+    if typed != mine:
+        return True
+    return mine and (
+        contract is not None and entry.get("contract_id") != contract.dataset_id
+    )
+
+
 def _check_typed_mix(
     path: Path,
     others: Mapping[str, Mapping[str, Any]],
@@ -3905,13 +3929,15 @@ class LakeWriter:
                     f"(file key {owner!r}); refusing to overwrite it"
                 )
             members = found
+            others = {k: e for k, e in found.items() if k != key}
             if _check_typed_mix(
-                path,
-                {k: e for k, e in found.items() if k != key},
-                contract,
-                self.force,
+                path, others, contract, self.force
+            ) or _replaced_shape_differs(
+                found.get(key) if not others else None, contract
             ):
-                members = {}  # forced: this member alone, the file starts over
+                # forced, or the member replaces the only one of the file and has
+                # another shape: this member alone, the file starts over
+                members = {}
             else:
                 existing = path
                 # The members of the footer account for every row of the file:
