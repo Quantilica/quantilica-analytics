@@ -44,7 +44,7 @@ from collections.abc import (
 )
 from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, cast
@@ -151,6 +151,15 @@ META_CONVERTED_AT = "quantilica.converted_at"
 # the member's file key in ORIGIN_COLUMN.
 META_MEMBERS = "quantilica.members"
 META_MEMBER_COLUMNS = "quantilica.member_columns"
+# The month of a member that has no ``mes`` column: the ``period`` field of its
+# ``quantilica.members`` entry (``"YYYY-MM"``, see :class:`GroupMember`), read by
+# ``quantilica.core.lake_profile`` for the monthly profile. The footer key holds
+# the format version (declared here so as not to depend on a newer core; it is the
+# core's ``META_MEMBER_PERIOD`` / ``MEMBER_PERIOD_VERSION``). Written only when some
+# member has a period; a reader that knows a lower version refuses the file.
+META_MEMBER_PERIOD = "quantilica.member_period"
+MEMBER_PERIOD_VERSION = 1
+ENTRY_PERIOD = "period"
 # Every output a raw file produces in the dataset (one Parquet per year, say),
 # declared by the converter before it writes the first one: a JSON list of
 # ``"<hive partition>/<file key>"`` (see :func:`output_id`). For a grouped file the
@@ -361,6 +370,19 @@ class GroupMember:
         cast_nulls: ``Conformed.cast_nulls`` of the member (recorded in its entry).
         cast_report: ``Conformed.cast_report`` of the member (idem).
         missing_columns: ``Conformed.missing`` of the member (idem).
+        period: The month the member holds, ``"YYYY-MM"`` (also ``"YYYYMM"``, or a
+            ``date``/``datetime`` of that month), recorded as ``period`` in its
+            ``quantilica.members`` entry, **without** adding a column to the
+            Parquet. It is what makes the monthly profile of a group that has one
+            member per month but no ``mes`` column (a ``competencia`` date column
+            is data): ``quantilica.core.lake_profile.profile_from_lake`` sums
+            the rows and the ``null_counts`` of the members of each month (so it
+            needs ``member_stats=True``). Every member of a group has a period or
+            none has. With ``partitions`` holding ``ano`` (and ``mes``), the
+            period must be in that year (month). A changed ``period`` makes the
+            member stale (it is rewritten); ``None`` is not compared and records
+            nothing. The footer then carries ``quantilica.member_period`` (the
+            format version, 1). A file without periods is exactly what it was.
     """
 
     src: Path
@@ -373,6 +395,7 @@ class GroupMember:
     cast_nulls: Mapping[str, int] = field(default_factory=dict)
     cast_report: Mapping[str, Any] = field(default_factory=dict)
     missing_columns: Sequence[str] = ()
+    period: str | date | None = None
 
 
 @dataclass
@@ -413,6 +436,7 @@ ENTRY_FIELDS = frozenset(
         "cast_nulls",
         "cast_report",
         "missing_columns",
+        "period",
     }
 )
 
@@ -1262,6 +1286,55 @@ def _check_typed_entries(
         )
 
 
+_PERIOD_TEXT = re.compile(r"([0-9]{4})-?([0-9]{2})")
+
+
+def _normalize_period(value: str | date | None) -> str | None:
+    """``"YYYY-MM"`` of a member period (``"YYYYMM"``, a ``date``); ``None`` as is."""
+    if value is None:
+        return None
+    if isinstance(value, date):  # datetime included
+        year, month = value.year, value.month
+    else:
+        found = _PERIOD_TEXT.fullmatch(value) if isinstance(value, str) else None
+        if found is None:
+            raise ValueError(
+                f"member period {value!r}: expected 'YYYY-MM', 'YYYYMM' or a date"
+            )
+        year, month = int(found.group(1)), int(found.group(2))
+    if not 1 <= month <= 12:
+        raise ValueError(f"member period {value!r}: month out of 1-12")
+    if not 1 <= year <= 9999:
+        raise ValueError(f"member period {value!r}: year out of range")
+    return f"{year:04d}-{month:02d}"
+
+
+def _check_period_partitions(period: str, partitions: Mapping[str, Any]) -> None:
+    """The member period must agree with the ``ano``/``mes`` of the partition."""
+    ano = partitions.get("ano")
+    if ano is not None and int(ano) != int(period[:4]):
+        raise ValueError(
+            f"member period {period!r} is not in the partition ano={ano!r}"
+        )
+    mes = partitions.get("mes")
+    if mes is not None and int(mes) not in (0, int(period[5:])):
+        raise ValueError(
+            f"member period {period!r} is not in the partition mes={mes!r}"
+        )
+
+
+def _period_field(period: str | None) -> dict[str, str]:
+    """The ``period`` field of a ``quantilica.members`` entry (none: no field)."""
+    return {} if period is None else {ENTRY_PERIOD: period}
+
+
+def _period_footer(members: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
+    """Footer key with the format version, only when some entry has a period."""
+    if any(ENTRY_PERIOD in e for e in members.values()):
+        return {META_MEMBER_PERIOD: str(MEMBER_PERIOD_VERSION)}
+    return {}
+
+
 def _typed_footer(members: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
     """Footer stamp of a grouped file: only when every member is typed."""
     entries = list(members.values())
@@ -1402,6 +1475,7 @@ def _entry_is_current(
     require_null_counts: bool = False,
     min_converter_revision: int | None = None,
     contract: DataContract | None = None,
+    period: str | None = None,
 ) -> bool:
     """Whether a ``quantilica.members`` entry is up to date for the raw file.
 
@@ -1416,8 +1490,11 @@ def _entry_is_current(
     ``min_converter_revision`` an entry whose ``converter_revision`` is lower
     (absent counts as 0) is stale. With a typed ``contract`` the entry must also
     carry ``schema_version`` 2, the contract's id and the SHA-256 of its TOML.
+    ``period`` (``"YYYY-MM"``) is compared when given; ``None`` compares nothing.
     """
     if not isinstance(entry, Mapping) or entry.get("origin_sha256") != sha256:
+        return False
+    if period is not None and entry.get(ENTRY_PERIOD) != period:
         return False
     if contract is not None and contract.conformado:
         if any(entry.get(k) != v for k, v in _typed_entry_fields(contract).items()):
@@ -1455,6 +1532,7 @@ def member_matches(
     origin_outputs: Collection[str] | None = None,
     min_converter_revision: int | None = None,
     contract: DataContract | None = None,
+    period: str | date | None = None,
 ) -> bool:
     """Whether member ``key`` is in the grouped file ``path`` with ``sha256``.
 
@@ -1463,7 +1541,8 @@ def member_matches(
     ``contract_version``/``converter_version`` the recorded versions must match
     too; see :func:`_entry_is_current` for the rule on entries without them, which
     also holds for ``origin_outputs``. ``min_converter_revision`` as in
-    :func:`origin_matches`.
+    :func:`origin_matches`. ``period`` (see :class:`GroupMember`) must equal the
+    entry's when given.
     """
     if not path.is_file():
         return False
@@ -1478,6 +1557,7 @@ def member_matches(
         origin_outputs=origin_outputs,
         min_converter_revision=min_converter_revision,
         contract=contract,
+        period=_normalize_period(period),
     )
 
 
@@ -3605,6 +3685,7 @@ class LakeWriter:
         converter_version: str | None = None,
         origin_outputs: Collection[str] | None = None,
         contract: DataContract | None = None,
+        period: str | date | None = None,
     ) -> LakeWriteResult:
         """Write ``src`` into the partition's grouped file ``<group_key>.parquet``.
 
@@ -3639,10 +3720,25 @@ class LakeWriter:
         recorded as ``outputs`` in the member's entry, for
         :meth:`origin_complete`. A member whose entry lacks it, or has another
         list, is rewritten even if its digest is current.
+
+        ``period`` (``"YYYY-MM"`` or a ``date``; see :class:`GroupMember`) is
+        recorded in the member's entry, without a column, and the footer gets
+        ``quantilica.member_period``. A member whose entry has another period is
+        rewritten. The monthly profile also needs the members' ``null_counts``,
+        which only :meth:`write_group` with ``member_stats=True`` records: for a
+        group with periods use that method.
         """
         src = Path(src)
         partitions = dict(partitions or {})
         member_columns = dict(member_columns or {})
+        period_text = _normalize_period(period)
+        if period_text is not None:
+            _check_period_partitions(period_text, partitions)
+            if ENTRY_PERIOD in member_columns:
+                raise ValueError(
+                    f"member column {ENTRY_PERIOD!r} clashes with the period field "
+                    "of a quantilica.members entry"
+                )
         key = member_key or file_key(src)
         digest = sha256_file(src)
         declared = self._declared(origin_outputs, partitions, group_key)
@@ -3668,6 +3764,7 @@ class LakeWriter:
                 origin_outputs=declared,
                 min_converter_revision=self._min_revision,
                 contract=contract,
+                period=period_text,
             ):
                 return LakeWriteResult(src, [path], "skipped")
             staging = self._staging_dir()
@@ -3687,6 +3784,7 @@ class LakeWriter:
                     converter_version=converter_version,
                     origin_outputs=declared,
                     contract=contract,
+                    period=period_text,
                 )
             finally:
                 self._cleanup_staging(staging)
@@ -3711,6 +3809,7 @@ class LakeWriter:
         converter_version: str | None = None,
         origin_outputs: tuple[str, ...] | None = None,
         contract: DataContract | None = None,
+        period: str | None = None,
     ) -> LakeWriteResult:
         frame = data.collect() if isinstance(data, pl.LazyFrame) else data
         # ``_origem`` is the engine's own column: one coming from the source (any
@@ -3798,10 +3897,12 @@ class LakeWriter:
             ),
             **_outputs_field(origin_outputs),
             **_renamed_field(clashes),
+            **_period_field(period),
             **typed,
         }
         meta = self._metadata(group_key, None, None, None, converter)
         meta.update(_typed_footer(members))
+        meta.update(_period_footer(members))
         meta[META_MEMBERS] = json.dumps(members, sort_keys=True, ensure_ascii=False)
         meta[META_MEMBER_COLUMNS] = json.dumps(list(member_columns))
         if renamed := _renamed_footer(
@@ -4250,6 +4351,7 @@ class LakeWriter:
         digests: dict[Path, str] = {}
         resolved: list[tuple[GroupMember, str, str]] = []
         declared: dict[str, tuple[str, ...]] = {}
+        periods: dict[str, str | None] = {}
         own = output_id(partitions, group_key)
         seen: set[str] = set()
         for member in members:
@@ -4268,6 +4370,10 @@ class LakeWriter:
             if key in seen:
                 raise ValueError(f"duplicate member key {key!r} in group {group_key!r}")
             seen.add(key)
+            period = _normalize_period(member.period)
+            if period is not None:
+                _check_period_partitions(period, partitions)
+            periods[key] = period
             if member.origin_outputs is not None:
                 declared[key] = _normalize_outputs(member.origin_outputs, own)
             if member.sha256:
@@ -4277,6 +4383,10 @@ class LakeWriter:
                     digests[src] = sha256_file(src)
                 digest = digests[src]
             resolved.append((member, key, digest))
+        if len({p is None for p in periods.values()}) > 1:
+            raise ValueError(
+                f"group {group_key!r}: either every member has a period or none does"
+            )
         target = self._target(partitions)
         state = self._group_state(target, group_key, columns)
         changed: list[tuple[GroupMember, str, str]] = []
@@ -4293,6 +4403,7 @@ class LakeWriter:
                 origin_outputs=declared.get(key),
                 require_null_counts=member_stats,
                 min_converter_revision=self._min_revision,
+                period=periods[key],
             ):
                 kept.append(key)
             else:
@@ -4444,6 +4555,7 @@ class LakeWriter:
                         ),
                         **_outputs_field(member.origin_outputs),
                         **_renamed_field(found),
+                        **_period_field(_normalize_period(member.period)),
                         **(
                             {
                                 "null_counts": _null_counts(
@@ -4535,6 +4647,7 @@ class LakeWriter:
                 _check_typed_entries(group_key, entries)
                 meta = self._metadata(group_key, None, None, None, converter)
                 meta.update(_typed_footer(entries))
+                meta.update(_period_footer(entries))
                 meta[META_MEMBER_COLUMNS] = json.dumps(plan.columns)
                 meta[META_MEMBERS] = json.dumps(
                     entries, sort_keys=True, ensure_ascii=False
