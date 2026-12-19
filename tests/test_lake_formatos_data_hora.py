@@ -22,7 +22,12 @@ from quantilica.core.lake import DatasetDescriptor
 
 from quantilica.analytics import lake_tipos
 from quantilica.analytics.lake import LakeError, LakeWriter
-from quantilica.analytics.schema import ContratoInvalido, DataContract, Field, parse_type
+from quantilica.analytics.schema import (
+    ContratoInvalido,
+    DataContract,
+    Field,
+    parse_type,
+)
 
 PARTS = {"ano": "2024"}
 
@@ -42,7 +47,7 @@ def _por_motor(f: Field, entrada: list[str]) -> tuple[list[Any], list[Any]]:
         expr = f"timezone('UTC', {expr})"
     sql = [r[0] for r in conn.execute(f"select {expr} from t order by i").fetchall()]
     if utc:
-        sql = [v.replace(tzinfo=dt.timezone.utc) if v else None for v in sql]
+        sql = [v.replace(tzinfo=dt.UTC) if v else None for v in sql]
     pol = (
         pl.DataFrame({"v": entrada})
         .select(
@@ -92,6 +97,7 @@ def _toml(tipo: str, extra: str = "") -> str:
 def _csv(tmp_path: Path, bons: str, ruins: str, n_bons: int, n_ruins: int) -> Path:
     path = tmp_path / "raw" / "a.csv"
     path.parent.mkdir(parents=True, exist_ok=True)
+
     def cel(v: str) -> str:  # CSV de verdade: aspas dentro do valor dobram
         return '"' + v.replace('"', '""') + '"' if '"' in v else v
 
@@ -201,7 +207,9 @@ CASOS_DDMMAAAA = [
 ]
 
 
-@pytest.mark.parametrize("kw,pares", CASOS_DDMMAAAA, ids=[_id(c) for c in CASOS_DDMMAAAA])
+@pytest.mark.parametrize(
+    "kw,pares", CASOS_DDMMAAAA, ids=[_id(c) for c in CASOS_DDMMAAAA]
+)
 def test_ddmmaaaa_duckdb_e_polars(kw: dict[str, Any], pares: list) -> None:
     _confere(_field(**kw), pares)
 
@@ -219,7 +227,12 @@ def test_ddmmaaaa_e_dmmaaaa_so_valem_para_date() -> None:
 
 def test_ddmmaaaa_falha_de_cast(tmp_path: Path) -> None:
     _falha_de_cast(
-        tmp_path, "date", 'formato = "ddmmaaaa"', "31122021", "31022021", D(2021, 12, 31)
+        tmp_path,
+        "date",
+        'formato = "ddmmaaaa"',
+        "31122021",
+        "31022021",
+        D(2021, 12, 31),
     )
 
 
@@ -291,7 +304,10 @@ CASOS_DMY2 = [
     ),
     (
         {"tipo": "timestamp", "formato": "dmy_mmm2_opt"},
-        [("01/mar/49", dt.datetime(2049, 3, 1)), ("01/mar/50", dt.datetime(1950, 3, 1))],
+        [
+            ("01/mar/49", dt.datetime(2049, 3, 1)),
+            ("01/mar/50", dt.datetime(1950, 3, 1)),
+        ],
     ),
 ]
 
@@ -417,13 +433,16 @@ def test_zero_com_ponto_final_falha_de_cast(tmp_path: Path) -> None:
 # --- 4) sas2: DDMMMAA:HH:MM:SS (saeb 2021) ---------------------------------------------------
 
 DT = dt.datetime
-UTC = dt.timezone.utc
+UTC = dt.UTC
 
 CASOS_SAS2 = [
     (
         {"tipo": "timestamp", "formato": "sas2", "pivo_ano": 50},
         [
-            ("16NOV21:09:17:16", DT(2021, 11, 16, 9, 17, 16)),  # amostra real do saeb 2021
+            (
+                "16NOV21:09:17:16",
+                DT(2021, 11, 16, 9, 17, 16),
+            ),  # amostra real do saeb 2021
             ("10NOV21:08:22:51", DT(2021, 11, 10, 8, 22, 51)),
             ("09DEC21:10:44:41", DT(2021, 12, 9, 10, 44, 41)),
             ("02JUN21:10:15:00", DT(2021, 6, 2, 10, 15, 0)),
@@ -554,7 +573,12 @@ CASOS_HHMM = [
     ),
     (
         {"tipo": "time", "formato": ["hhmm", "hms_ou_hm"], "sentinelas": ["**"]},
-        [("0730", T(7, 30)), ("07:30", T(7, 30)), ("07:30:15", T(7, 30, 15)), ("**", None)],
+        [
+            ("0730", T(7, 30)),
+            ("07:30", T(7, 30)),
+            ("07:30:15", T(7, 30, 15)),
+            ("**", None),
+        ],
     ),
 ]
 
@@ -654,7 +678,7 @@ LAT = [
     ("-23,5475", None),
     ("23°32.85'S", None),  # minutos decimais
     ("23°32'51.\"S", None),
-    ("23°32'51\"\"S", None),  # aspas repetidas
+    ('23°32\'51""S', None),  # aspas repetidas
     ("2332'51\"S", None),
     ("1234°32'51\"S", None),  # quatro dígitos nos graus
     ("23°321'51\"S", None),
@@ -728,7 +752,11 @@ def test_dms_no_contrato() -> None:
         ("float64", 'formato = "iso"', "float64 só aceita formato dms_lat ou dms_lon"),
         ("float64", 'formato = "dms"', "float64 só aceita formato dms_lat ou dms_lon"),
         ("float64", 'formato = ["dms_lat", "dms_lon"]', "um único formato"),
-        ("float64", 'formato = "dms_lat"\nseparador_decimal = ","', "separador_decimal"),
+        (
+            "float64",
+            'formato = "dms_lat"\nseparador_decimal = ","',
+            "separador_decimal",
+        ),
         ("float64", 'formato = "dms_lat"\nremover_sufixo = ["%"]', "remover_prefixo"),
         ("decimal(18,6)", 'formato = "dms_lat"', "formato só vale para"),
         ("int32", 'formato = "dms_lat"', "formato só vale para"),

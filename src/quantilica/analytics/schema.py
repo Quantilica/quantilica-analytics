@@ -531,8 +531,8 @@ class DataContract:
         is ``decimal(18,2)``), ``formato``, ``sentinelas``, ``verdadeiro``,
         ``falso``, ``separador_decimal``, ``max_invalid_frac`` and ``obrigatoria``,
         plus ``limpeza``, ``tamanho``, ``minimo``, ``remover_prefixo``,
-        ``remover_sufixo`` and ``pivo_ano`` only on the columns that declare them (the hash of a
-        contract without them does not change).
+        ``remover_sufixo`` and ``pivo_ano`` only on the columns that declare them
+        (the hash of a contract without them does not change).
         ``descricao``, ``unidade`` and ``chave_cruzamento`` are documentation: they
         do not enter, so editing them does not reconvert. The TOML key order does
         not matter. Recorded in the footer (``quantilica.contract.sha256``) so that

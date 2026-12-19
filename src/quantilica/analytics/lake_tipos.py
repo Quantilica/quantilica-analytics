@@ -46,9 +46,9 @@ never a guess):
   ``2024-12-31 00:00:00.000``) and ``dmy_zero`` (``31/12/2024``, ``31/12/2024
   00:00:00``): a date that may carry a time only when hour, minute and second are
   all zero (a fraction of zeros is fine, and so is a bare final point:
-  ``2020-01-01 00:00:00.``, ``01/02/2020 00:00:00.``) and, after the time, ``Z`` or an offset
-  (``2019-01-31T00:00:00Z``, ``2024-05-01T00:00:00-03:00``): the date is the local
-  part as written, never converted; any other time is a failure, never
+  ``2020-01-01 00:00:00.``, ``01/02/2020 00:00:00.``) and, after the time, ``Z`` or
+  an offset (``2019-01-31T00:00:00Z``, ``2024-05-01T00:00:00-03:00``): the date is
+  the local part as written, never converted; any other time is a failure, never
   truncated, ``sas_zero`` (SAS ``DATE9`` and ``DATETIME`` with a zero time:
   ``15JAN2020``, ``15JAN2020:00:00:00``; three-letter month in Portuguese or
   English, any case: ``MAI``/``MAY``, ``SET``/``SEP``...; any other time is a
@@ -65,8 +65,9 @@ never a guess):
   ``dmy2`` (``31/12/21``, ``31-12-21``, ``31.12.21``: two-digit year, so the
   column must declare ``pivo_ano``: the year below it is 20aa and from it 19aa,
   with ``pivo_ano = 50`` ``49`` is 2049 and ``50`` is 1950; a four-digit year is a
-  failure, use ``dmy``), ``mmm-aaaa`` (``Dez-2024``, ``dez/2024``, month names in Portuguese or English,
-  only the first three letters count, so with or without accent) and
+  failure, use ``dmy``), ``mmm-aaaa`` (``Dez-2024``, ``dez/2024``, month names in
+  Portuguese or English, only the first three letters count, so with or without
+  accent) and
   ``serial_excel`` (days since 1899-12-30; the 1900 leap-year quirk
   of Excel for serials below 61 is not reproduced). An impossible date
   (``31/02/2024``) is a failure.
@@ -83,9 +84,10 @@ never a guess):
   three-letter month in Portuguese or English in any case, two-digit year, then
   ``:HH:MM:SS`` with the seconds required and a fraction of up to 6 digits;
   the column must declare ``pivo_ano``, below it the year is 20aa and from it 19aa,
-  and no offset is allowed), ``ymd_opt_hms`` (``2024-01-15`` or ``2024-01-15 13:45:30``), ``dmy_mmm2_opt``
-  (``01/mar/12`` or ``01-mar-12 13:45:30``: the ``dmy_mmm2`` date, with its year
-  pivot, and an optional `` HH:MM:SS``, no offset) and ``sas_opt``
+  and no offset is allowed), ``ymd_opt_hms`` (``2024-01-15`` or
+  ``2024-01-15 13:45:30``), ``dmy_mmm2_opt`` (``01/mar/12`` or
+  ``01-mar-12 13:45:30``: the ``dmy_mmm2`` date, with its year pivot, and an
+  optional `` HH:MM:SS``, no offset) and ``sas_opt``
   (``15JAN2020`` or ``15JAN2020:13:45:30``) make the time optional (a date alone is
   midnight) for columns that are instants because some rows carry a real time.
 * a list of formats (``formato = ["dmy_zero", "sas_zero"]``) is tried in order and
@@ -113,8 +115,9 @@ never a guess):
   (``13:45:30``, ``9:05:00.5``: fraction up to 6 digits), ``hm`` (``13:45``) and
   ``hms_ou_hm`` (either), ``hhmm`` (``0730``, ``1945``: exactly four digits, no
   separator; ``730`` with the zero lost and ``2400`` are failures) and ``hh``
-  (``13``: exactly two digits, the hour on the dot, ``13:00:00``); hour up to 23 (``24:00:00`` is a failure), minute and
-  second up to 59. A list of formats works as for dates.
+  (``13``: exactly two digits, the hour on the dot, ``13:00:00``); hour up to 23
+  (``24:00:00`` is a failure), minute and second up to 59. A list of formats works as
+  for dates.
 * ``float64`` with ``formato = "dms_lat"`` or ``"dms_lon"``: a coordinate written in
   degrees, minutes and seconds, read as decimal degrees (WGS84, south and west
   negative): ``23°32'51"S`` is -23.5475, ``053°45'17,1"W`` is -53.754750 and
@@ -594,6 +597,8 @@ _YEAR2_TS = ("dmy_mmm2_opt", "sas2")
 def _pivot(f: Field) -> str:
     """``pivo_ano`` of the column as two digits (``"50"`` by default)."""
     return f"{f.pivo_ano:02d}" if f.pivo_ano is not None else _YEAR_PIVOT
+
+
 _DMY_MMM2_DATE = rf"(?i)^([0-9]{{1,2}})[/-]({_SAS_MONTHS})[/-]([0-9]{{2}})"
 _SERIAL_RX = r"^[0-9]+([.,][0-9]+)?$"
 _SERIAL_MAX = 2958465  # 9999-12-31
