@@ -62,6 +62,14 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
     descricao = "..."
     unidade = "..."
     chave_cruzamento = false
+
+A column named like a Hive partition key (``ano``, ``mes``...) is allowed and
+handled the same way by ``write_duckdb`` and ``write_polars``: when its values equal
+the partition's it is dropped (the key supplies it, in the file path); when they
+differ it is written as ``<name>_dado`` (``ano_dado``; ``ano_dado_2`` if that name is
+taken), with a warning and a note in the footer (``quantilica.partition_renamed``).
+Nothing is lost and nothing is silent; declare the column under another name
+(``nome = "ano_indicador"``, ``nome_na_fonte = ["ano"]``) to choose the name.
 """
 
 from __future__ import annotations

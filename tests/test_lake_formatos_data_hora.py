@@ -751,3 +751,89 @@ def test_dms_falha_de_cast(tmp_path: Path) -> None:
         "93°32'51S",
         -23.5475,
     )
+
+
+# --- 7) coluna do contrato com o nome de uma chave de partição -----------------------------
+#
+# Já tratado pelo motor, igual nos dois caminhos e no contrato tipado: a coluna de dados
+# que repete a partição é descartada (a chave a fornece); a que difere vai para
+# ``<nome>_dado`` com aviso e nota no rodapé. Estes testes fixam o comportamento.
+
+CONTRATO_ANO = (
+    '[dataset]\nid = "ds"\ncontract_version = 1\n[[coluna]]\nnome = "ano"\n'
+    'nome_na_fonte = ["NU_ANO"]\ntipo = "int32"\n[[coluna]]\nnome = "valor"\n'
+    'tipo = "float64"\n'
+)
+
+
+def _grava_ano(tmp_path: Path, motor: str, csv: str, toml: str = CONTRATO_ANO):
+    raw = tmp_path / f"{motor}.csv"
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    raw.write_text(csv, encoding="utf-8")
+    contract = DataContract.from_toml(toml)
+    dataset = LakeWriter(
+        tmp_path / motor / "src" / "ds",
+        DatasetDescriptor("src", "ds", "ds", ["ano"], {"ano": "int"}),
+    )
+    if motor == "duckdb":
+        res = dataset.write_duckdb(raw, partitions={"ano": 2024}, contract=contract)
+    else:
+        frame = pl.read_csv(raw, separator=";", infer_schema=False)
+        res = dataset.write_polars(
+            frame, raw, partitions={"ano": 2024}, contract=contract
+        )
+    file = pq.ParquetFile(res.outputs[0])
+    return file.schema_arrow.names, file.read().to_pylist(), file.metadata.metadata
+
+
+@pytest.mark.parametrize("motor", ["duckdb", "polars"])
+def test_coluna_do_contrato_igual_a_particao_e_descartada(
+    tmp_path: Path, motor: str
+) -> None:
+    nomes, linhas, rodape = _grava_ano(
+        tmp_path, motor, "NU_ANO;valor\n2024;1\n2024;2\n"
+    )
+    assert nomes == ["valor"]  # a chave ``ano`` fica no caminho do arquivo (hive)
+    assert linhas == [{"valor": 1.0}, {"valor": 2.0}]
+    assert b"quantilica.partition_renamed" not in rodape
+
+
+@pytest.mark.parametrize("motor", ["duckdb", "polars"])
+def test_coluna_do_contrato_que_difere_da_particao_vira_ano_dado(
+    tmp_path: Path, motor: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level("WARNING"):
+        nomes, linhas, rodape = _grava_ano(
+            tmp_path, motor, "NU_ANO;valor\n2019;1\n2020;2\n"
+        )
+    assert nomes == ["ano_dado", "valor"]
+    assert linhas == [
+        {"ano_dado": 2019, "valor": 1.0},
+        {"ano_dado": 2020, "valor": 2.0},
+    ]
+    assert "ano_dado" in caplog.text and "collides with partition" in caplog.text
+    nota = json.loads(rodape[b"quantilica.partition_renamed"])
+    assert nota == {"ano": {"partition": "ano", "to": "ano_dado"}}
+
+
+@pytest.mark.parametrize("motor", ["duckdb", "polars"])
+def test_ano_dado_ja_declarado_no_contrato_empurra_o_renomeio(
+    tmp_path: Path, motor: str
+) -> None:
+    toml = (
+        '[dataset]\nid = "ds"\ncontract_version = 1\n[[coluna]]\nnome = "ano"\n'
+        'tipo = "int32"\n[[coluna]]\nnome = "ano_dado"\ntipo = "int32"\n'
+    )
+    nomes, linhas, _ = _grava_ano(
+        tmp_path, motor, "ano;ano_dado\n2019;5\n2020;6\n", toml
+    )
+    # a coluna declarada ano_dado guarda o nome; a que colidia com a partição é ano_dado_2
+    assert nomes == ["ano_dado_2", "ano_dado"]
+    assert linhas[0] == {"ano_dado_2": 2019, "ano_dado": 5}
+
+
+def test_colisao_com_a_particao_nos_dois_motores_dao_o_mesmo(tmp_path: Path) -> None:
+    for csv in ("NU_ANO;valor\n2024;1\n2024;2\n", "NU_ANO;valor\n2019;1\n2020;2\n"):
+        a = _grava_ano(tmp_path / "a", "duckdb", csv)
+        b = _grava_ano(tmp_path / "b", "polars", csv)
+        assert a[0] == b[0] and a[1] == b[1]
