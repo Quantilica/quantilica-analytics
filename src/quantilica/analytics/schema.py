@@ -29,7 +29,8 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
                          # ymd_zero|dmy_zero|sas_zero|dmy_mmm2|ddmmaaaa|dmmaaaa|
                          # dmy2 (two-digit year: needs pivo_ano);
                          # timestamp: iso|dmy_hms|sas|dmy_opt_hms|ymd_opt_hms|
-                         # sas_opt|dmy_mmm2_opt|dmy_hms_hifen|dmy_opt_hms_hifen.
+                         # sas_opt|dmy_mmm2_opt|dmy_hms_hifen|dmy_opt_hms_hifen|
+                         # sas2 (15JAN20:13:45:30, two-digit year: needs pivo_ano).
                          # A list ("formato = [...]") is tried in order: the
                          # first that recognises the text wins; formats
                          # should be mutually exclusive;
@@ -146,8 +147,8 @@ CODE_CLEANINGS = ("digitos", "alfanumerico")
 MAX_DIGITS_SIZE = 64
 MAX_DECORATIONS = 16  # literals per remover_prefixo / remover_sufixo
 MAX_DECORATION_LEN = 32  # characters per literal
-PIVOT_FORMATS = ("dmy2", "dmy_mmm2", "dmy_mmm2_opt")  # two-digit year: pivo_ano
-PIVOT_REQUIRED = ("dmy2",)  # the others have a default pivot (50)
+PIVOT_FORMATS = ("dmy2", "dmy_mmm2", "dmy_mmm2_opt", "sas2")  # two-digit year
+PIVOT_REQUIRED = ("dmy2", "sas2")  # the others have a default pivot (50)
 TIMESTAMP_FORMATS = (
     "iso",
     "dmy_hms",
@@ -158,6 +159,7 @@ TIMESTAMP_FORMATS = (
     "dmy_mmm2_opt",
     "dmy_hms_hifen",
     "dmy_opt_hms_hifen",
+    "sas2",
 )
 _DECIMAL_TYPE = re.compile(r"^decimal\(\s*(\d{1,2})\s*,\s*(\d{1,2})\s*\)$")
 

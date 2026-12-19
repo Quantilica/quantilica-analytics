@@ -37,7 +37,12 @@ def _por_motor(f: Field, entrada: list[str]) -> tuple[list[Any], list[Any]]:
     conn.execute("create table t(i integer, v varchar)")
     conn.executemany("insert into t values (?, ?)", list(enumerate(entrada)))
     expr = lake_tipos.sql_parse(f, lake_tipos.sql_clean(f, "v"))
+    utc = f.tipo == "timestamp_utc"  # sem o pytz: lê o instante em UTC sem fuso
+    if utc:
+        expr = f"timezone('UTC', {expr})"
     sql = [r[0] for r in conn.execute(f"select {expr} from t order by i").fetchall()]
+    if utc:
+        sql = [v.replace(tzinfo=dt.timezone.utc) if v else None for v in sql]
     pol = (
         pl.DataFrame({"v": entrada})
         .select(
@@ -394,4 +399,95 @@ def test_zero_com_ponto_final_falha_de_cast(tmp_path: Path) -> None:
         "2020-01-01 00:00:00.",
         "2020-01-01 10:30:00.",
         D(2020, 1, 1),
+    )
+
+
+# --- 4) sas2: DDMMMAA:HH:MM:SS (saeb 2021) ---------------------------------------------------
+
+DT = dt.datetime
+UTC = dt.timezone.utc
+
+CASOS_SAS2 = [
+    (
+        {"tipo": "timestamp", "formato": "sas2", "pivo_ano": 50},
+        [
+            ("16NOV21:09:17:16", DT(2021, 11, 16, 9, 17, 16)),  # amostra real do saeb 2021
+            ("10NOV21:08:22:51", DT(2021, 11, 10, 8, 22, 51)),
+            ("09DEC21:10:44:41", DT(2021, 12, 9, 10, 44, 41)),
+            ("02JUN21:10:15:00", DT(2021, 6, 2, 10, 15, 0)),
+            ("2JUN21:10:15:00", DT(2021, 6, 2, 10, 15, 0)),  # um dígito no dia
+            ("02jun21:10:15:00", DT(2021, 6, 2, 10, 15, 0)),  # qualquer caixa
+            ("21Dez21:23:59:59", DT(2021, 12, 21, 23, 59, 59)),  # mês em português
+            ("05MAI21:00:00:00", DT(2021, 5, 5)),
+            ("05MAY21:00:00:00", DT(2021, 5, 5)),  # ... e em inglês
+            ("02JUN21:10:15:00.5", DT(2021, 6, 2, 10, 15, 0, 500000)),
+            ("29FEB20:12:00:00", DT(2020, 2, 29, 12)),
+            ("01JAN04:00:00:00", DT(2004, 1, 1)),  # abaixo do pivô: 20aa
+            ("01JAN49:00:00:00", DT(2049, 1, 1)),
+            ("01JAN50:00:00:00", DT(1950, 1, 1)),  # a partir do pivô: 19aa
+            ("  02JUN21:10:15:00  ", DT(2021, 6, 2, 10, 15, 0)),
+            ("02JUN2021:10:15:00", None),  # ano de quatro dígitos é do `sas`
+            ("02JUN21", None),  # sem a hora
+            ("02JUN21:10:15", None),  # sem os segundos
+            ("02JUN21:24:00:00", None),
+            ("02JUN21:10:60:00", None),
+            ("02JUN21:10:15:60", None),
+            ("31FEB21:10:15:00", None),
+            ("31APR21:10:15:00", None),
+            ("32JUN21:10:15:00", None),
+            ("02XXX21:10:15:00", None),
+            ("02JUNHO21:10:15:00", None),
+            ("02JUN21:10:15:00Z", None),  # sem deslocamento de fuso
+            ("02/06/21 10:15:00", None),
+            ("", None),
+        ],
+    ),
+    (
+        {"tipo": "timestamp", "formato": "sas2", "pivo_ano": 20},
+        [
+            ("01JAN19:00:00:00", DT(2019, 1, 1)),
+            ("01JAN20:00:00:00", DT(1920, 1, 1)),
+        ],
+    ),
+    (
+        {"tipo": "timestamp_utc", "formato": "sas2", "pivo_ano": 50},
+        [
+            ("16NOV21:09:17:16", DT(2021, 11, 16, 9, 17, 16, tzinfo=UTC)),
+            ("16NOV21:09:17:16-03:00", None),
+            ("16NOV21:25:17:16", None),
+        ],
+    ),
+    (
+        # lista: o formato de quatro dígitos e o de dois convivem sem se sobrepor
+        {"tipo": "timestamp", "formato": ["sas", "sas2"], "pivo_ano": 50},
+        [
+            ("15JAN2020:13:45:30", DT(2020, 1, 15, 13, 45, 30)),
+            ("15JAN20:13:45:31", DT(2020, 1, 15, 13, 45, 31)),
+            ("15JAN202:13:45:30", None),
+        ],
+    ),
+]
+
+
+@pytest.mark.parametrize("kw,pares", CASOS_SAS2, ids=[_id(c) for c in CASOS_SAS2])
+def test_sas2_duckdb_e_polars(kw: dict[str, Any], pares: list) -> None:
+    _confere(_field(**kw), pares)
+
+
+def test_sas2_exige_pivo_ano_e_so_vale_para_instante() -> None:
+    _invalido(_toml("timestamp", 'formato = "sas2"'), "pivo_ano")
+    _invalido(_toml("timestamp_utc", 'formato = ["sas", "sas2"]'), "pivo_ano")
+    _invalido(_toml("date", 'formato = "sas2"\npivo_ano = 50'), "sas2")
+    c = DataContract.from_toml(_toml("timestamp", 'formato = "sas2"\npivo_ano = 50'))
+    assert DataContract.from_toml(c.to_toml()).sha256() == c.sha256()
+
+
+def test_sas2_falha_de_cast(tmp_path: Path) -> None:
+    _falha_de_cast(
+        tmp_path,
+        "timestamp",
+        'formato = "sas2"\npivo_ano = 50',
+        "16NOV21:09:17:16",
+        "31FEB21:09:17:16",
+        DT(2021, 11, 16, 9, 17, 16),
     )

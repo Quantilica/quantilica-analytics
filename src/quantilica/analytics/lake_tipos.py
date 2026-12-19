@@ -79,7 +79,11 @@ never a guess):
   required, no offset) reads the SAS datetime with the same hour, minute and second
   limits. ``dmy_opt_hms`` (``15/01/2020`` or ``15/01/2020 13:45:30``),
   ``dmy_opt_hms_hifen`` (``15-01-2020`` or ``15-01-2020 13:45:30``),
-  ``ymd_opt_hms`` (``2024-01-15`` or ``2024-01-15 13:45:30``), ``dmy_mmm2_opt``
+  ``sas2`` (``02JUN21:10:15:00``, SAS ``DATETIME`` with a two-digit year: day,
+  three-letter month in Portuguese or English in any case, two-digit year, then
+  ``:HH:MM:SS`` with the seconds required and a fraction of up to 6 digits;
+  the column must declare ``pivo_ano``, below it the year is 20aa and from it 19aa,
+  and no offset is allowed), ``ymd_opt_hms`` (``2024-01-15`` or ``2024-01-15 13:45:30``), ``dmy_mmm2_opt``
   (``01/mar/12`` or ``01-mar-12 13:45:30``: the ``dmy_mmm2`` date, with its year
   pivot, and an optional `` HH:MM:SS``, no offset) and ``sas_opt``
   (``15JAN2020`` or ``15JAN2020:13:45:30``) make the time optional (a date alone is
@@ -548,6 +552,8 @@ _DATE_RX: dict[str, tuple[str, tuple[int, int, int | None]]] = {
 # case) and four-digit year, with no separator (``15JAN2020``).
 _SAS_MONTHS = "|".join(_MONTHS)
 _SAS_DATE = rf"(?i)^([0-9]{{1,2}})({_SAS_MONTHS})({_YEAR})"
+# ``02JUN21``: the same with a two-digit year (the pivot is the column's).
+_SAS_DATE2 = rf"(?i)^([0-9]{{1,2}})({_SAS_MONTHS})([0-9]{{2}})"
 _DATE_RX["sas_zero"] = (_SAS_DATE + r"(?::00:00:00(?:\.0+)?)?$", (3, 2, 1))
 # ``01/mar/12``: two-digit year, pivot 50 (00-49 -> 2000-2049, 50-99 -> 1950-1999).
 _DATE_RX["dmy_mmm2"] = (
@@ -563,7 +569,7 @@ _YEAR_PIVOT = "50"  # default pivot of the formats that never asked for one
 # Formats whose year has two digits (the pivot decides the century), for dates and
 # for instants.
 _YEAR2_DATE = ("dmy_mmm2", "dmy2")
-_YEAR2_TS = ("dmy_mmm2_opt",)
+_YEAR2_TS = ("dmy_mmm2_opt", "sas2")
 
 
 def _pivot(f: Field) -> str:
@@ -586,6 +592,7 @@ _TS_DATE_X = {
     "dmy_opt_hms_hifen": rf"^([0-9]{{1,2}})-([0-9]{{1,2}})-({_YEAR})",
     "dmy_mmm2_opt": _DMY_MMM2_DATE,
     "sas": _SAS_DATE,
+    "sas2": _SAS_DATE2,
     "sas_opt": _SAS_DATE,
     "ymd_opt_hms": rf"^({_YEAR})-([0-9]{{1,2}})-([0-9]{{1,2}})",
     "dmy_opt_hms": rf"^([0-9]{{1,2}})/([0-9]{{1,2}})/({_YEAR})",
@@ -614,6 +621,7 @@ _TS_RX = {
         (3, 2, 1),
     ),
     "sas_opt": (_SAS_DATE + rf"(?:{_SAS_TIME})?$", (3, 2, 1)),
+    "sas2": (_SAS_DATE2 + rf"{_SAS_TIME}$", (3, 2, 1)),
     "ymd_opt_hms": (
         rf"^({_YEAR})-([0-9]{{1,2}})-([0-9]{{1,2}})(?:[T ]{_TS_TIME_BODY})?$",
         (1, 2, 3),
@@ -644,7 +652,7 @@ _TS_OPTIONAL = (
     "dmy_mmm2_opt",
 )
 # Instant formats whose month is a word, and the one whose year has two digits.
-_TS_WORD_MONTH = ("sas", "sas_opt", "dmy_mmm2_opt")
+_TS_WORD_MONTH = ("sas", "sas2", "sas_opt", "dmy_mmm2_opt")
 
 
 # time of day (``time`` columns): groups hour, minute, second, fraction
@@ -661,7 +669,7 @@ def _time_formats(fmt: str) -> list[str]:
 def _ts_time_x(fmt: str) -> str:
     if fmt == "dmy_mmm2_opt":
         return _TS_TIME_X_DMM2
-    return _TS_TIME_X_SAS if fmt in ("sas", "sas_opt") else _TS_TIME_X
+    return _TS_TIME_X_SAS if fmt in ("sas", "sas2", "sas_opt") else _TS_TIME_X
 
 
 _WORD_MONTH = ("mmm-aaaa", "sas_zero", "dmy_mmm2")  # formats whose month is a word
