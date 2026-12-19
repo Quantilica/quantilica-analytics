@@ -236,6 +236,35 @@ def check_reserved_dtype(name: str, source: str, dtype: Any) -> None:
         )
 
 
+def _pick_candidate(
+    contract: DataContract,
+    source: str,
+    candidates: list[tuple[Field, list[str]]],
+) -> Field:
+    """Choose among columns whose synonyms fold to the same key as ``source``.
+
+    The exact name (punctuation and case kept) wins, then the name that differs
+    only in case. A header that matches none exactly (``Q-6-7`` for ``Q67`` and
+    ``Q6_7``) is ambiguous: an error that lists the candidates.
+    """
+    for same in (
+        lambda s: s == source,
+        lambda s: s.casefold() == source.casefold(),
+    ):
+        hits = [f for f, names in candidates if any(same(n) for n in names)]
+        if len(hits) == 1:
+            return hits[0]
+    listed = "; ".join(
+        f"{f.name!r} (declara {', '.join(repr(n) for n in names)})"
+        for f, names in candidates
+    )
+    raise TiposError(
+        f"o cabeçalho {source!r} da fonte casa, ignorando a pontuação, com mais de "
+        f"uma coluna do contrato {contract.dataset_id!r}: {listed}; escreva o nome "
+        "exato de uma delas"
+    )
+
+
 def match_columns(
     contract: DataContract,
     source_names: Sequence[str],
@@ -246,25 +275,49 @@ def match_columns(
 
     Raises:
         TiposError: A source column is not declared (``colunas_extras="erro"``),
-            two source columns match one contract column, or a column declared
+            two source columns match one contract column, a source column matches,
+            ignoring punctuation, the synonyms of more than one contract column
+            without being the exact name of one of them, or a column declared
             ``obrigatoria`` is absent. A reserved column (``Match.reserved``) is
             never an error.
+
+    The match ignores case, accents, spaces and punctuation, except when two
+    columns declare synonyms that differ only in punctuation or accents (``Q67`` and
+    ``Q6_7``): then the exact name wins, then the name that differs only in case.
     """
     # A synonym declared in ``nome_na_fonte`` outranks the own name of another column
     # (``CNPJ`` is the declared name of ``cnpj_basico`` even if ``cnpj`` exists); the
     # own name is a synonym of its column only. ``check_definition`` rules out two
-    # columns claiming the same declared synonym or the same own name.
-    index: dict[str, Field] = {}
+    # columns claiming the same own name or two declared synonyms that differ only
+    # in case. Two columns may declare synonyms that differ only in punctuation
+    # (``Q67`` and ``Q6_7``): a header that folds to both is told apart by
+    # :func:`_pick_candidate` (exact name first, then case only).
+    declared: dict[str, dict[str, tuple[Field, list[str]]]] = {}
+    own: dict[str, dict[str, tuple[Field, list[str]]]] = {}
     for f in contract.fields:
         for name in f.nome_na_fonte:
-            index.setdefault(fold_name(name), f)
+            declared.setdefault(fold_name(name), {}).setdefault(f.name, (f, []))[
+                1
+            ].append(name)
     for f in contract.fields:
-        index.setdefault(fold_name(f.name), f)
+        own.setdefault(fold_name(f.name), {}).setdefault(f.name, (f, []))[1].append(
+            f.name
+        )
+
+    def lookup(source: str) -> Field | None:
+        key = fold_name(source)
+        found_by = declared.get(key) or own.get(key)
+        if not found_by:
+            return None
+        if len(found_by) == 1:
+            return next(iter(found_by.values()))[0]
+        return _pick_candidate(contract, source, list(found_by.values()))
+
     found: dict[str, str] = {}  # contract name -> source name
     extras: list[str] = []
     reserved: list[tuple[str, str]] = []
     for source in source_names:
-        f = index.get(fold_name(source))
+        f = lookup(source)
         if f is None:
             # A reserved column is the engine's own (geometry, bbox, origin): the
             # contract does not declare it and it is never converted to text.

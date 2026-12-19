@@ -7,6 +7,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+### Adicionado
+
+- **Cabeçalhos da fonte que só diferem na pontuação (`Q67` e `Q6_7`) no mesmo arquivo.** Duas colunas do contrato podem declarar `nome_na_fonte` que dobram igual (ignorando caixa, acento e pontuação), desde que cada uma os declare explicitamente e os textos sejam distintos mesmo ignorando só a caixa: `check_definition` deixa de recusar `["Q67"]` numa coluna e `["Q6_7"]` em outra. No casamento (`match_columns`, que serve `write_duckdb`, `write_polars`, `write_member` e `conform_polars`), um cabeçalho que dobra para mais de uma coluna vai para a que declara o nome **exato** (com pontuação e caixa) e, não havendo, para a que só difere na caixa; um cabeçalho que só casa pelo dobrado (`Q-6-7`) com mais de uma candidata é `TiposError`/`LakeError` que lista as colunas candidatas e os nomes que declaram. Com uma única candidata o casamento é o de antes (ignora pontuação), inclusive a precedência do sinônimo declarado de outra coluna sobre o nome da própria coluna; uma coluna que declara os dois nomes continua sendo uma só (os dois cabeçalhos no mesmo arquivo seguem sendo erro). Dois nomes de coluna que só diferem na pontuação, o mesmo sinônimo em duas colunas ou sinônimos que só diferem na caixa continuam sendo erro de definição. Nenhum contrato válido antes muda de resultado nem de `sha256`.
+
 ## [0.23.0] - 2026-12-18
 
 ### Alterado

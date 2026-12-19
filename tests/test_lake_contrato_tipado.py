@@ -179,7 +179,7 @@ def test_contrato_duplicados_e_sinonimos_em_conflito() -> None:
     conflito = (
         base
         + '[[coluna]]\nnome="a"\nnome_na_fonte=["UF"]\ntipo="string"\n'
-        + '[[coluna]]\nnome="b"\nnome_na_fonte=["u.f."]\ntipo="string"\n'
+        + '[[coluna]]\nnome="b"\nnome_na_fonte=["uf"]\ntipo="string"\n'
     )
     with pytest.raises(ContratoInvalido, match="também casa"):
         DataContract.from_toml(conflito)

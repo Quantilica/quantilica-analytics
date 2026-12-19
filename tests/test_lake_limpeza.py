@@ -486,7 +486,7 @@ def test_dois_nomes_na_fonte_iguais_ou_dois_nomes_iguais_seguem_em_conflito() ->
     declarados = (
         base
         + '[[coluna]]\nnome = "a"\nnome_na_fonte = ["CNPJ"]\ntipo = "string"\n'
-        + '[[coluna]]\nnome = "b"\nnome_na_fonte = ["c.n.p.j"]\ntipo = "string"\n'
+        + '[[coluna]]\nnome = "b"\nnome_na_fonte = ["cnpj"]\ntipo = "string"\n'
     )
     with pytest.raises(ContratoInvalido, match="também casa"):
         DataContract.from_toml(declarados)

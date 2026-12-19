@@ -247,6 +247,10 @@ class Field:
     Attributes:
         nome_na_fonte (tuple[str, ...]): Synonyms of the column in the source,
             one per era; matched ignoring case, accents, spaces and punctuation.
+            Two columns may declare synonyms that differ only in punctuation or
+            accents (``Q67`` and ``Q6_7``): a header that is exactly one of them
+            (then, differing only in case) goes to its column; one that matches
+            only ignoring punctuation (``Q-6-7``) is an error.
         tipo (str | None): The TOML type (``"date"``, ``"decimal(18,2)"``...).
         formato (str | tuple[str, ...] | None): Parser of a ``date``/``timestamp``
             column: one name or several, tried in order (the first that
@@ -366,7 +370,9 @@ class DataContract:
 
         Names (``^[a-z][a-z0-9_]*$``, at most 63), allowed types, mandatory
         ``formato`` for ``date``/``timestamp``, ``verdadeiro``/``falso`` for
-        ``bool``, duplicated names and synonyms that two columns share.
+        ``bool``, duplicated names and synonyms that two columns share (the same
+        text, or texts that differ only in case; synonyms that differ in punctuation
+        or accents, such as ``Q67`` and ``Q6_7``, are allowed).
 
         Raises:
             ContratoInvalido: With every problem found, one per line.
@@ -383,11 +389,13 @@ class DataContract:
             )
         if not 0 <= self.max_invalid_frac <= 1:
             problems.append("[dataset] max_invalid_frac deve ficar entre 0 e 1")
-        # folded name -> column, for the declared synonyms and for the own names. A
-        # column's own name is a synonym of that column only, and a synonym declared
-        # (``nome_na_fonte``) by another column takes precedence over it: two columns
-        # claiming the same declared synonym, or the same own name, are the conflict.
-        declared: dict[str, str] = {}
+        # Two columns may not claim the same own name (folded), and a column's own name
+        # is a synonym of that column only: a synonym declared (``nome_na_fonte``) by
+        # another column takes precedence over it. Two columns may declare synonyms
+        # that fold to the same key only when the strings differ beyond case
+        # (``Q67`` and ``Q6_7``); the match then prefers the exact name
+        # (:func:`~quantilica.analytics.lake_tipos.match_columns`).
+        declared: dict[str, list[tuple[str, str]]] = {}
         own: dict[str, str] = {}
         names: set[str] = set()
         for f in self.fields:
@@ -406,18 +414,31 @@ class DataContract:
                 problems.append(f"{where}: nome duplicado")
             names.add(f.name)
             problems.extend(f"{where}: {p}" for p in _field_problems(f))
-            for source, claims in [(f.name, own)] + [
-                (n, declared) for n in f.nome_na_fonte
+            for source, is_own in [(f.name, True)] + [
+                (n, False) for n in f.nome_na_fonte
             ]:
                 key = fold_name(source)
                 if not key:
                     problems.append(f"{where}: nome na fonte {source!r} vazio")
                     continue
-                owner = claims.setdefault(key, f.name)
-                if owner != f.name:
+                if is_own:
+                    owner = own.setdefault(key, f.name)
+                    clash = owner if owner != f.name else None
+                else:
+                    claims = declared.setdefault(key, [])
+                    clash = next(
+                        (
+                            o
+                            for o, text in claims
+                            if o != f.name and text.casefold() == source.casefold()
+                        ),
+                        None,
+                    )
+                    claims.append((f.name, source))
+                if clash is not None:
                     problems.append(
                         f"{where}: o nome na fonte {source!r} também casa com "
-                        f"a coluna {owner!r}"
+                        f"a coluna {clash!r}"
                     )
         if problems:
             raise ContratoInvalido(
