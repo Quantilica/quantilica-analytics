@@ -115,6 +115,23 @@ never a guess):
   separator; ``730`` with the zero lost and ``2400`` are failures) and ``hh``
   (``13``: exactly two digits, the hour on the dot, ``13:00:00``); hour up to 23 (``24:00:00`` is a failure), minute and
   second up to 59. A list of formats works as for dates.
+* ``float64`` with ``formato = "dms_lat"`` or ``"dms_lon"``: a coordinate written in
+  degrees, minutes and seconds, read as decimal degrees (WGS84, south and west
+  negative): ``23°32'51"S`` is -23.5475, ``053°45'17,1"W`` is -53.754750 and
+  ``-23 32 51.2`` is -23.54755...; see :func:`_dms_rx` for the grammar. Degrees,
+  minutes and seconds are all required (``23°32'S`` and the compact ``233251`` are
+  failures), minutes and seconds are below 60, the seconds take a point or a comma
+  as decimal separator, the marks may be ``° ' "`` (also ``º ′ ’ ″ ”`` and two
+  apostrophes for the seconds) or just blanks, and the hemisphere is a letter (``N``
+  ``S`` for ``dms_lat``; ``E`` ``W`` ``L`` ``O`` for ``dms_lon``, any case, before
+  the degrees or after the seconds, also between the seconds and their quote:
+  ``10°27'53S"``) **or** a sign, exactly one of the two: a value with neither
+  (``23°32'51"``), with both or with the wrong kind of letter is a failure, so a
+  swapped latitude/longitude column is found. The result must be within +-90
+  (``dms_lat``) or +-180 (``dms_lon``) degrees. ``separador_decimal`` and
+  ``remover_prefixo``/``remover_sufixo`` do not combine with it. The value is not
+  rounded: ``(deg * 3600 + min * 60 + sec) / 3600``, one division of an exact sum of
+  seconds (``23°32'51"S`` is exactly -23.5475), in this order, in both engines.
 * ``bool``: the values of ``verdadeiro``/``falso`` (case-insensitive).
 * sentinels: for every type but ``string`` the text is trimmed first; empty text
   and the declared ``sentinelas`` (exact match) become null. A ``string`` column
@@ -668,6 +685,36 @@ _TIME_RX = {
 }
 
 
+# --- coordinates in degrees, minutes and seconds (``float64``, ``dms_lat``/``dms_lon``)
+
+_BL = "[ \t\u00a0]"  # a blank inside a coordinate
+_DEG_MARK = "[°º˚]"
+_MIN_MARK = "['′’]"
+_SEC_MARK = "(?:\"|″|”|''|′′|’’)"
+_DMS_NEGATIVE = ("S", "W", "O")  # south, west (``O``: oeste)
+_DMS_LETTERS = {"dms_lat": "NS", "dms_lon": "EWLO"}
+_DMS_LIMIT = {"dms_lat": 90.0, "dms_lon": 180.0}
+
+
+def _dms_rx(fmt: str) -> str:
+    """Regex of a coordinate in degrees, minutes and seconds.
+
+    Groups: 1 sign, 2 hemisphere letter before the degrees, 3 degrees (1 to 3
+    digits), 4 minutes (1 or 2 digits), 5 seconds (1 or 2 digits and an optional
+    fraction with a point or a comma), 6 and 7 hemisphere letter after the seconds
+    (6: ``51"S``, 7: ``51S"``). Degrees and minutes need their mark or a blank, so
+    the compact ``233251`` is never read; the quote of the seconds is optional and
+    comes before or after the letter, never both.
+    """
+    letter = f"([{_DMS_LETTERS[fmt]}])"
+    return (
+        rf"(?i)^([+-])?{_BL}*{letter}?{_BL}*([0-9]{{1,3}})(?:{_DEG_MARK}{_BL}*|{_BL}+)"
+        rf"([0-9]{{1,2}})(?:{_MIN_MARK}{_BL}*|{_BL}+)([0-9]{{1,2}}(?:[.,][0-9]{{1,9}})?)"
+        rf"(?:{_BL}*{_SEC_MARK}{_BL}*{letter}?|{_BL}*{letter}{_BL}*(?:{_SEC_MARK})?)?"
+        rf"{_BL}*$"
+    )
+
+
 def _time_formats(fmt: str) -> list[str]:
     return ["hms", "hm"] if fmt == "hms_ou_hm" else [fmt]
 
@@ -906,6 +953,31 @@ def _sql_time(f: Field, c: str) -> str:
     return "CASE " + " ".join(whens) + " END"
 
 
+def _sql_dms(f: Field, c: str) -> str:
+    """Decimal degrees of a coordinate in degrees, minutes and seconds."""
+    fmt = formatos_de(f)[0]
+    rx = _dms_rx(fmt)
+
+    def g(n: int) -> str:
+        return f"regexp_extract({c}, {_q(rx)}, {n})"
+
+    letter = f"upper(COALESCE(NULLIF({g(2)}, ''), NULLIF({g(6)}, ''), {g(7)}))"
+    marks = (  # exactly one of: sign, letter before, letter after
+        f"(CASE WHEN {g(1)} <> '' THEN 1 ELSE 0 END + CASE WHEN {g(2)} <> '' THEN 1 "
+        f"ELSE 0 END + CASE WHEN {g(6)} || {g(7)} <> '' THEN 1 ELSE 0 END)"
+    )
+    mins = f"TRY_CAST({g(4)} AS DOUBLE)"
+    secs = f"TRY_CAST(replace({g(5)}, ',', '.') AS DOUBLE)"
+    deg = f"TRY_CAST({g(3)} AS DOUBLE)"
+    value = f"(({deg} * 3600.0 + {mins} * 60.0 + {secs}) / 3600.0)"
+    negative = f"({g(1)} = '-' OR {letter} IN ({_sql_in(_DMS_NEGATIVE)}))"
+    return (
+        f"CASE WHEN regexp_matches({c}, {_q(rx)}) AND {marks} = 1 AND {mins} < 60 "
+        f"AND {secs} < 60 AND {value} <= {_DMS_LIMIT[fmt]} THEN "
+        f"CASE WHEN {negative} AND {value} > 0 THEN -{value} ELSE {value} END END"
+    )
+
+
 def _sql_digits(f: Field, c: str) -> str:
     """``limpeza`` ``digitos`` or ``alfanumerico``: the code, padded to ``tamanho``.
 
@@ -954,6 +1026,8 @@ def sql_parse(f: Field, c: str) -> str:
         return _sql_time(f, c)
     if tipo in ("timestamp", "timestamp_utc"):
         return _sql_timestamp(f, c)
+    if tipo == "float64" and f.formato is not None:
+        return _sql_dms(f, c)
     norm = _sql_rules(c, _rules_for(f))
     if tipo == "float64":
         value = f"TRY_CAST({norm} AS DOUBLE)"
@@ -1239,6 +1313,40 @@ def _pl_time(f: Field, c: pl.Expr) -> pl.Expr:
     return chain.otherwise(None)
 
 
+def _pl_dms(f: Field, c: pl.Expr) -> pl.Expr:
+    """Twin of :func:`_sql_dms`."""
+    fmt = formatos_de(f)[0]
+    rx = _dms_rx(fmt)
+
+    def g(n: int) -> pl.Expr:
+        return c.str.extract(rx, n).fill_null("")
+
+    letter = (
+        pl.when(g(2) != "").then(g(2)).when(g(6) != "").then(g(6)).otherwise(g(7))
+    ).str.to_uppercase()
+    marks = (
+        (g(1) != "").cast(pl.Int8)
+        + (g(2) != "").cast(pl.Int8)
+        + ((g(6) + g(7)) != "").cast(pl.Int8)
+    )
+    mins = g(4).cast(pl.Float64, strict=False)
+    secs = g(5).str.replace(",", ".", literal=True).cast(pl.Float64, strict=False)
+    deg = g(3).cast(pl.Float64, strict=False)
+    total = deg * 3600.0 + mins * 60.0 + secs
+    # Polars divides by a scalar as a multiplication by its reciprocal (1 ulp off the
+    # correctly rounded quotient that DuckDB gives); a divisor that is a column of
+    # 3600.0 forces the true division, so both engines write the same double.
+    value = total / (total * 0.0 + 3600.0)
+    negative = (g(1) == "-") | letter.is_in(list(_DMS_NEGATIVE))
+    ok = c.str.contains(rx) & (marks == 1) & (mins < 60) & (secs < 60)
+    ok = ok & (value <= _DMS_LIMIT[fmt])
+    return (
+        pl.when(ok)
+        .then(pl.when(negative & (value > 0)).then(-value).otherwise(value))
+        .otherwise(None)
+    )
+
+
 def _pl_digits(f: Field, c: pl.Expr) -> pl.Expr:
     """Polars twin of :func:`_sql_digits`."""
     alnum = f.limpeza == "alfanumerico"
@@ -1289,6 +1397,8 @@ def polars_parse(f: Field, c: pl.Expr, *, exponent: bool = True) -> pl.Expr:
         return _pl_time(f, c)
     if tipo in ("timestamp", "timestamp_utc"):
         return _pl_timestamp(f, c)
+    if tipo == "float64" and f.formato is not None:
+        return _pl_dms(f, c)
     norm = _pl_norm(f, c)
     if tipo == "float64":
         value = norm.cast(pl.Float64, strict=False)
@@ -1415,6 +1525,7 @@ def check_failures(
             hint = micro or (
                 f"; {AMBIGUOUS_HINT}"
                 if f.separador_decimal is None
+                and f.formato is None
                 and (
                     f.tipo in ("int32", "int64", "float64")
                     or cast(str, f.tipo).startswith("decimal")

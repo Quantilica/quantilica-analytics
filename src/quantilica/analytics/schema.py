@@ -34,7 +34,9 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
                          # A list ("formato = [...]") is tried in order: the
                          # first that recognises the text wins; formats
                          # should be mutually exclusive;
-                         # time: hms|hm|hms_ou_hm|hhmm (0730)|hh (13)
+                         # time: hms|hm|hms_ou_hm|hhmm (0730)|hh (13);
+                         # float64: dms_lat|dms_lon (23°32'51"S, degrees,
+                         # minutes and seconds -> decimal degrees)
     sentinelas = ["-"]   # become null (empty text always does)
     verdadeiro = ["S"]   # bool only
     falso = ["N"]
@@ -147,6 +149,7 @@ CODE_CLEANINGS = ("digitos", "alfanumerico")
 MAX_DIGITS_SIZE = 64
 MAX_DECORATIONS = 16  # literals per remover_prefixo / remover_sufixo
 MAX_DECORATION_LEN = 32  # characters per literal
+COORD_FORMATS = ("dms_lat", "dms_lon")  # float64: degrees, minutes and seconds
 PIVOT_FORMATS = ("dmy2", "dmy_mmm2", "dmy_mmm2_opt", "sas2")  # two-digit year
 PIVOT_REQUIRED = ("dmy2", "sas2")  # the others have a default pivot (50)
 TIMESTAMP_FORMATS = (
@@ -783,8 +786,28 @@ def _field_problems(f: Field) -> list[str]:
             dup = sorted({x for x in fmts if fmts.count(x) > 1})
             if dup:
                 problems.append(f"formato repetido na lista: {', '.join(dup)}")
+    elif tipo == "float64" and f.formato is not None:
+        fmts = formatos_de(f)
+        if len(fmts) != 1 or fmts[0] not in COORD_FORMATS:
+            problems.append(
+                f"float64 só aceita formato {' ou '.join(COORD_FORMATS)} (coordenada "
+                f"em graus, minutos e segundos), com um único formato (veio {fmts!r})"
+            )
+        elif f.separador_decimal is not None:
+            problems.append(
+                f"formato {fmts[0]} não combina com separador_decimal: os segundos "
+                "aceitam ponto ou vírgula"
+            )
+        elif f.remover_prefixo or f.remover_sufixo:
+            problems.append(
+                f"formato {fmts[0]} não combina com remover_prefixo/remover_sufixo: "
+                "o hemisfério e as marcas já fazem parte da coordenada"
+            )
     elif f.formato is not None:
-        problems.append("formato só vale para date, timestamp e time")
+        problems.append(
+            "formato só vale para date, timestamp, time e float64 "
+            f"({', '.join(COORD_FORMATS)})"
+        )
     problems.extend(_pivot_problems(f, tipo))
     if tipo == "bool":
         if not f.verdadeiro or not f.falso:

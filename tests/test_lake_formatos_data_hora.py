@@ -92,19 +92,31 @@ def _toml(tipo: str, extra: str = "") -> str:
 def _csv(tmp_path: Path, bons: str, ruins: str, n_bons: int, n_ruins: int) -> Path:
     path = tmp_path / "raw" / "a.csv"
     path.parent.mkdir(parents=True, exist_ok=True)
+    def cel(v: str) -> str:  # CSV de verdade: aspas dentro do valor dobram
+        return '"' + v.replace('"', '""') + '"' if '"' in v else v
+
     path.write_text(
-        "Valor\n" + (bons + "\n") * n_bons + (ruins + "\n") * n_ruins, encoding="utf-8"
+        "Valor\n" + (cel(bons) + "\n") * n_bons + (cel(ruins) + "\n") * n_ruins,
+        encoding="utf-8",
     )
     return path
 
 
 def _falha_de_cast(
-    tmp_path: Path, tipo: str, extra: str, bom: str, ruim: str, valor_bom: Any
+    tmp_path: Path,
+    tipo: str,
+    extra: str,
+    bom: str,
+    ruim: str,
+    valor_bom: Any,
+    quote: str | None = None,
 ) -> None:
     """1 ruim em 2001 conta em ``cast_nulls``; 10 derrubam; os motores concordam."""
     contract = DataContract.from_toml(_toml(tipo, extra))
     raw = _csv(tmp_path, bom, ruim, 2000, 1)
-    d = _writer(tmp_path / "l1").write_duckdb(raw, partitions=PARTS, contract=contract)
+    d = _writer(tmp_path / "l1").write_duckdb(
+        raw, partitions=PARTS, contract=contract, quote=quote
+    )
     assert d.cast_nulls == {"valor": 1}
     tabela = pq.read_table(d.outputs[0])
     assert tabela["valor"].null_count == 1
@@ -121,7 +133,7 @@ def _falha_de_cast(
     muitas = _csv(tmp_path / "m", bom, ruim, 2000, 10)
     with pytest.raises(LakeError) as err:
         _writer(tmp_path / "l3").write_duckdb(
-            muitas, partitions=PARTS, contract=contract
+            muitas, partitions=PARTS, contract=contract, quote=quote
         )
     assert "10 de 2010" in str(err.value) and ruim in str(err.value)
     quadro = pl.read_csv(muitas, separator=";", infer_schema=False)
@@ -564,3 +576,178 @@ def test_hhmm_e_hh_no_contrato() -> None:
 
 def test_hhmm_falha_de_cast(tmp_path: Path) -> None:
     _falha_de_cast(tmp_path, "time", 'formato = "hhmm"', "0730", "2460", T(7, 30))
+
+
+# --- 6) coordenadas em graus, minutos e segundos (dms_lat, dms_lon) --------------------------
+
+
+def _dms(d: float, m: float, s: float, negativo: bool = False) -> float:
+    """O valor esperado: a mesma conta dos motores, ``(d*3600 + m*60 + s) / 3600``."""
+    v = (d * 3600.0 + m * 60.0 + s) / 3600.0
+    return -v if negativo and v > 0 else v
+
+
+def _confere_dms(f: Field, pares: list[tuple[str, float | None]]) -> None:
+    sql, pol = _por_motor(f, [p[0] for p in pares])
+    assert sql == pol, "os motores divergem"  # exatamente iguais, bit a bit
+    for (texto, esperado), got in zip(pares, sql, strict=True):
+        if esperado is None:
+            assert got is None, texto
+        else:
+            assert got == pytest.approx(esperado, abs=1e-12), texto
+
+
+LAT = [
+    # formas reais do aeródromo e do heliponto da ANAC
+    ("24°52'53,8\"S", _dms(24, 52, 53.8, True)),
+    ("23°10'32\"S", _dms(23, 10, 32, True)),
+    ("03°09'39,0\"N", _dms(3, 9, 39.0)),
+    ("02°47'40,94\"N", _dms(2, 47, 40.94)),
+    ("10°27'53S\"", _dms(10, 27, 53, True)),  # a letra antes das aspas
+    ("02°04'22N\"", _dms(2, 4, 22)),
+    # outras grafias
+    ("23°32'51\"S", -23.5475),
+    ("23°32'51\"s", -23.5475),  # qualquer caixa
+    ("23°32'51S", -23.5475),  # sem as aspas dos segundos
+    ("23°32'51 S", -23.5475),
+    ("23° 32' 51\" S", -23.5475),
+    ("23º32′51″S", -23.5475),  # ordinal, primos e aspas tipográficas
+    ("23˚32’51”S", -23.5475),
+    ("23°32'51''S", -23.5475),  # duas apóstrofes
+    ("23°32'51.2\"S", _dms(23, 32, 51.2, True)),
+    ("23°32'51,25\"S", _dms(23, 32, 51.25, True)),
+    ("S 23°32'51\"", -23.5475),  # letra antes dos graus
+    ("S23 32 51", -23.5475),
+    ("23 32 51 S", -23.5475),  # só espaços
+    ("23   32\t51S", -23.5475),
+    ("-23 32 51.2", _dms(23, 32, 51.2, True)),  # sinal em vez de letra
+    ("-23°32'51\"", -23.5475),
+    ("+23 32 51", 23.5475),
+    ("N 3 9 39", _dms(3, 9, 39)),
+    ("0°0'0\"S", 0.0),
+    ("00 00 00 N", 0.0),
+    ("-0 0 0", 0.0),
+    ("90°00'00\"S", -90.0),
+    ("90°00'00\"N", 90.0),
+    ("89°59'59,999999\"N", _dms(89, 59, 59.999999)),
+    # falhas
+    ("90°00'01\"S", None),  # além de 90 graus
+    ("90 0 0.5 N", None),
+    ("91°00'00\"N", None),
+    ("23°60'00\"S", None),  # minutos 60
+    ("23°32'60\"S", None),  # segundos 60
+    ("23°32'59,99\"S", _dms(23, 32, 59.99, True)),
+    ("23°32'51\"", None),  # sem hemisfério nem sinal: não se adivinha
+    ("23 32 51", None),
+    ("-23°32'51\"S", None),  # sinal e letra juntos
+    ("-S 23 32 51", None),
+    ("S23°32'51\"N", None),  # duas letras
+    ("S 23 32 51 S", None),
+    ("23°32'51\"E", None),  # letra de longitude em latitude
+    ("23°32'51\"W", None),
+    ("23°32'51\"X", None),
+    ("23°32'S", None),  # sem os segundos
+    ("23°S", None),
+    ("233251S", None),  # compacto
+    ("23.5°S", None),  # graus decimais
+    ("-23.5475", None),
+    ("-23,5475", None),
+    ("23°32.85'S", None),  # minutos decimais
+    ("23°32'51.\"S", None),
+    ("23°32'51\"\"S", None),  # aspas repetidas
+    ("2332'51\"S", None),
+    ("1234°32'51\"S", None),  # quatro dígitos nos graus
+    ("23°321'51\"S", None),
+    ("23°32'511\"S", None),
+    ("23°32'51,\"S", None),
+    ("23°32'51,1234567890\"S", None),  # fração além de 9 dígitos
+    ("abc", None),
+    ("", None),
+    ("-", None),
+]
+LON = [
+    ("053°45'17,1\"W", _dms(53, 45, 17.1, True)),  # formas reais
+    ("002°04'42,0\"E", _dms(2, 4, 42.0)),
+    ("050°31'07W\"", _dms(50, 31, 7, True)),
+    ("047°53'15\"L", _dms(47, 53, 15)),  # leste, em português
+    ("047°53'15\"O", _dms(47, 53, 15, True)),  # oeste, em português
+    ("047°53'15\"o", _dms(47, 53, 15, True)),
+    ("O 47 53 15", _dms(47, 53, 15, True)),
+    ("W47 53 15", _dms(47, 53, 15, True)),
+    ("-47 53 15.5", _dms(47, 53, 15.5, True)),
+    ("+47 53 15", _dms(47, 53, 15)),
+    ("47 53 15 E", _dms(47, 53, 15)),
+    ("179°59'59\"E", _dms(179, 59, 59)),
+    ("180°00'00\"W", -180.0),
+    ("180°00'00\"E", 180.0),
+    ("180°00'01\"W", None),
+    ("181°00'00\"E", None),
+    ("047°53'15\"N", None),  # letra de latitude em longitude
+    ("047°53'15\"S", None),
+    ("047°53'15\"", None),
+    ("047°60'15\"W", None),
+    ("-047°53'15\"W", None),
+    ("047°53'15\"WW", None),
+]
+
+
+@pytest.mark.parametrize("fmt,pares", [("dms_lat", LAT), ("dms_lon", LON)])
+def test_dms_duckdb_e_polars(fmt: str, pares: list) -> None:
+    _confere_dms(_field("float64", formato=fmt), pares)
+
+
+def test_dms_aparo_e_sentinelas_antes_da_conversao() -> None:
+    f = _field("float64", formato="dms_lat", sentinelas=("S/I",))
+    _confere_dms(f, [("  23°32'51\"S  ", -23.5475), ("S/I", None), ("", None)])
+
+
+def test_dms_valores_que_ja_sao_numericos_nao_passam_pela_coordenada() -> None:
+    # um float64 que chega pronto no quadro Polars é só convertido
+    contract = DataContract.from_toml(_toml("float64", 'formato = "dms_lat"'))
+    out = lake_tipos.conform_polars(pl.DataFrame({"Valor": [1.5, -2.0]}), contract)
+    assert out.data["valor"].to_list() == [1.5, -2.0] and out.cast_nulls == {}
+
+
+def test_dms_no_contrato() -> None:
+    for fmt in ("dms_lat", "dms_lon"):
+        c = DataContract.from_toml(_toml("float64", f'formato = "{fmt}"'))
+        assert c.fields[0].formato == fmt
+        assert DataContract.from_toml(c.to_toml()).sha256() == c.sha256()
+    lat = DataContract.from_toml(_toml("float64", 'formato = "dms_lat"'))
+    lon = DataContract.from_toml(_toml("float64", 'formato = "dms_lon"'))
+    sem = DataContract.from_toml(_toml("float64", ""))
+    assert len({lat.sha256(), lon.sha256(), sem.sha256()}) == 3
+    # uma lista de um formato é o formato
+    um = DataContract.from_toml(_toml("float64", 'formato = ["dms_lat"]'))
+    assert um.sha256() == lat.sha256()
+
+
+@pytest.mark.parametrize(
+    "tipo,extra,msg",
+    [
+        ("float64", 'formato = "iso"', "float64 só aceita formato dms_lat ou dms_lon"),
+        ("float64", 'formato = "dms"', "float64 só aceita formato dms_lat ou dms_lon"),
+        ("float64", 'formato = ["dms_lat", "dms_lon"]', "um único formato"),
+        ("float64", 'formato = "dms_lat"\nseparador_decimal = ","', "separador_decimal"),
+        ("float64", 'formato = "dms_lat"\nremover_sufixo = ["%"]', "remover_prefixo"),
+        ("decimal(18,6)", 'formato = "dms_lat"', "formato só vale para"),
+        ("int32", 'formato = "dms_lat"', "formato só vale para"),
+        ("string", 'formato = "dms_lon"', "formato só vale para"),
+        ("date", 'formato = "dms_lat"', "dms_lat"),
+        ("timestamp", 'formato = "dms_lat"', "dms_lat"),
+        ("time", 'formato = "dms_lat"', "dms_lat"),
+    ],
+)
+def test_dms_definicao_invalida(tipo: str, extra: str, msg: str) -> None:
+    _invalido(_toml(tipo, extra), msg)
+
+
+def test_dms_falha_de_cast(tmp_path: Path) -> None:
+    _falha_de_cast(
+        tmp_path,
+        "float64",
+        'formato = "dms_lat"',
+        "23°32'51S",  # sem as aspas: um CSV com aspas no valor depende do dialeto
+        "93°32'51S",
+        -23.5475,
+    )
