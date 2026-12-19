@@ -25,6 +25,7 @@ from quantilica.analytics.lake import (
     META_MEMBERS,
     ORIGIN_COLUMN,
     GroupMember,
+    LakeError,
     LakeWriter,
     member_matches,
     scan_dataset,
@@ -211,7 +212,7 @@ def test_membro_novo_entra_no_perfil_e_os_mantidos_levam_o_period(
     assert perfil["linhas"] == [1, 1, 2]
 
 
-# --- recusa clara quando o core que lê é mais velho que o rodapé --------------------
+# --- o core que conhece a chave recusa uma versão do rodapé maior que a dele --------
 
 
 @com_perfil_de_periodo
@@ -411,3 +412,128 @@ def test_write_member_grava_o_period_e_o_member_matches_o_compara(
     # o mesmo: pulado
     res = w.write_member(pl.DataFrame({"v": [1, 2]}), src, period="2024-04", **kw)
     assert res.status == "skipped"
+
+
+# --- o grupo final tem period em todos os membros ou em nenhum ----------------------
+
+
+def _frame_v(n: int = 2) -> pl.DataFrame:
+    return pl.DataFrame({"v": list(range(n))})
+
+
+def _membros_simples(
+    tmp_path: Path, meses: list[str], period: bool, **mudou: str
+) -> list[GroupMember]:
+    return [
+        GroupMember(
+            _raw(tmp_path, f"m{m}.csv", mudou.get(f"m{m}", f"m{m}")),
+            _frame_v(),
+            period=f"2024-{m}" if period else None,
+        )
+        for m in meses
+    ]
+
+
+def test_write_member_com_period_em_arquivo_sem_period_e_recusado(
+    tmp_path: Path,
+) -> None:
+    """(a) Membros mantidos sem period + write_member com period: rodapé misto."""
+    lake = tmp_path / "lake"
+    w = _writer(lake)
+    w.write_group(
+        "ds_2024", _membros_simples(tmp_path, ["01", "02"], False), partitions=PARTS
+    )
+    antes = _path(lake).read_bytes()
+    with pytest.raises(LakeError, match="mix members with a period"):
+        w.write_member(
+            _frame_v(),
+            _raw(tmp_path, "m03.csv"),
+            group_key="ds_2024",
+            partitions=PARTS,
+            period="2024-03",
+        )
+    assert _path(lake).read_bytes() == antes
+
+
+def test_write_member_sem_period_em_arquivo_com_period_e_recusado(
+    tmp_path: Path,
+) -> None:
+    lake = tmp_path / "lake"
+    w = _writer(lake)
+    w.write_group(
+        "ds_2024",
+        _membros_simples(tmp_path, ["01", "02"], True),
+        partitions=PARTS,
+        member_stats=True,
+    )
+    with pytest.raises(LakeError, match="mix members with a period"):
+        w.write_member(
+            _frame_v(),
+            _raw(tmp_path, "m03.csv"),
+            group_key="ds_2024",
+            partitions=PARTS,
+        )
+
+
+def test_write_group_mantendo_membros_sem_period_e_recusado(tmp_path: Path) -> None:
+    lake = tmp_path / "lake"
+    w = _writer(lake)
+    w.write_group(
+        "ds_2024", _membros_simples(tmp_path, ["01", "02"], False), partitions=PARTS
+    )
+    # só o m03 vem agora, com period; m01 e m02 ficam (sem period): grupo misto
+    with pytest.raises(LakeError, match="mix members with a period"):
+        w.write_group(
+            "ds_2024",
+            _membros_simples(tmp_path, ["03"], True),
+            partitions=PARTS,
+            prune=False,
+        )
+    # com prune (o padrão) os ausentes saem: o grupo final é só o m03
+    res = w.write_group(
+        "ds_2024",
+        _membros_simples(tmp_path, ["03"], True),
+        partitions=PARTS,
+    )
+    assert res.status == "converted"
+    assert [e["period"] for e in _entries(_path(lake)).values()] == ["2024-03"]
+
+
+def test_period_none_contra_entrada_com_period_reescreve_todos(
+    tmp_path: Path,
+) -> None:
+    """(b) Passar period=None a membros que o têm no rodapé os deixa desatualizados."""
+    lake = tmp_path / "lake"
+    w = _writer(lake)
+    w.write_group(
+        "ds_2024", _membros_simples(tmp_path, ["01", "02"], True), partitions=PARTS
+    )
+    sem = _membros_simples(tmp_path, ["01", "02"], False, m02="outro")
+    assert not w.is_current_group("ds_2024", sem, partitions=PARTS)
+    res = w.write_group("ds_2024", sem, partitions=PARTS)
+    assert len(res.written) == 2 and not res.kept
+    entries = _entries(_path(lake))
+    assert all("period" not in e for e in entries.values())
+    assert META_MEMBER_PERIOD not in _footer(_path(lake))
+
+
+def test_write_member_period_grava_null_counts(tmp_path: Path) -> None:
+    """(c) O perfil mensal precisa dos null_counts que o write_member não gravava."""
+    lake = tmp_path / "lake"
+    w = _writer(lake)
+    for m, valores in (("01", [1, None, None]), ("02", [4, 5])):
+        w.write_member(
+            pl.DataFrame({"v": valores}, schema={"v": pl.Int64}),
+            _raw(tmp_path, f"m{m}.csv"),
+            group_key="ds_2024",
+            partitions=PARTS,
+            period=f"2024-{m}",
+        )
+    entries = _entries(_path(lake))
+    assert sorted((e["period"], e["null_counts"]["v"]) for e in entries.values()) == [
+        ("2024-01", 2),
+        ("2024-02", 0),
+    ]
+    if hasattr(lake_profile, "META_MEMBER_PERIOD"):
+        perfil = lake_profile.profile_from_lake(lake, "src", "ds").perfil
+        assert perfil["periodos"] == ["2024-01", "2024-02"]

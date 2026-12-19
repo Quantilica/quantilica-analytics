@@ -35,6 +35,10 @@ dependencies = [
     "duckdb>=2.0.0",
     "polars>=1.37.0",
     "pyarrow>=22.0.0",
+    # PENDENTE (release): `GroupMember(period=...)` / `write_member(period=...)` gravam
+    # `quantilica.member_period`, que o quantilica-core só lê a partir da versão que o
+    # trouxer (o 0.37.0 e as anteriores ignoram a chave e leem o grupo como perfil
+    # anual, sem aviso); subir este piso para essa versão antes de usar `period`.
     "quantilica-core>=0.36.0",
 ]
 

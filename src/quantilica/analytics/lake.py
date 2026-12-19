@@ -156,7 +156,10 @@ META_MEMBER_COLUMNS = "quantilica.member_columns"
 # ``quantilica.core.lake_profile`` for the monthly profile. The footer key holds
 # the format version (declared here so as not to depend on a newer core; it is the
 # core's ``META_MEMBER_PERIOD`` / ``MEMBER_PERIOD_VERSION``). Written only when some
-# member has a period; a reader that knows a lower version refuses the file.
+# member has a period. Only a reader that knows the key (a ``quantilica-core`` that
+# reads ``member_period``) refuses a higher version; an older core ignores the key
+# and the ``period`` fields and reads a group of monthly members as an annual
+# profile, without a word. Raise the core floor before writing periods.
 META_MEMBER_PERIOD = "quantilica.member_period"
 MEMBER_PERIOD_VERSION = 1
 ENTRY_PERIOD = "period"
@@ -377,12 +380,17 @@ class GroupMember:
             member per month but no ``mes`` column (a ``competencia`` date column
             is data): ``quantilica.core.lake_profile.profile_from_lake`` sums
             the rows and the ``null_counts`` of the members of each month (so it
-            needs ``member_stats=True``). Every member of a group has a period or
-            none has. With ``partitions`` holding ``ano`` (and ``mes``), the
-            period must be in that year (month). A changed ``period`` makes the
-            member stale (it is rewritten); ``None`` is not compared and records
-            nothing. The footer then carries ``quantilica.member_period`` (the
-            format version, 1). A file without periods is exactly what it was.
+            needs ``member_stats=True``). Every member of the group (the ones of the
+            call and the ones kept from the file) has a period or none has: the
+            writer refuses the mix when it plans the write. With ``partitions``
+            holding ``ano`` (and ``mes``), the period must be in that year
+            (month). An entry whose period differs from the member's (including a
+            member with no period against an entry that has one) is stale and is
+            rewritten; ``None`` records nothing. The footer then carries
+            ``quantilica.member_period`` (the format version, 1). A file without
+            periods is exactly what it was. A ``quantilica-core`` that does not
+            know ``member_period`` ignores the key and reads the group as an
+            annual profile: raise its floor before writing periods.
     """
 
     src: Path
@@ -1335,6 +1343,25 @@ def _period_footer(members: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
     return {}
 
 
+def _check_period_members(
+    members: Mapping[str, Mapping[str, Any]], what: str, hint: str
+) -> None:
+    """Every entry of the final group has a ``period`` or none does.
+
+    ``members`` are all the entries the file will hold (kept and new): a footer
+    that mixes them would be written without a word and fail only when the
+    monthly profile is read.
+    """
+    with_period = [k for k, e in members.items() if ENTRY_PERIOD in e]
+    if with_period and len(with_period) != len(members):
+        without = sorted(set(members) - set(with_period))
+        raise LakeError(
+            f"{what}: the group would mix members with a period "
+            f"({len(with_period)}) and without one ({len(without)}, "
+            f"e.g. {without[0]!r}); {hint}"
+        )
+
+
 def _typed_footer(members: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
     """Footer stamp of a grouped file: only when every member is typed."""
     entries = list(members.values())
@@ -1476,6 +1503,7 @@ def _entry_is_current(
     min_converter_revision: int | None = None,
     contract: DataContract | None = None,
     period: str | None = None,
+    strict_period: bool = False,
 ) -> bool:
     """Whether a ``quantilica.members`` entry is up to date for the raw file.
 
@@ -1490,11 +1518,13 @@ def _entry_is_current(
     ``min_converter_revision`` an entry whose ``converter_revision`` is lower
     (absent counts as 0) is stale. With a typed ``contract`` the entry must also
     carry ``schema_version`` 2, the contract's id and the SHA-256 of its TOML.
-    ``period`` (``"YYYY-MM"``) is compared when given; ``None`` compares nothing.
+    ``period`` (``"YYYY-MM"``) is compared when given; ``None`` compares nothing,
+    unless ``strict_period`` (the writers): then the entry's period must be
+    exactly ``period``, and ``None`` means the entry has none.
     """
     if not isinstance(entry, Mapping) or entry.get("origin_sha256") != sha256:
         return False
-    if period is not None and entry.get(ENTRY_PERIOD) != period:
+    if (period is not None or strict_period) and entry.get(ENTRY_PERIOD) != period:
         return False
     if contract is not None and contract.conformado:
         if any(entry.get(k) != v for k, v in _typed_entry_fields(contract).items()):
@@ -1533,6 +1563,7 @@ def member_matches(
     min_converter_revision: int | None = None,
     contract: DataContract | None = None,
     period: str | date | None = None,
+    strict_period: bool = False,
 ) -> bool:
     """Whether member ``key`` is in the grouped file ``path`` with ``sha256``.
 
@@ -1542,7 +1573,8 @@ def member_matches(
     too; see :func:`_entry_is_current` for the rule on entries without them, which
     also holds for ``origin_outputs``. ``min_converter_revision`` as in
     :func:`origin_matches`. ``period`` (see :class:`GroupMember`) must equal the
-    entry's when given.
+    entry's when given; with ``strict_period`` it is always compared (``None``
+    then requires an entry without a period, as the writers do).
     """
     if not path.is_file():
         return False
@@ -1558,6 +1590,7 @@ def member_matches(
         min_converter_revision=min_converter_revision,
         contract=contract,
         period=_normalize_period(period),
+        strict_period=strict_period,
     )
 
 
@@ -3723,10 +3756,11 @@ class LakeWriter:
 
         ``period`` (``"YYYY-MM"`` or a ``date``; see :class:`GroupMember`) is
         recorded in the member's entry, without a column, and the footer gets
-        ``quantilica.member_period``. A member whose entry has another period is
-        rewritten. The monthly profile also needs the members' ``null_counts``,
-        which only :meth:`write_group` with ``member_stats=True`` records: for a
-        group with periods use that method.
+        ``quantilica.member_period``. A member whose entry has another period (or
+        none, when ``period`` is ``None``) is rewritten. With a ``period`` the
+        entry also records the member's ``null_counts`` (the monthly profile needs
+        them). Every member of the file has a period or none does: writing a
+        member that would leave the file with a mix is a :class:`LakeError`.
         """
         src = Path(src)
         partitions = dict(partitions or {})
@@ -3765,6 +3799,7 @@ class LakeWriter:
                 min_converter_revision=self._min_revision,
                 contract=contract,
                 period=period_text,
+                strict_period=True,
             ):
                 return LakeWriteResult(src, [path], "skipped")
             staging = self._staging_dir()
@@ -3899,7 +3934,24 @@ class LakeWriter:
             **_renamed_field(clashes),
             **_period_field(period),
             **typed,
+            **(
+                {
+                    "null_counts": {
+                        c: int(frame[c].null_count())
+                        for c in frame.columns
+                        if c not in reserved
+                    }
+                }
+                if period is not None
+                else {}
+            ),
         }
+        _check_period_members(
+            members,
+            f"{path.name}: write_member of {key!r}",
+            "give every member a period (write_group does it in one call) or "
+            "none, or start the file over with force",
+        )
         meta = self._metadata(group_key, None, None, None, converter)
         meta.update(_typed_footer(members))
         meta.update(_period_footer(members))
@@ -4404,6 +4456,7 @@ class LakeWriter:
                 require_null_counts=member_stats,
                 min_converter_revision=self._min_revision,
                 period=periods[key],
+                strict_period=True,
             ):
                 kept.append(key)
             else:
@@ -4414,6 +4467,17 @@ class LakeWriter:
         else:
             orphans = []
             carried = sorted(set(state.members) - seen)
+        # The group as it will be: the members of this call plus the entries
+        # carried over from the file. A mix would only fail when the profile is read.
+        _check_period_members(
+            {
+                **{k: state.members[k] for k in carried},
+                **{k: _period_field(periods[k]) for k in periods},
+            },
+            f"group {group_key!r}",
+            "pass a period for every member (or for none), or prune (the "
+            "default) the members that are not in this call",
+        )
         return _GroupPlan(
             target,
             group_key,
