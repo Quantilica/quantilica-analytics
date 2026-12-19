@@ -335,3 +335,63 @@ def test_dmy2_falha_de_cast(tmp_path: Path) -> None:
         "31/02/21",
         D(2021, 12, 31),
     )
+
+
+# --- 3) ymd_zero e dmy_zero com ponto ou fração zero no fim --------------------------------
+
+CASOS_ZERO_PONTO = [
+    (
+        {"tipo": "date", "formato": "ymd_zero"},
+        [
+            ("2020-01-01 00:00:00.", D(2020, 1, 1)),
+            ("2020-01-01T00:00:00.", D(2020, 1, 1)),
+            ("2020-01-01 00:00:00.0", D(2020, 1, 1)),
+            ("2020-01-01 00:00:00.000000", D(2020, 1, 1)),
+            ("2020-01-01 00:00:00", D(2020, 1, 1)),
+            ("2020-01-01", D(2020, 1, 1)),
+            ("2020-01-01 00:00:00.Z", D(2020, 1, 1)),  # com Z depois do ponto
+            ("2020-01-01 00:00:00. -03:00", D(2020, 1, 1)),
+            ("2020-01-01 00:00:00.5", None),  # fração não zero
+            ("2020-01-01 00:00:00.0001", None),
+            ("2020-01-01 00:00:01.", None),  # hora não zero
+            ("2020-01-01 03:00:00.", None),
+            ("2020-01-01 00:00:00..", None),
+            ("2020-01-01 00:00:00.,0", None),
+            ("2020-01-01.", None),  # ponto sem hora
+            ("2020-02-30 00:00:00.", None),  # a data continua validada
+            ("2020-01-01 00:00.", None),
+        ],
+    ),
+    (
+        {"tipo": "date", "formato": "dmy_zero"},
+        [
+            ("01/02/2020 00:00:00.", D(2020, 2, 1)),
+            ("01/02/2020T00:00:00.", D(2020, 2, 1)),
+            ("01/02/2020 00:00:00.00", D(2020, 2, 1)),
+            ("01/02/2020 00:00:00", D(2020, 2, 1)),
+            ("01/02/2020", D(2020, 2, 1)),
+            ("01/02/2020 00:00:00.7", None),
+            ("01/02/2020 00:00:30.", None),
+            ("01/02/2020.", None),
+            ("31/02/2020 00:00:00.", None),
+        ],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "kw,pares", CASOS_ZERO_PONTO, ids=[_id(c) for c in CASOS_ZERO_PONTO]
+)
+def test_zero_com_ponto_final_duckdb_e_polars(kw: dict[str, Any], pares: list) -> None:
+    _confere(_field(**kw), pares)
+
+
+def test_zero_com_ponto_final_falha_de_cast(tmp_path: Path) -> None:
+    _falha_de_cast(
+        tmp_path,
+        "date",
+        'formato = "ymd_zero"',
+        "2020-01-01 00:00:00.",
+        "2020-01-01 10:30:00.",
+        D(2020, 1, 1),
+    )

@@ -45,7 +45,8 @@ never a guess):
   ``12/24`` is a failure), ``ymd_zero`` (``2024-12-31``, ``2024-12-31T00:00:00``,
   ``2024-12-31 00:00:00.000``) and ``dmy_zero`` (``31/12/2024``, ``31/12/2024
   00:00:00``): a date that may carry a time only when hour, minute and second are
-  all zero (a fraction of zeros is fine) and, after the time, ``Z`` or an offset
+  all zero (a fraction of zeros is fine, and so is a bare final point:
+  ``2020-01-01 00:00:00.``, ``01/02/2020 00:00:00.``) and, after the time, ``Z`` or an offset
   (``2019-01-31T00:00:00Z``, ``2024-05-01T00:00:00-03:00``): the date is the local
   part as written, never converted; any other time is a failure, never
   truncated, ``sas_zero`` (SAS ``DATE9`` and ``DATETIME`` with a zero time:
@@ -514,8 +515,9 @@ _MONTH_WORDS = (
     "|october|november|december|sept|" + "|".join(_MONTHS)
 )
 _YEAR = "[1-9][0-9]{3}"  # 1000 to 9999
-# midnight, an optional zero fraction and an optional ``Z`` or ``+-HH[:MM]`` offset
-_ZERO_TIME = r"00:00:00(?:\.0+)? *(?:Z|[+-](?:0[0-9]|1[0-4]):?(?:[0-5][0-9])?)?"
+# midnight, an optional zero fraction (a bare final point too: ``00:00:00.``) and an
+# optional ``Z`` or ``+-HH[:MM]`` offset
+_ZERO_TIME = r"00:00:00(?:\.0*)? *(?:Z|[+-](?:0[0-9]|1[0-4]):?(?:[0-5][0-9])?)?"
 # (regex, (year group, month group, day group)); None = fixed.
 _DATE_RX: dict[str, tuple[str, tuple[int, int, int | None]]] = {
     "dmy": (rf"^([0-9]{{1,2}})[/.-]([0-9]{{1,2}})[/.-]({_YEAR})$", (3, 2, 1)),
