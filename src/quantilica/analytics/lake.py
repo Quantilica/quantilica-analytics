@@ -69,6 +69,7 @@ from quantilica.analytics import lake_tipos
 from quantilica.analytics.lake_nomes import RESERVADOS
 from quantilica.analytics.lake_parquet import (
     parquet_options,
+    plain_schema,
     plain_table,
     write_polars_parquet,
 )
@@ -132,6 +133,87 @@ _LATIN1 = frozenset({"latin-1", "latin1", "iso-8859-1", "iso8859-1", "l1"})
 #: (untyped or with a typed TOML contract) at or above this threshold are read
 #: and written through Polars instead.
 _WIDE_CSV_COLUMNS = 1_000
+_WIDE_CSV_BLOCK_BYTES = 16 << 20
+_WIDE_ROW_GROUP_ROWS = 32_768
+
+
+def _transcode_skip_header_latin1(src: Path, dst: Path, *, skip_lines: int) -> None:
+    """Stream-transcode a Latin-1 CSV to UTF-8, dropping ``skip_lines`` lines."""
+    with src.open("rb") as fin, dst.open("wb") as fout:
+        for _ in range(skip_lines):
+            if not fin.readline():
+                break
+        while chunk := fin.read(4 << 20):
+            fout.write(chunk.decode("latin-1").encode("utf-8"))
+
+
+def _rewrite_parquet_metadata(path: Path, meta: dict[str, str]) -> None:
+    """Stream-rewrite Parquet file metadata without loading the table into RAM."""
+    options = parquet_options()
+    source = pq.ParquetFile(path)
+    target = plain_schema(source.schema_arrow).with_metadata(
+        {k.encode(): v.encode() for k, v in meta.items()}
+    )
+    tmp = path.with_name(path.name + ".meta")
+    try:
+        with pq.ParquetWriter(tmp, target, **options.pyarrow()) as writer:
+            for batch in source.iter_batches(batch_size=options.row_group_size):
+                writer.write_table(
+                    pa.Table.from_batches([batch]).cast(target),
+                    row_group_size=options.row_group_size,
+                )
+        source.close()
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _arrow_batch_resolve_partitions(
+    table: pa.Table,
+    partitions: Mapping[str, Any],
+    types: Mapping[str, str],
+    *,
+    force_keep: set[str],
+    label: str,
+) -> tuple[pa.Table, list[_PartitionClash]]:
+    """Resolve partition clashes on a PyArrow batch without going through Polars."""
+    keys = list(types)
+    names = table.column_names
+    clashes = _partition_clashes(names, keys)
+    if not clashes:
+        return table, []
+    differing: dict[str, int] = {}
+    for column, key in clashes:
+        if column != key:
+            continue
+        want = partitions.get(key)
+        kind = _partition_kind(types[key])
+        series = pl.from_arrow(table.column(column))
+        assert isinstance(series, pl.Series)
+        n_diff = int(
+            pl.DataFrame({column: series})
+            .select(_polars_mismatch(column, series.dtype, kind, want).sum())
+            .item()
+            or 0
+        )
+        differing[column] = n_diff
+    plan_diff = {
+        col: (max(n, 1) if col in force_keep else n)
+        for col, n in differing.items()
+    }
+    plan = [
+        _PartitionClash(p.column, p.key, p.rename, differing.get(p.column, p.differing))
+        for p in _plan_clashes(clashes, plan_diff, [*names, *keys])
+    ]
+    keep_names = [
+        c for c in names if not any(p.column == c and p.rename is None for p in plan)
+    ]
+    renames = {p.column: p.rename for p in plan if p.rename is not None}
+    out = table.select(keep_names)
+    if renames:
+        out = out.rename_columns([renames.get(c, c) for c in out.column_names])
+    _log_clashes(label, plan)
+    return out, plan
 
 
 def _polars_csv_encoding(encoding: str) -> str | None:
@@ -5419,14 +5501,16 @@ class LakeWriter:
         skip: int,
         origin_outputs: Collection[str] | None,
     ) -> LakeWriteResult | None:
-        """Convert an ultra-wide single CSV via Polars (DuckDB 2.x workaround).
+        """Convert an ultra-wide single CSV by streaming ``pyarrow.csv`` batches.
 
-        Supports untyped CSVs and typed TOML contracts; returns ``None`` when
-        the input should stay on DuckDB.
+        Avoids both the DuckDB 2.x wide-CSV stall and Polars' multi-GB ``Utf8View``
+        buffer allocation on wide files. Supports untyped CSVs and typed TOML
+        contracts; returns ``None`` when the input should stay on DuckDB.
         """
         typed = contract is not None and contract.conformado
         if (
             (contract is not None and not typed)
+            or self.max_part_bytes is not None
             or not header
             or len(files) != 1
             or len(separator) != 1
@@ -5459,54 +5543,283 @@ class LakeWriter:
             out_cols = raw_header
         else:
             out_cols = [rename.get(n, n) for n in _unique_names(raw_header)]
-            missing = [c for c in required if c not in out_cols]
-            if missing:
+            missing_req = [c for c in required if c not in out_cols]
+            if missing_req:
                 raise LakeError(
                     f"Unexpected header in {self.descriptor.source_id}/"
-                    f"{self.descriptor.dataset_id}: missing {missing} "
+                    f"{self.descriptor.dataset_id}: missing {missing_req} "
                     f"(columns: {out_cols[:6]}...)"
                 )
+        partition_keys = set(self.descriptor.partition_keys) | set(partitions.keys())
+        if typed:
+            assert contract is not None
+            try:
+                lake_tipos.match_columns(
+                    contract, out_cols, partition_keys=partition_keys
+                )
+            except lake_tipos.TiposError as exc:
+                raise LakeError(str(exc)) from exc
         logger.info(
-            "lake: %s has %d columns (>= %d); routing %s CSV through Polars",
+            "lake: %s has %d columns (>= %d); streaming %s CSV via PyArrow",
             key,
             len(out_cols),
             _WIDE_CSV_COLUMNS,
             "typed" if typed else "untyped",
         )
+        import pyarrow.csv as pa_csv
+
+        tmp_utf8: Path | None = None
+        tmp_out = staging / f"{key}.parquet{TMP_SUFFIX}"
         try:
-            frame = pl.read_csv(
-                path,
-                separator=separator,
-                encoding=polars_enc,
-                has_header=False,
-                skip_rows=skip + 1,
-                new_columns=out_cols,
-                infer_schema_length=0,
-                quote_char=quote_char,
-                truncate_ragged_lines=True,
-                low_memory=True,
-                comment_prefix=None,
-            )
-        except pl.exceptions.NoDataError:
-            frame = pl.DataFrame(schema={c: pl.String for c in out_cols})
-        try:
-            return self._polars_convert(
-                frame,
-                src,
-                target,
+            if polars_enc == "latin1":
+                tmp_utf8 = staging / f"{key}.wide.utf8.csv"
+                _transcode_skip_header_latin1(path, tmp_utf8, skip_lines=skip + 1)
+                csv_in = tmp_utf8
+                reader_skip = 0
+            else:
+                csv_in = path
+                reader_skip = skip + 1
+
+            part_types = self._partition_types(partitions)
+            options = parquet_options()
+            base_meta = self._metadata(
                 key,
+                src,
                 digest,
-                staging,
                 contract if typed else None,
                 converter,
-                partitions=partitions,
-                origin_outputs=origin_outputs,
+                origin_outputs,
             )
+            force_keep: set[str] = set()
+            for _attempt in range(2):
+                retry = False
+                writer: pq.ParquetWriter | None = None
+                target_schema: pa.Schema | None = None
+                pending: list[pa.Table] = []
+                pending_rows = 0
+                rg_target = min(options.row_group_size, _WIDE_ROW_GROUP_ROWS)
+                rows = 0
+                total_stats: dict[str, tuple[int, int]] = {}
+                total_examples: dict[str, list[str]] = {}
+                missing_cols: list[str] = []
+                extra_fields: dict[str, Field] = {}
+                clash_totals: dict[tuple[str, str, str | None], int] = {}
+                try:
+                    reader = pa_csv.open_csv(
+                        csv_in,
+                        read_options=pa_csv.ReadOptions(
+                            column_names=out_cols,
+                            skip_rows=reader_skip,
+                            block_size=_WIDE_CSV_BLOCK_BYTES,
+                            use_threads=True,
+                        ),
+                        parse_options=pa_csv.ParseOptions(
+                            delimiter=separator, quote_char=quote_char
+                        ),
+                        convert_options=pa_csv.ConvertOptions(
+                            column_types={c: pa.string() for c in out_cols},
+                            null_values=[""],
+                            strings_can_be_null=True,
+                            quoted_strings_can_be_null=True,
+                        ),
+                    )
+                    for batch in reader:
+                        if typed:
+                            assert contract is not None
+                            df_batch = cast(pl.DataFrame, pl.from_arrow(batch))
+                            (
+                                df_typed,
+                                b_stats,
+                                b_examples,
+                                missing_cols,
+                                extra_fields,
+                            ) = lake_tipos._conform_polars_eager_stats(
+                                df_batch, contract, partition_keys=partition_keys
+                            )
+                            del df_batch
+                            for col_name, (f_n, t_n) in b_stats.items():
+                                pf, pt = total_stats.get(col_name, (0, 0))
+                                total_stats[col_name] = (pf + f_n, pt + t_n)
+                            for col_name, exs in b_examples.items():
+                                cur = total_examples.setdefault(col_name, [])
+                                for ex in exs:
+                                    if (
+                                        ex not in cur
+                                        and len(cur) < lake_tipos.EXAMPLES
+                                    ):
+                                        cur.append(ex)
+                            tbl = plain_table(df_typed.to_arrow())
+                            del df_typed
+                        else:
+                            tbl = plain_table(pa.Table.from_batches([batch]))
+                        if partition_keys:
+                            tbl, b_clashes = _arrow_batch_resolve_partitions(
+                                tbl,
+                                partitions,
+                                part_types,
+                                force_keep=force_keep,
+                                label=key,
+                            )
+                            new_keep = {
+                                cl.column
+                                for cl in b_clashes
+                                if cl.column == cl.key and cl.rename is not None
+                            }
+                            if target_schema is None:
+                                force_keep |= new_keep
+                            elif (
+                                new_keep - force_keep
+                                and any(
+                                    c not in target_schema.names
+                                    for c in (
+                                        cl.rename for cl in b_clashes if cl.rename
+                                    )
+                                )
+                            ):
+                                force_keep |= new_keep
+                                retry = True
+                                break
+                            for cl in b_clashes:
+                                ck = (cl.column, cl.key, cl.rename)
+                                clash_totals[ck] = (
+                                    clash_totals.get(ck, 0) + cl.differing
+                                )
+                        if tbl.num_columns == 0:
+                            raise LakeError(
+                                "No payload columns left to write after dropping "
+                                f"partition keys {partition_keys}"
+                            )
+                        if target_schema is None:
+                            init_meta = dict(base_meta)
+                            if missing_cols:
+                                init_meta[META_MISSING_COLUMNS] = json.dumps(
+                                    missing_cols
+                                )
+                            target_schema = tbl.schema.with_metadata(
+                                {k.encode(): v.encode() for k, v in init_meta.items()}
+                            )
+                        pending.append(tbl.cast(target_schema))
+                        pending_rows += tbl.num_rows
+                        rows += tbl.num_rows
+                        del tbl
+                        if pending_rows >= rg_target:
+                            if writer is None:
+                                writer = pq.ParquetWriter(
+                                    tmp_out, target_schema, **options.pyarrow()
+                                )
+                            writer.write_table(
+                                pa.concat_tables(pending),
+                                row_group_size=options.row_group_size,
+                            )
+                            pending.clear()
+                            pending_rows = 0
+                    if not retry and pending:
+                        assert target_schema is not None
+                        if writer is None:
+                            writer = pq.ParquetWriter(
+                                tmp_out, target_schema, **options.pyarrow()
+                            )
+                        writer.write_table(
+                            pa.concat_tables(pending),
+                            row_group_size=options.row_group_size,
+                        )
+                        pending.clear()
+                        pending_rows = 0
+                except pa.ArrowInvalid as exc:
+                    if "Empty CSV file" in str(exc) and rows == 0:
+                        if writer is not None:
+                            writer.close()
+                            writer = None
+                        tmp_out.unlink(missing_ok=True)
+                        empty = pl.DataFrame(schema={c: pl.String for c in out_cols})
+                        return self._polars_convert(
+                            empty,
+                            src,
+                            target,
+                            key,
+                            digest,
+                            staging,
+                            contract if typed else None,
+                            converter,
+                            partitions=partitions,
+                            origin_outputs=origin_outputs,
+                        )
+                    raise
+                finally:
+                    pending.clear()
+                    if writer is not None:
+                        writer.close()
+                        writer = None
+                if retry:
+                    tmp_out.unlink(missing_ok=True)
+                    continue
+                if rows == 0:
+                    tmp_out.unlink(missing_ok=True)
+                    empty = pl.DataFrame(schema={c: pl.String for c in out_cols})
+                    return self._polars_convert(
+                        empty,
+                        src,
+                        target,
+                        key,
+                        digest,
+                        staging,
+                        contract if typed else None,
+                        converter,
+                        partitions=partitions,
+                        origin_outputs=origin_outputs,
+                    )
+                cast_nulls: dict[str, int] = {}
+                final_meta = dict(base_meta)
+                if missing_cols:
+                    final_meta[META_MISSING_COLUMNS] = json.dumps(missing_cols)
+                if typed and total_stats:
+                    assert contract is not None
+                    try:
+                        cast_nulls = lake_tipos.check_failures(
+                            contract,
+                            total_stats,
+                            lambda name, ex=total_examples: ex.get(name, []),
+                            extra_fields,
+                        )
+                    except lake_tipos.TiposError as exc:
+                        tmp_out.unlink(missing_ok=True)
+                        raise LakeError(str(exc)) from exc
+                    rep = {
+                        k: v
+                        for k, v in lake_tipos.cast_report(
+                            contract, total_stats, extra_fields
+                        ).items()
+                        if k in cast_nulls
+                    }
+                    if cast_nulls:
+                        final_meta[META_CAST_NULLS] = json.dumps(
+                            cast_nulls, sort_keys=True
+                        )
+                    if rep:
+                        final_meta[META_CAST_REPORT] = json.dumps(rep, sort_keys=True)
+                all_clashes = [
+                    _PartitionClash(col, k, ren, n)
+                    for (col, k, ren), n in clash_totals.items()
+                ]
+                renamed = _renamed_footer([_renamed_record(all_clashes)])
+                if renamed:
+                    final_meta[META_PARTITION_RENAMED] = renamed
+                if (
+                    META_CAST_NULLS in final_meta
+                    or META_CAST_REPORT in final_meta
+                    or META_PARTITION_RENAMED in final_meta
+                ):
+                    _rewrite_parquet_metadata(tmp_out, final_meta)
+                target.mkdir(parents=True, exist_ok=True)
+                outputs = self._publish(target, key, [tmp_out])
+                return LakeWriteResult(src, outputs, "converted", int(rows), cast_nulls)
+            raise LakeError(f"{key}: repeated partition clash retry")
+        except BaseException:
+            tmp_out.unlink(missing_ok=True)
+            raise
         finally:
-            del frame
-            import gc
-
-            gc.collect()
+            if tmp_utf8 is not None:
+                tmp_utf8.unlink(missing_ok=True)
 
     def _typed_select(
         self,

@@ -193,6 +193,20 @@ def write_polars_parquet(
         data.sink_parquet(path, metadata=metadata, **options.polars())
         _rewrite_plain(path)
         return int(pq.ParquetFile(path).metadata.num_rows)
+    if data.height > options.row_group_size:
+        arrow_schema = plain_schema(data.head(0).to_arrow().schema)
+        meta = {
+            **(arrow_schema.metadata or {}),
+            **{k: v for k, v in metadata.items()},
+        }
+        target = arrow_schema.with_metadata(meta)
+        with pq.ParquetWriter(path, target, **options.pyarrow()) as writer:
+            for offset in range(0, data.height, options.row_group_size):
+                chunk = plain_table(
+                    data.slice(offset, options.row_group_size).to_arrow()
+                ).cast(target)
+                writer.write_table(chunk, row_group_size=options.row_group_size)
+        return data.height
     table = plain_table(data.to_arrow())
     table = table.replace_schema_metadata(
         {**(table.schema.metadata or {}), **{k: v for k, v in metadata.items()}}

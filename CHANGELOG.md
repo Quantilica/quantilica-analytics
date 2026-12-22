@@ -13,7 +13,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ### Corrigido
 
-- **CSVs ultra-largos (`>= 1.000` colunas) em `write_duckdb` passam a ser roteados para Polars tanto sem contrato quanto com contrato tipado.** Contorna a lentidão extrema e o spill em disco do DuckDB 2.x na escrita Parquet de arquivos muito largos, preservando a grafia exata do cabeçalho para o casamento do contrato (arquivos com cabeçalho literalmente duplicado ou `quote=""` seguem no DuckDB).
+- **CSVs ultra-largos (`>= 1.000` colunas) em `write_duckdb` passam a ser lidos em fluxo via `pyarrow.csv` (blocos de 16 MiB agrupados em row groups) e conformados em lotes de colunas no Polars.** Contorna tanto a lentidão extrema e o spill em disco do DuckDB 2.x quanto o pico de memória de `Utf8View` do Polars em arquivos com milhares de colunas, preservando a grafia exata do cabeçalho, a escrita em row groups via `ParquetWriter`, os limites globais de falha de cast e a resolução de colisão com chaves de partição entre lotes (arquivos com cabeçalho literalmente duplicado ou `quote=""` seguem no DuckDB).
 
 ### Adicionado
 

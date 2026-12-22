@@ -392,3 +392,215 @@ def test_wide_csv_typed_exact_dup_header_stays_on_duckdb(
             contract=DataContract.from_toml(toml),
         )
     assert calls == 1
+
+
+def test_conform_polars_wide_eager_matches_narrow_and_streams_row_groups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from quantilica.analytics import lake_parquet, lake_tipos
+
+    toml = "\n".join(
+        [
+            "[dataset]",
+            'id = "wide"',
+            "contract_version = 2",
+            'colunas_extras = "manter_normalizada"',
+            "max_invalid_frac = 0.5",
+            "[[coluna]]",
+            'nome = "dt"',
+            'nome_na_fonte = ["DT"]',
+            'tipo = "date"',
+            'formato = "dmy"',
+            'descricao = "Data."',
+            "[[coluna]]",
+            'nome = "val"',
+            'nome_na_fonte = ["VAL"]',
+            'tipo = "decimal(12,4)"',
+            'separador_decimal = ","',
+            'descricao = "Valor."',
+            "[[coluna]]",
+            'nome = "cod"',
+            'nome_na_fonte = ["COD"]',
+            'tipo = "string"',
+            'limpeza = "digitos"',
+            "tamanho = 5",
+            'descricao = "Codigo."',
+            "[[coluna]]",
+            'nome = "ausente"',
+            'nome_na_fonte = ["AUSENTE"]',
+            'tipo = "int32"',
+            'descricao = "Ausente."',
+        ]
+    )
+    contract = DataContract.from_toml(toml)
+    df = pl.DataFrame(
+        {
+            "DT": ["01/02/2024", "99/99/2024", "03/04/2024", "05/06/2024"],
+            "VAL": ["10,5", "2,99E-2", "ruido", "1.234,5000"],
+            "COD": ["001", "12-3", "abc", "45"],
+            "EXTRA COL": ["x", "y", "z", "w"],
+            "bbox_minx": ["-46.6", "-47.0", "bad", "0.0"],
+            "geom_status": ["ok", "ok", "ok", "ok"],
+        }
+    )
+
+    monkeypatch.setattr(lake_tipos, "_WIDE_EAGER_COLS", 10_000)
+    narrow = lake_tipos.conform_polars(df, contract)
+
+    monkeypatch.setattr(lake_tipos, "_WIDE_EAGER_COLS", 2)
+    monkeypatch.setattr(lake_tipos, "_WIDE_BATCH", 2)
+    wide = lake_tipos.conform_polars(df, contract)
+
+    assert wide.data.columns == narrow.data.columns
+    assert wide.data.schema == narrow.data.schema
+    assert wide.data.equals(narrow.data, null_equal=True)
+    assert wide.cast_nulls == narrow.cast_nulls
+    assert wide.missing == narrow.missing == ["ausente"]
+    assert wide.cast_report == narrow.cast_report
+
+    # Verifica limite de falha + exemplos preservados no modo em lotes
+    strict_c = DataContract.from_toml(toml.replace("0.5", "0.0"))
+    with pytest.raises(lake_tipos.TiposError, match="val.*ruido"):
+        lake_tipos.conform_polars(df, strict_c)
+
+    # Verifica escrita em múltiplos row groups (stream por fatia em DataFrame)
+    opts = lake_parquet.ParquetOptions(row_group_size=2)
+    monkeypatch.setattr(lake_parquet, "_OPTIONS", opts)
+    out = tmp_path / "rg.parquet"
+    rows = lake_parquet.write_polars_parquet(
+        wide.data, out, {"quantilica.schema_version": "2"}
+    )
+    assert rows == 4
+    pf = pq.ParquetFile(out)
+    assert pf.num_row_groups == 2
+    assert pf.metadata.metadata[b"quantilica.schema_version"] == b"2"
+    assert pl.read_parquet(out).equals(wide.data, null_equal=True)
+
+
+def test_wide_csv_multibatch_streaming_global_cast_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    monkeypatch.setattr(lake_mod, "_WIDE_CSV_COLUMNS", 4)
+    monkeypatch.setattr(lake_mod, "_WIDE_CSV_BLOCK_BYTES", 256)
+    monkeypatch.setattr(LakeWriter, "_duck", _fail_duck)
+
+    rows = ["|".join(["ANO", "COD", "VAL", "TXT"])]
+    for i in range(40):
+        val = "ruim" if i == 39 else f"{i},50"
+        rows.append(f"2024|{i:03d}|{val}|linha_{i:04d}")
+    csv_path = _write_csv(tmp_path / "lotes.csv", rows, encoding="latin-1")
+
+    def make_contract(limit: float) -> DataContract:
+        return DataContract.from_toml(
+            f"[dataset]\nid = 'wide'\ncontract_version = 2\n"
+            f"max_invalid_frac = {limit}\n"
+            "[[coluna]]\nnome = 'ano'\nnome_na_fonte = ['ANO']\n"
+            "tipo = 'int32'\ndescricao = 'A.'\n"
+            "[[coluna]]\nnome = 'cod'\nnome_na_fonte = ['COD']\n"
+            "tipo = 'string'\ndescricao = 'C.'\n"
+            "[[coluna]]\nnome = 'val'\nnome_na_fonte = ['VAL']\n"
+            "tipo = 'decimal(10,2)'\nseparador_decimal = ','\ndescricao = 'V.'\n"
+            "[[coluna]]\nnome = 'txt'\nnome_na_fonte = ['TXT']\n"
+            "tipo = 'string'\ndescricao = 'T.'\n"
+        )
+
+    # 1 de 40 = 2.5%: falha com limite 1%, mesmo com a falha só no último lote
+    with pytest.raises(LakeError, match="val.*1 de 40.*ruim"):
+        LakeWriter(tmp_path / "lake_fail", _descriptor()).write_duckdb(
+            csv_path,
+            partitions={"ano": 2024},
+            separator="|",
+            encoding="latin-1",
+            contract=make_contract(0.01),
+        )
+    assert not list((tmp_path / "lake_fail").rglob("*.parquet"))
+
+    # Passa com limite 5%, preservando quantilica.cast_nulls e cast_report
+    res = LakeWriter(tmp_path / "lake_ok", _descriptor()).write_duckdb(
+        csv_path,
+        partitions={"ano": 2024},
+        separator="|",
+        encoding="latin-1",
+        contract=make_contract(0.05),
+    )
+    assert res.rows == 40
+    assert res.cast_nulls == {"val": 1}
+    pf = pq.ParquetFile(res.outputs[0])
+    meta = {k.decode(): v.decode() for k, v in pf.metadata.metadata.items()}
+    assert json.loads(meta["quantilica.cast_nulls"]) == {"val": 1}
+    assert json.loads(meta["quantilica.cast_report"])["val"]["tentados"] == 40
+    assert pl.read_parquet(res.outputs[0])["val"].null_count() == 1
+
+    # Caminho sem contrato também faz streaming por lotes
+    res_raw = LakeWriter(tmp_path / "lake_raw", _descriptor()).write_duckdb(
+        csv_path,
+        partitions={"ano": 2024},
+        separator="|",
+        encoding="latin-1",
+    )
+    assert res_raw.rows == 40
+    assert pq.ParquetFile(res_raw.outputs[0]).schema_arrow.names == [
+        "cod",
+        "val",
+        "txt",
+    ]
+
+
+def test_wide_csv_multibatch_partition_clash_both_orders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import json
+    import logging
+
+    monkeypatch.setattr(lake_mod, "_WIDE_CSV_COLUMNS", 4)
+    monkeypatch.setattr(lake_mod, "_WIDE_CSV_BLOCK_BYTES", 256)
+    monkeypatch.setattr(LakeWriter, "_duck", _fail_duck)
+
+    # (a) Lote 1 diverge da partição (ano=2023), lote 2 coincide (ano=2024):
+    #     ano_dado precisa permanecer nos dois lotes com contagem real (20).
+    rows_a = ["|".join(["ANO", "COD", "VAL", "TXT"])]
+    for i in range(40):
+        ano = "2023" if i < 20 else "2024"
+        rows_a.append(f"{ano}|{i:03d}|{i},50|linha_{i:04d}")
+    csv_a = _write_csv(tmp_path / "clash_a.csv", rows_a)
+    with caplog.at_level(logging.WARNING, logger="quantilica.analytics.lake"):
+        res_a = LakeWriter(tmp_path / "lake_a", _descriptor()).write_duckdb(
+            csv_a, partitions={"ano": 2024}, separator="|"
+        )
+    assert res_a.rows == 40
+    pf_a = pq.ParquetFile(res_a.outputs[0])
+    assert pf_a.schema_arrow.names == ["ano_dado", "cod", "val", "txt"]
+    assert pl.read_parquet(res_a.outputs[0])["ano_dado"].to_list()[:20] == ["2023"] * 20
+    assert pl.read_parquet(res_a.outputs[0])["ano_dado"].to_list()[20:] == ["2024"] * 20
+    ren_a = json.loads(pf_a.metadata.metadata[b"quantilica.partition_renamed"])
+    assert ren_a == {"ano": {"to": "ano_dado", "partition": "ano"}}
+    import re
+
+    diffs_a = sum(
+        int(m.group(1))
+        for rec in caplog.records
+        if (m := re.search(r"clash_a:.*differs from it in (\d+) row", rec.message))
+    )
+    assert diffs_a == 20
+
+    # (b) Lote 1 coincide (ano=2024), lote 2 diverge (ano=2025):
+    #     precisa recomeçar com force_keep e gravar ano_dado nos dois lotes (10).
+    caplog.clear()
+    rows_b = ["|".join(["ANO", "COD", "VAL", "TXT"])]
+    for i in range(40):
+        ano = "2024" if i < 30 else "2025"
+        rows_b.append(f"{ano}|{i:03d}|{i},50|linha_{i:04d}")
+    csv_b = _write_csv(tmp_path / "clash_b.csv", rows_b)
+    with caplog.at_level(logging.WARNING, logger="quantilica.analytics.lake"):
+        res_b = LakeWriter(tmp_path / "lake_b", _descriptor()).write_duckdb(
+            csv_b, partitions={"ano": 2024}, separator="|"
+        )
+    assert res_b.rows == 40
+    pf_b = pq.ParquetFile(res_b.outputs[0])
+    assert pf_b.schema_arrow.names == ["ano_dado", "cod", "val", "txt"]
+    assert pl.read_parquet(res_b.outputs[0])["ano_dado"].to_list()[:30] == ["2024"] * 30
+    assert pl.read_parquet(res_b.outputs[0])["ano_dado"].to_list()[30:] == ["2025"] * 10
+    ren_b = json.loads(pf_b.metadata.metadata[b"quantilica.partition_renamed"])
+    assert ren_b == {"ano": {"to": "ano_dado", "partition": "ano"}}

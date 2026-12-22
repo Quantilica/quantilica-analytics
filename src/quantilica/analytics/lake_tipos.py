@@ -1671,6 +1671,255 @@ def _patch_exponent(frame: pl.DataFrame, c: _Col) -> pl.DataFrame:
     return frame.with_columns(frame.get_column(c.v).scatter(idx, values))
 
 
+_WIDE_EAGER_COLS = 256
+_WIDE_BATCH = 128
+
+
+def _prepare_eager_cols(
+    schema: Mapping[str, Any],
+    match: Match,
+) -> tuple[list[_Col], dict[str, Field]]:
+    cols: list[_Col] = []
+    for source, f in match.pairs:
+        if source is None:
+            continue
+        col = pl.col(source)
+        src_type = schema[source]
+        c = _Col(f, source, _direct_cast(f, src_type, col))
+        if c.direct is None:
+            c.q = f"__quantilica_q{len(cols)}"
+            c.v = f"__quantilica_v{len(cols)}"
+            c.x = f"__quantilica_x{len(cols)}"
+        cols.append(c)
+    extra_fields: dict[str, Field] = {}
+    for source, name in match.reserved:
+        check_reserved_dtype(name, source, schema[source])
+        rf = reserved_field(name)
+        if rf is None:
+            continue
+        extra_fields[name] = rf
+        col = pl.col(source)
+        c = _Col(rf, source, _direct_cast(rf, schema[source], col))
+        if c.direct is None:
+            c.q = f"__quantilica_q{len(cols)}"
+            c.v = f"__quantilica_v{len(cols)}"
+            c.x = f"__quantilica_x{len(cols)}"
+        cols.append(c)
+    return cols, extra_fields
+
+
+def _conform_polars_eager_stats(
+    data: pl.DataFrame,
+    contract: DataContract,
+    *,
+    partition_keys: Collection[str] = (),
+) -> tuple[
+    pl.DataFrame,
+    dict[str, tuple[int, int]],
+    dict[str, list[str]],
+    list[str],
+    dict[str, Field],
+]:
+    """Conform an eager ``DataFrame`` in column batches without checking limits yet.
+
+    Returns ``(conformed_df, stats, saved_examples, missing, extra_fields)`` so
+    streaming batch callers can aggregate failures globally before calling
+    :func:`check_failures`.
+    """
+    schema = data.schema
+    match = match_columns(contract, schema.names(), partition_keys=partition_keys)
+    cols, extra_fields = _prepare_eager_cols(schema, match)
+    return _conform_cols_batched(data, contract, match, cols, extra_fields)
+
+
+def _conform_cols_batched(
+    data: pl.DataFrame,
+    contract: DataContract,
+    match: Match,
+    cols: list[_Col],
+    extra_fields: dict[str, Field],
+) -> tuple[
+    pl.DataFrame,
+    dict[str, tuple[int, int]],
+    dict[str, list[str]],
+    list[str],
+    dict[str, Field],
+]:
+    """Run batched eager conformation and collect raw stats/examples per column."""
+    import gc
+
+    schema = data.schema
+    stats: dict[str, tuple[int, int]] = {}
+    saved_examples: dict[str, list[str]] = {}
+    out_series: dict[str, pl.Series] = {}
+
+    for start in range(0, len(cols), _WIDE_BATCH):
+        batch = cols[start : start + _WIDE_BATCH]
+        sub: pl.DataFrame | pl.LazyFrame = data.select([c.source for c in batch])
+        stage: list[pl.Expr] = []
+        for c in batch:
+            if c.direct is None:
+                text = _to_text(schema[c.source], pl.col(c.source))
+                stage.append(polars_clean(c.f, text).alias(c.q))
+        staged = sub.with_columns(stage) if stage else sub
+        exp_on: set[str] = set()
+        counted = [c for c in batch if c.counted]
+        mat = False
+        frame: pl.DataFrame = cast(pl.DataFrame, staged)
+        try:
+            for _ in range(2):
+                if not mat and any(c.direct is None for c in counted):
+                    parsed = [
+                        polars_parse(c.f, pl.col(c.q), exponent=False).alias(c.v)
+                        for c in batch
+                        if c.direct is None
+                        and (c.f.tipo != "string" or c.f.limpeza in CODE_CLEANINGS)
+                    ]
+                    if parsed:
+                        frame = cast(pl.DataFrame, staged).with_columns(parsed)
+                    mat = True
+                probes: list[pl.Expr] = []
+                for c in counted:
+                    val_expr = (
+                        c.direct[0]
+                        if c.direct is not None
+                        else pl.col(c.q)
+                        if (c.f.tipo == "string" and c.f.limpeza not in CODE_CLEANINGS)
+                        else pl.col(c.v)
+                    )
+                    fail_expr = (
+                        c.direct[1]
+                        if c.direct is not None
+                        else pl.col(c.q).is_not_null() & val_expr.is_null()
+                    )
+                    tried_expr = (
+                        pl.col(c.source) if c.direct is not None else pl.col(c.q)
+                    ).is_not_null()
+                    probes.append(fail_expr.sum().alias(f"f:{c.name}"))
+                    probes.append(tried_expr.sum().alias(f"t:{c.name}"))
+                for c in counted:
+                    if c.decimal and c.name not in exp_on:
+                        guard = _exp_guard(c.f.separador_decimal)
+                        probes.append(
+                            pl.col(c.q).str.contains(guard).sum().alias(f"e:{c.name}")
+                        )
+                if not probes:
+                    break
+                row = frame.select(probes).row(0, named=True)
+                found = {c.name for c in counted if row.get(f"e:{c.name}")}
+                if not found:
+                    for c in counted:
+                        stats[c.name] = (
+                            int(row[f"f:{c.name}"] or 0),
+                            int(row[f"t:{c.name}"] or 0),
+                        )
+                    break
+                exp_on |= found
+                for c in counted:
+                    if c.name in found:
+                        frame = _patch_exponent(frame, c)
+            for c in counted:
+                if stats.get(c.name, (0, 0))[0] > 0:
+                    val_expr = (
+                        c.direct[0]
+                        if c.direct is not None
+                        else pl.col(c.q)
+                        if (c.f.tipo == "string" and c.f.limpeza not in CODE_CLEANINGS)
+                        else pl.col(c.v)
+                    )
+                    fail_expr = (
+                        c.direct[1]
+                        if c.direct is not None
+                        else pl.col(c.q).is_not_null() & val_expr.is_null()
+                    )
+                    bad = frame.filter(fail_expr).select(
+                        pl.col(c.source).cast(pl.String, strict=False).alias("v")
+                    )
+                    saved_examples[c.name] = (
+                        bad.unique(maintain_order=True).head(EXAMPLES)["v"].to_list()
+                    )
+            select_exprs: list[pl.Expr] = []
+            for c in batch:
+                val_expr = (
+                    c.direct[0]
+                    if c.direct is not None
+                    else pl.col(c.q)
+                    if (c.f.tipo == "string" and c.f.limpeza not in CODE_CLEANINGS)
+                    else pl.col(c.v)
+                    if mat
+                    else polars_parse(c.f, pl.col(c.q), exponent=False)
+                )
+                select_exprs.append(val_expr.alias(c.name))
+            batch_out = frame.select(select_exprs)
+            for s in batch_out.get_columns():
+                out_series[s.name] = s
+        except pl.exceptions.PolarsError as exc:
+            raise TiposError(
+                f"o contrato {contract.dataset_id!r}: a conversão das colunas falhou "
+                f"({exc})"
+            ) from exc
+        finally:
+            del sub, staged, frame
+
+    gc.collect()
+    ordered: list[pl.Series] = []
+    for source, f in match.pairs:
+        if source is None:
+            continue
+        ordered.append(out_series[f.name])
+    for source, out in match.extras:
+        ordered.append(data.get_column(source).cast(pl.String).alias(out))
+    for source, name in match.reserved:
+        if name in extra_fields:
+            ordered.append(out_series[name])
+        elif RESERVADOS[name] == "string" and schema[source] not in (
+            pl.String,
+            pl.Null,
+        ):
+            ordered.append(data.get_column(source).cast(pl.String).alias(name))
+        else:
+            ordered.append(data.get_column(source).alias(name))
+    if not ordered:
+        raise TiposError(
+            f"o contrato {contract.dataset_id!r}: nenhuma coluna da fonte restou "
+            "para gravar"
+        )
+    return pl.DataFrame(ordered), stats, saved_examples, match.missing, extra_fields
+
+
+def _conform_polars_wide_eager(
+    data: pl.DataFrame,
+    contract: DataContract,
+    match: Match,
+    cols: list[_Col],
+    extra_fields: dict[str, Field],
+) -> Conformed:
+    """Conform a wide eager ``DataFrame`` in column batches to bound peak RAM."""
+    result, stats, saved_examples, missing, extra_fields = _conform_cols_batched(
+        data, contract, match, cols, extra_fields
+    )
+    cast_nulls = (
+        check_failures(
+            contract,
+            stats,
+            lambda name: saved_examples.get(name, []),
+            extra_fields,
+        )
+        if stats
+        else {}
+    )
+    report = (
+        {
+            k: v
+            for k, v in cast_report(contract, stats, extra_fields).items()
+            if k in cast_nulls
+        }
+        if stats
+        else {}
+    )
+    return Conformed(result, cast_nulls, missing, report)
+
+
 def conform_polars(
     data: pl.DataFrame | pl.LazyFrame,
     contract: DataContract,
@@ -1734,6 +1983,10 @@ def conform_polars(
             c.x = f"__quantilica_x{len(cols)}"
             stage.append(polars_clean(rf, _to_text(schema[source], col)).alias(c.q))
         cols.append(c)
+    if not lazy and len(cols) >= _WIDE_EAGER_COLS:
+        return _conform_polars_wide_eager(
+            cast(pl.DataFrame, data), contract, match, cols, extra_fields
+        )
     staged = data.with_columns(stage) if stage else data
     exp_on: set[str] = set()  # decimal columns parsed with the exponent branch
 
