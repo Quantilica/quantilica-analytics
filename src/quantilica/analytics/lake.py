@@ -124,6 +124,52 @@ _NON_DATA_NAME = re.compile(
 # ambos ficam no staging do dataset, no mesmo disco do lake.
 LAKE_SCRATCH_ENV = "QUANTILICA_LAKE_SCRATCH"
 _LATIN1 = frozenset({"latin-1", "latin1", "iso-8859-1", "iso8859-1", "l1"})
+
+#: Above this column count, DuckDB 2.x hits a severe stall in
+#: ``COPY (SELECT * FROM read_csv(...)) TO ... (FORMAT PARQUET)`` (measured cliff
+#: between 1,000 and 2,000 columns on 50k rows; hours and gigabytes of temp spill
+#: on ``censo-escolar`` 2004-2006 with 3,260-3,808 columns). Untyped single-file
+#: CSVs at or above this threshold are read and written through Polars instead.
+_WIDE_CSV_COLUMNS = 1_000
+
+
+def _polars_csv_encoding(encoding: str) -> str | None:
+    """Polars ``read_csv`` encoding name for encodings with exact parity."""
+    norm = encoding.lower()
+    if norm in {"utf-8", "utf8"}:
+        return "utf8"
+    if norm in _LATIN1:
+        return "latin1"
+    return None
+
+
+def _read_csv_header(
+    path: Path,
+    *,
+    separator: str,
+    encoding: str,
+    skip: int,
+    quote: str,
+) -> list[str] | None:
+    """Read raw header names at line ``skip`` without letting Polars rename dups."""
+    import csv
+
+    py_enc = "utf-8" if encoding == "utf8" else "latin-1"
+    try:
+        with path.open("r", encoding=py_enc, newline="") as fh:
+            line = ""
+            for _ in range(skip + 1):
+                line = fh.readline()
+                if not line:
+                    return None
+    except OSError:
+        return None
+    if encoding == "utf8" and line.startswith("\ufeff"):
+        line = line[1:]
+    parsed = next(csv.reader([line], delimiter=separator, quotechar=quote), None)
+    return parsed if parsed else None
+
+
 _C1_BYTES = re.compile(rb"[\x80-\x9f]")
 
 META_ORIGIN_SHA = "quantilica.origin_sha256"
@@ -5193,14 +5239,37 @@ class LakeWriter:
     ) -> LakeWriteResult:
         scratch = _scratch_dir(staging)
         try:
+            if members:
+                files = _materialize(src, scratch / "raw", members)
+            else:
+                files = _materialize(src, scratch / "raw")
+            if encoding.lower() in _LATIN1 and any(map(_has_c1_bytes, files)):
+                files = _latin1_to_utf8(files, scratch / "utf8")
+                encoding = "utf-8"
+            wide = self._try_wide_csv_polars(
+                files,
+                origin or src,
+                target,
+                key,
+                digest,
+                staging,
+                partitions=partitions,
+                separator=separator,
+                encoding=encoding,
+                header=header,
+                rename=rename,
+                required=required,
+                contract=contract,
+                converter=converter,
+                quote=quote,
+                escape=escape,
+                parallel=parallel,
+                skip=skip,
+                origin_outputs=origin_outputs,
+            )
+            if wide is not None:
+                return wide
             with self._duck(scratch) as conn:
-                if members:
-                    files = _materialize(src, scratch / "raw", members)
-                else:
-                    files = _materialize(src, scratch / "raw")
-                if encoding.lower() in _LATIN1 and any(map(_has_c1_bytes, files)):
-                    files = _latin1_to_utf8(files, scratch / "utf8")
-                    encoding = "utf-8"
                 read = _read_csv_sql(
                     files,
                     separator=separator,
@@ -5325,6 +5394,106 @@ class LakeWriter:
         return LakeWriteResult(
             origin or src, outputs, "converted", int(rows or 0), cast_nulls
         )
+
+    def _try_wide_csv_polars(
+        self,
+        files: list[Path],
+        src: Path,
+        target: Path,
+        key: str,
+        digest: str,
+        staging: Path,
+        *,
+        partitions: dict[str, Any],
+        separator: str,
+        encoding: str,
+        header: bool,
+        rename: dict[str, str],
+        required: tuple[str, ...],
+        contract: DataContract | None,
+        converter: str,
+        quote: str | None,
+        escape: str | None,
+        parallel: bool,
+        skip: int,
+        origin_outputs: Collection[str] | None,
+    ) -> LakeWriteResult | None:
+        """Convert an ultra-wide untyped single CSV via Polars (DuckDB 2.x workaround).
+
+        Returns ``None`` when the input should stay on DuckDB.
+        """
+        if (
+            contract is not None
+            or not header
+            or len(files) != 1
+            or len(separator) != 1
+            or not parallel
+        ):
+            return None
+        quote_char = quote or '"'
+        if len(quote_char) != 1 or (escape is not None and escape != quote_char):
+            return None
+        polars_enc = _polars_csv_encoding(encoding)
+        if polars_enc is None:
+            return None
+        path = files[0]
+        raw_header = _read_csv_header(
+            path,
+            separator=separator,
+            encoding=polars_enc,
+            skip=skip,
+            quote=quote_char,
+        )
+        if raw_header is None or len(raw_header) < _WIDE_CSV_COLUMNS:
+            return None
+        out_cols = [rename.get(n, n) for n in _unique_names(raw_header)]
+        missing = [c for c in required if c not in out_cols]
+        if missing:
+            raise LakeError(
+                f"Unexpected header in {self.descriptor.source_id}/"
+                f"{self.descriptor.dataset_id}: missing {missing} "
+                f"(columns: {out_cols[:6]}...)"
+            )
+        logger.info(
+            "lake: %s has %d columns (>= %d); routing untyped CSV through Polars",
+            key,
+            len(out_cols),
+            _WIDE_CSV_COLUMNS,
+        )
+        try:
+            frame = pl.read_csv(
+                path,
+                separator=separator,
+                encoding=polars_enc,
+                has_header=False,
+                skip_rows=skip + 1,
+                new_columns=out_cols,
+                infer_schema_length=0,
+                quote_char=quote_char,
+                truncate_ragged_lines=True,
+                low_memory=True,
+                comment_prefix=None,
+            )
+        except pl.exceptions.NoDataError:
+            frame = pl.DataFrame(schema={c: pl.String for c in out_cols})
+        try:
+            return self._polars_convert(
+                frame,
+                src,
+                target,
+                key,
+                digest,
+                staging,
+                None,
+                converter,
+                partitions=partitions,
+                origin_outputs=origin_outputs,
+            )
+        finally:
+            del frame
+            import gc
+
+            gc.collect()
 
     def _typed_select(
         self,
