@@ -7,6 +7,12 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-22
+
+### Corrigido
+
+- Teste `test_lake_colisao_cabecalho`: só remove a coluna `ano` do Parquet quando ela está presente.
+
 ## [0.24.0] - 2026-12-22
 
 ### Alterado
