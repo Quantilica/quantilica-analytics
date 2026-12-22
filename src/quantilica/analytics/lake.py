@@ -198,8 +198,7 @@ def _arrow_batch_resolve_partitions(
         )
         differing[column] = n_diff
     plan_diff = {
-        col: (max(n, 1) if col in force_keep else n)
-        for col, n in differing.items()
+        col: (max(n, 1) if col in force_keep else n) for col, n in differing.items()
     }
     plan = [
         _PartitionClash(p.column, p.key, p.rename, differing.get(p.column, p.differing))
@@ -5643,10 +5642,7 @@ class LakeWriter:
                             for col_name, exs in b_examples.items():
                                 cur = total_examples.setdefault(col_name, [])
                                 for ex in exs:
-                                    if (
-                                        ex not in cur
-                                        and len(cur) < lake_tipos.EXAMPLES
-                                    ):
+                                    if ex not in cur and len(cur) < lake_tipos.EXAMPLES:
                                         cur.append(ex)
                             tbl = plain_table(df_typed.to_arrow())
                             del df_typed
@@ -5667,14 +5663,9 @@ class LakeWriter:
                             }
                             if target_schema is None:
                                 force_keep |= new_keep
-                            elif (
-                                new_keep - force_keep
-                                and any(
-                                    c not in target_schema.names
-                                    for c in (
-                                        cl.rename for cl in b_clashes if cl.rename
-                                    )
-                                )
+                            elif new_keep - force_keep and any(
+                                c not in target_schema.names
+                                for c in (cl.rename for cl in b_clashes if cl.rename)
                             ):
                                 force_keep |= new_keep
                                 retry = True
