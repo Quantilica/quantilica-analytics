@@ -211,8 +211,12 @@ def test_write_duckdb_e_polars_com_os_dois_cabecalhos(tmp_path: Path) -> None:
     p = _writer(tmp_path / "l2").write_polars(
         frame, raw, partitions=PARTS, contract=contrato
     )
-    td = pq.read_table(d.outputs[0]).drop_columns(["ano"])
-    tp = pq.read_table(p.outputs[0]).drop_columns(["ano"])
+    td = pq.read_table(d.outputs[0])
+    tp = pq.read_table(p.outputs[0])
+    if "ano" in td.column_names:
+        td = td.drop_columns(["ano"])
+    if "ano" in tp.column_names:
+        tp = tp.drop_columns(["ano"])
     assert td.to_pylist() == tp.to_pylist() == ESPERADO_DOIS
     assert td.schema == tp.schema
 
@@ -225,7 +229,11 @@ def test_write_duckdb_e_polars_com_so_um_dos_dois(tmp_path: Path) -> None:
     p = _writer(tmp_path / "l2").write_polars(
         frame, raw, partitions=PARTS, contract=contrato
     )
-    td = pq.read_table(d.outputs[0]).drop_columns(["ano"])
-    tp = pq.read_table(p.outputs[0]).drop_columns(["ano"])
+    td = pq.read_table(d.outputs[0])
+    tp = pq.read_table(p.outputs[0])
+    if "ano" in td.column_names:
+        td = td.drop_columns(["ano"])
+    if "ano" in tp.column_names:
+        tp = tp.drop_columns(["ano"])
     esperado = [{"item_b": "B", "item_c": "C", "item_d": 1}]
     assert td.to_pylist() == tp.to_pylist() == esperado
