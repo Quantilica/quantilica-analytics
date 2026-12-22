@@ -193,9 +193,7 @@ def test_conform_polars_com_os_dois_cabecalhos() -> None:
 def test_conform_polars_so_um_dos_dois() -> None:
     frame = pl.DataFrame({"Q6_7": ["B"], "Q11": ["C"], "Q1_1": ["1"]})
     out = lake_tipos.conform_polars(frame, _contrato())
-    assert out.data.to_dicts() == [
-        {"item_a": None, "item_b": "B", "item_c": "C", "item_d": 1}
-    ]
+    assert out.data.to_dicts() == [{"item_b": "B", "item_c": "C", "item_d": 1}]
     assert out.missing == ["item_a"]
 
 
@@ -229,5 +227,5 @@ def test_write_duckdb_e_polars_com_so_um_dos_dois(tmp_path: Path) -> None:
     )
     td = pq.read_table(d.outputs[0]).drop_columns(["ano"])
     tp = pq.read_table(p.outputs[0]).drop_columns(["ano"])
-    esperado = [{"item_a": None, "item_b": "B", "item_c": "C", "item_d": 1}]
+    esperado = [{"item_b": "B", "item_c": "C", "item_d": 1}]
     assert td.to_pylist() == tp.to_pylist() == esperado

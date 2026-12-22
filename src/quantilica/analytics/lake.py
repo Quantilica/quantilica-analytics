@@ -128,8 +128,9 @@ _LATIN1 = frozenset({"latin-1", "latin1", "iso-8859-1", "iso8859-1", "l1"})
 #: Above this column count, DuckDB 2.x hits a severe stall in
 #: ``COPY (SELECT * FROM read_csv(...)) TO ... (FORMAT PARQUET)`` (measured cliff
 #: between 1,000 and 2,000 columns on 50k rows; hours and gigabytes of temp spill
-#: on ``censo-escolar`` 2004-2006 with 3,260-3,808 columns). Untyped single-file
-#: CSVs at or above this threshold are read and written through Polars instead.
+#: on ``censo-escolar`` 2004-2006 with 3,260-3,808 columns). Single-file CSVs
+#: (untyped or with a typed TOML contract) at or above this threshold are read
+#: and written through Polars instead.
 _WIDE_CSV_COLUMNS = 1_000
 
 
@@ -162,7 +163,7 @@ def _read_csv_header(
                 line = fh.readline()
                 if not line:
                     return None
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     if encoding == "utf8" and line.startswith("\ufeff"):
         line = line[1:]
@@ -2815,8 +2816,8 @@ class LakeWriter:
         header is matched to ``nome_na_fonte`` (case, accents, spaces and
         punctuation ignored), every column is cleaned of its sentinels and parsed
         by the rules of :mod:`quantilica.analytics.lake_tipos`, a column missing
-        from the source becomes null of its type (listed in
-        ``quantilica.missing_columns``), an undeclared one is an error unless
+        from the source is omitted from the Parquet and listed in
+        ``quantilica.missing_columns``, an undeclared one is an error unless
         ``colunas_extras`` keeps it, and a column whose failures exceed
         ``max_invalid_frac`` raises :class:`LakeError` before anything is written.
         The Parquet carries ``quantilica.schema_version`` and the contract's
@@ -5418,19 +5419,22 @@ class LakeWriter:
         skip: int,
         origin_outputs: Collection[str] | None,
     ) -> LakeWriteResult | None:
-        """Convert an ultra-wide untyped single CSV via Polars (DuckDB 2.x workaround).
+        """Convert an ultra-wide single CSV via Polars (DuckDB 2.x workaround).
 
-        Returns ``None`` when the input should stay on DuckDB.
+        Supports untyped CSVs and typed TOML contracts; returns ``None`` when
+        the input should stay on DuckDB.
         """
+        typed = contract is not None and contract.conformado
         if (
-            contract is not None
+            (contract is not None and not typed)
             or not header
             or len(files) != 1
             or len(separator) != 1
             or not parallel
+            or quote == ""
         ):
             return None
-        quote_char = quote or '"'
+        quote_char = '"' if quote is None else quote
         if len(quote_char) != 1 or (escape is not None and escape != quote_char):
             return None
         polars_enc = _polars_csv_encoding(encoding)
@@ -5446,19 +5450,28 @@ class LakeWriter:
         )
         if raw_header is None or len(raw_header) < _WIDE_CSV_COLUMNS:
             return None
-        out_cols = [rename.get(n, n) for n in _unique_names(raw_header)]
-        missing = [c for c in required if c not in out_cols]
-        if missing:
-            raise LakeError(
-                f"Unexpected header in {self.descriptor.source_id}/"
-                f"{self.descriptor.dataset_id}: missing {missing} "
-                f"(columns: {out_cols[:6]}...)"
-            )
+        if typed:
+            # Preserve exact header spelling (case, accents, punctuation) so
+            # ``match_columns`` tie-breaking matches DuckDB; let DuckDB handle
+            # literal duplicate header strings.
+            if len(set(raw_header)) != len(raw_header):
+                return None
+            out_cols = raw_header
+        else:
+            out_cols = [rename.get(n, n) for n in _unique_names(raw_header)]
+            missing = [c for c in required if c not in out_cols]
+            if missing:
+                raise LakeError(
+                    f"Unexpected header in {self.descriptor.source_id}/"
+                    f"{self.descriptor.dataset_id}: missing {missing} "
+                    f"(columns: {out_cols[:6]}...)"
+                )
         logger.info(
-            "lake: %s has %d columns (>= %d); routing untyped CSV through Polars",
+            "lake: %s has %d columns (>= %d); routing %s CSV through Polars",
             key,
             len(out_cols),
             _WIDE_CSV_COLUMNS,
+            "typed" if typed else "untyped",
         )
         try:
             frame = pl.read_csv(
@@ -5484,7 +5497,7 @@ class LakeWriter:
                 key,
                 digest,
                 staging,
-                None,
+                contract if typed else None,
                 converter,
                 partitions=partitions,
                 origin_outputs=origin_outputs,
@@ -5557,10 +5570,6 @@ class LakeWriter:
                 )
         for src, f in match.pairs:
             if src is None:
-                if f.name in match.missing:
-                    outer.append(
-                        f"CAST(NULL AS {lake_tipos.sql_type(f)}) AS {_ident(f.name)}"
-                    )
                 continue
             if src not in out_of:  # dropped: it repeats the partition value
                 continue

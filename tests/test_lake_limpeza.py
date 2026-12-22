@@ -595,7 +595,8 @@ def test_conform_polars_mantem_as_linhas_com_so_um_float_para_string() -> None:
         got = out.data.lazy().collect()
         assert got.height == 3
         assert got["codigo"].to_list() == [None, None, None]
-        assert got["outra"].to_list() == [None, None, None]
+        assert "outra" not in got.columns
+        assert out.missing == ["outra"]
         assert out.cast_nulls == {"codigo": 2}
     so_float = DataContract.from_toml(
         '[dataset]\nid = "t"\nmax_invalid_frac = 1\n'

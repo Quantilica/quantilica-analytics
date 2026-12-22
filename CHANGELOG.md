@@ -7,6 +7,14 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+### Alterado
+
+- **Colunas declaradas no contrato e ausentes na era da fonte não são mais gravadas como colunas de nulos.** Tanto `write_duckdb` quanto `conform_polars`/`write_polars` passam a omitir do Parquet as colunas do contrato ausentes no cabeçalho do arquivo, mantendo-as registradas em `quantilica.missing_columns`. Isso reduz o tamanho dos rodapés em contratos largos, preserva a distinção entre coluna inexistente e coluna toda nula na evolução de esquema e recompõe a união pelos leitores (`union_by_name` no DuckDB e `scan_dataset` no Polars).
+
+### Corrigido
+
+- **CSVs ultra-largos (`>= 1.000` colunas) em `write_duckdb` passam a ser roteados para Polars tanto sem contrato quanto com contrato tipado.** Contorna a lentidão extrema e o spill em disco do DuckDB 2.x na escrita Parquet de arquivos muito largos, preservando a grafia exata do cabeçalho para o casamento do contrato (arquivos com cabeçalho literalmente duplicado ou `quote=""` seguem no DuckDB).
+
 ### Adicionado
 
 - **Coluna do contrato com o nome de uma chave de partição: comportamento documentado e coberto por teste.** Já era assim (nenhuma mudança de código, nenhum contrato muda): uma coluna `ano` do contrato, com a fonte trazendo também um `ano` próprio e a partição `ano=2024`, **não é erro**. Se os valores repetem a partição, a coluna é descartada (a chave a fornece, no caminho do arquivo); se diferem, a coluna é gravada como `ano_dado` (`ano_dado_2` se esse nome já existe no contrato), com um aviso (`column 'ano' collides with partition 'ano' and differs from it in N row(s)`) e a nota `quantilica.partition_renamed` no rodapé; `Ano`/`ANO` são sempre renomeadas. Vale igual em `write_duckdb` e `write_polars`, e para a coluna que chega por `nome_na_fonte` diferente. Para escolher o nome de saída, declare a coluna com outro nome (`nome = "ano_indicador"`, `nome_na_fonte = ["ano"]`). Os testes e o texto de `schema.py` descrevem as regras.

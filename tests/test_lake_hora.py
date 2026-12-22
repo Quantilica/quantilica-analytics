@@ -144,10 +144,10 @@ def test_write_duckdb_e_polars_gravam_time64_us(tmp_path: Path) -> None:
     T = dt.time
     for motor in ("duckdb", "polars"):
         file, table = _read(tmp_path, motor)
-        assert [str(t) for t in table.schema.types] == ["time64[us]"] * 3, motor
+        assert [str(t) for t in table.schema.types] == ["time64[us]"] * 2, motor
         assert table["hora_inicio"].to_pylist() == [T(13, 45, 30), T(9, 5), None, None]
         assert table["hora_fim"].to_pylist() == [T(8, 0), None, T(23, 59), T(0, 0)]
-        assert table["hora_ausente"].to_pylist() == [None] * 4
+        assert "hora_ausente" not in table.column_names
         meta = {k.decode(): v.decode() for k, v in file.schema_arrow.metadata.items()}
         assert json.loads(meta["quantilica.cast_nulls"]) == {
             "hora_inicio": 1,

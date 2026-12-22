@@ -25,6 +25,9 @@ from quantilica.analytics.lake import (
     SCHEMA_VERSION,
     LakeError,
     LakeWriter,
+    check_dataset,
+    duckdb_view_sql,
+    scan_dataset,
 )
 from quantilica.analytics.lake_parquet import parquet_options, plain_schema
 from quantilica.analytics.schema import (
@@ -1114,16 +1117,28 @@ def test_write_duckdb_sinonimos_por_era_coluna_ausente_e_extra(tmp_path: Path) -
     writer.write_duckdb(era1, partitions={"ano": "2024"}, contract=contract)
     res = writer.write_duckdb(era2, partitions={"ano": "2023"}, contract=contract)
     out = res.outputs[0]
-    assert _types(out)["quantidade"] == pa.int32()  # ausente: nulo do tipo
-    assert pq.read_table(out)["quantidade"].to_pylist() == [None]
+    # Colunas ausentes na era não são gravadas como colunas de nulos: ficam só em
+    # quantilica.missing_columns e aparecem na união por nome dos leitores.
+    assert "quantidade" not in _types(out)
+    assert "codigo_municipio_ibge" not in _types(out)
     assert json.loads(_footer(out)[META_MISSING_COLUMNS]) == [
         "quantidade",
         "codigo_municipio_ibge",
     ]
-    # mesmo esquema nos dois arquivos
-    a = pq.read_schema(next((lake / "src/ds/ano=2024").glob("*.parquet")))
-    b = pq.read_schema(out)
-    assert a.equals(b, check_metadata=False)
+    assert check_dataset(lake / "src/ds") == []
+    import duckdb
+
+    conn = duckdb.connect()
+    conn.execute(duckdb_view_sql(lake / "src/ds", "v"))
+    rows = conn.execute(
+        "SELECT ano, quantidade, codigo_municipio_ibge FROM v ORDER BY ano"
+    ).fetchall()
+    assert rows[0] == ("2023", None, None)
+    assert rows[1][0] == "2024" and rows[1][1] is not None
+    scanned = scan_dataset(lake / "src/ds").sort("ano").collect()
+    assert scanned.schema["quantidade"] == pl.Int32
+    assert scanned.schema["codigo_municipio_ibge"] == pl.String
+    assert scanned["quantidade"][0] is None
     # coluna extra: erro por padrão, texto normalizado quando pedido
     extra = _csv(tmp_path, "x.csv", "DT_COMPTC;Novidade Estranha\n01/01/2024;abc\n")
     with pytest.raises(LakeError, match="Novidade Estranha"):

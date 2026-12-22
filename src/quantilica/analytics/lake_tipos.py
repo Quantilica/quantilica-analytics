@@ -9,7 +9,10 @@ same rules, so that ``LakeWriter.write_duckdb`` (SQL over a CSV read as text) an
 * :func:`match_columns` pairs the source header with the contract (ignoring
   case, accents, spaces and punctuation); a column the contract does not
   declare is an error or is kept as text (``colunas_extras``); a declared
-  column the source lacks becomes null of the contract type.
+  column the source lacks is omitted from the Parquet and listed in
+  ``quantilica.missing_columns`` (so readers combining files by name and
+  profiles tracking schema evolution distinguish absent columns from all-null
+  ones, and wide contracts do not bloat footers).
 * the SQL builders (:func:`sql_clean`, :func:`sql_parse`) and the Polars
   builders (:func:`polars_clean`, :func:`polars_parse`) apply, for each column,
   the sentinels and the parser of its type.
@@ -1840,10 +1843,6 @@ def conform_polars(
     by_source = {c.f.name: c for c in cols}
     for source, f in match.pairs:
         if source is None:
-            if f.name in match.missing:
-                # as long as the frame, even if no other column is left in the select
-                nulls = pl.repeat(None, pl.len(), dtype=parse_type(f.tipo or ""))
-                typed.append(nulls.alias(f.name))
             continue
         typed.append(value_of(by_source[f.name], mat).alias(f.name))
     for source, out in match.extras:
@@ -1858,6 +1857,11 @@ def conform_polars(
             typed.append(pl.col(source).cast(pl.String).alias(name))
         else:  # geometry (binary) and text pass through under the reserved name
             typed.append(pl.col(source).alias(name))
+    if not typed:
+        raise TiposError(
+            f"o contrato {contract.dataset_id!r}: nenhuma coluna da fonte restou "
+            "para gravar"
+        )
     try:
         result = frame.select(typed)
     except pl.exceptions.PolarsError as exc:

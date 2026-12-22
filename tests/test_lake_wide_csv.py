@@ -199,7 +199,7 @@ def test_non_eligible_csv_stays_on_duckdb(
     csv_path = _write_csv(tmp_path / "dados.csv", ["A|B|C|D|E", "1|2|3|4|5"])
     writer = LakeWriter(tmp_path / "lake", _descriptor())
 
-    # 1) com contrato -> DuckDB
+    # 1) contrato Python legado -> DuckDB
     calls = 0
     writer.write_duckdb(
         csv_path,
@@ -207,6 +207,17 @@ def test_non_eligible_csv_stays_on_duckdb(
         separator="|",
         contract=DataContract("wide", [Field("a", pl.String)]),
         file_key_name="k1",
+    )
+    assert calls == 1
+
+    # 2) quote="" -> DuckDB
+    calls = 0
+    writer.write_duckdb(
+        csv_path,
+        partitions={"ano": 2024},
+        separator="|",
+        quote="",
+        file_key_name="k1b",
     )
     assert calls == 1
 
@@ -259,3 +270,125 @@ def test_real_threshold_routes_1000_columns_to_polars(
     res = writer.write_duckdb(csv_path, partitions={"ano": 2024}, separator="|")
     assert res.rows == 1
     assert len(pq.ParquetFile(res.outputs[0]).schema_arrow.names) == 1000
+
+
+def test_wide_csv_with_typed_contract_routes_to_polars_and_omits_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    cols = ["Q6_7", "Q67", "V_DEC"] + [f"C{i}" for i in range(7)]
+    lines = [
+        "|".join(cols),
+        "|".join(["01", "02", "12,50"] + ["s"] * 7),
+        "|".join(["03", "", "1,25"] + ["n"] * 7),
+    ]
+    csv_path = _write_csv(tmp_path / "tipado.csv", lines, encoding="latin-1")
+    toml = "\n".join(
+        [
+            "[dataset]",
+            'id = "wide"',
+            "contract_version = 2",
+            'colunas_extras = "erro"',
+            "",
+            "[[coluna]]",
+            'nome = "item_a"',
+            'nome_na_fonte = ["Q6_7"]',
+            'tipo = "string"',
+            'descricao = "Primeira."',
+            "",
+            "[[coluna]]",
+            'nome = "item_b"',
+            'nome_na_fonte = ["Q67"]',
+            'tipo = "string"',
+            'descricao = "Segunda."',
+            "",
+            "[[coluna]]",
+            'nome = "v_dec"',
+            'nome_na_fonte = ["V_DEC"]',
+            'tipo = "decimal(10,2)"',
+            'separador_decimal = ","',
+            'descricao = "Valor."',
+            "",
+            "[[coluna]]",
+            'nome = "ausente_da_era"',
+            'nome_na_fonte = ["AUSENTE"]',
+            'tipo = "int32"',
+            'descricao = "Ausente."',
+            *[
+                (
+                    f'\n[[coluna]]\nnome = "c{i}"\nnome_na_fonte = ["C{i}"]\n'
+                    f'tipo = "string"\ndescricao = "Col {i}."'
+                )
+                for i in range(7)
+            ],
+        ]
+    )
+    contract = DataContract.from_toml(toml)
+
+    monkeypatch.setattr(lake_mod, "_WIDE_CSV_COLUMNS", 10_000)
+    r_duck = LakeWriter(tmp_path / "lake_duck", _descriptor()).write_duckdb(
+        csv_path,
+        partitions={"ano": 2004},
+        separator="|",
+        encoding="latin-1",
+        contract=contract,
+    )
+
+    monkeypatch.setattr(lake_mod, "_WIDE_CSV_COLUMNS", 10)
+    monkeypatch.setattr(LakeWriter, "_duck", _fail_duck)
+    r_polars = LakeWriter(tmp_path / "lake_polars", _descriptor()).write_duckdb(
+        csv_path,
+        partitions={"ano": 2004},
+        separator="|",
+        encoding="latin-1",
+        contract=contract,
+    )
+
+    assert r_duck.rows == r_polars.rows == 2
+    p_pf = pq.ParquetFile(r_polars.outputs[0])
+    d_pf = pq.ParquetFile(r_duck.outputs[0])
+    assert p_pf.schema_arrow.names == d_pf.schema_arrow.names
+    assert "ausente_da_era" not in p_pf.schema_arrow.names
+    assert [str(f.type) for f in p_pf.schema_arrow] == [
+        str(f.type) for f in d_pf.schema_arrow
+    ]
+    meta = {k.decode(): v.decode() for k, v in p_pf.schema_arrow.metadata.items()}
+    assert meta["quantilica.schema_version"] == "2"
+    assert json.loads(meta["quantilica.missing_columns"]) == ["ausente_da_era"]
+    assert pl.read_parquet(r_polars.outputs[0]).equals(
+        pl.read_parquet(r_duck.outputs[0]), null_equal=True
+    )
+
+
+def test_wide_csv_typed_exact_dup_header_stays_on_duckdb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lake_mod, "_WIDE_CSV_COLUMNS", 4)
+    calls = 0
+    orig_duck = LakeWriter._duck
+
+    def spy_duck(self, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig_duck(self, *args, **kwargs)
+
+    monkeypatch.setattr(LakeWriter, "_duck", spy_duck)
+    csv_path = _write_csv(tmp_path / "dup.csv", ["A|A|B|C", "1|2|3|4"])
+    toml = (
+        '[dataset]\nid = "wide"\ncontract_version = 2\n'
+        '[[coluna]]\nnome = "a"\nnome_na_fonte = ["A"]\n'
+        'tipo = "string"\ndescricao = "A."\n'
+        '[[coluna]]\nnome = "b"\nnome_na_fonte = ["B"]\n'
+        'tipo = "string"\ndescricao = "B."\n'
+        '[[coluna]]\nnome = "c"\nnome_na_fonte = ["C"]\n'
+        'tipo = "string"\ndescricao = "C."\n'
+    )
+    with pytest.raises(LakeError):
+        LakeWriter(tmp_path / "lake", _descriptor()).write_duckdb(
+            csv_path,
+            partitions={"ano": 2024},
+            separator="|",
+            contract=DataContract.from_toml(toml),
+        )
+    assert calls == 1
