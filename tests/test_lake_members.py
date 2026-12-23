@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import polars as pl
@@ -15,6 +17,7 @@ from quantilica.analytics.lake import (
     ORIGIN_COLUMN,
     LakeError,
     LakeWriter,
+    _materialize,
     check_dataset,
     compact_members,
     scan_dataset,
@@ -282,3 +285,59 @@ def test_check_dataset_conta_por_particao_acima_do_limite(
         lake_mod, "_POLARS_MAX_COUNT", 4
     )  # força o caminho por partição
     assert check_dataset(lake / "datasus" / "sih-rd") == []
+
+
+def _seven_zip_two_folders(tmp_path: Path) -> Path:
+    fonte = tmp_path / "fonte"
+    for pasta in ("a", "b"):
+        (fonte / pasta).mkdir(parents=True)
+        (fonte / pasta / "dados.csv").write_text(f"x\nfrom_{pasta}\n")
+    archive = tmp_path / "pacote.7z"
+    subprocess.run(
+        ["7z", "a", "-bd", str(archive), "a", "b"],
+        cwd=fonte,
+        check=True,
+        capture_output=True,
+    )
+    return archive
+
+
+@pytest.mark.skipif(shutil.which("7z") is None, reason="7z not installed")
+def test_materialize_7z_nome_repetido_em_pastas_nao_se_sobrescreve(
+    tmp_path: Path,
+) -> None:
+    files = _materialize(_seven_zip_two_folders(tmp_path), tmp_path / "tmp")
+
+    assert {p.parent.name: p.read_text() for p in files} == {
+        "a": "x\nfrom_a\n",
+        "b": "x\nfrom_b\n",
+    }
+
+
+@pytest.mark.skipif(shutil.which("7z") is None, reason="7z not installed")
+def test_materialize_7z_members_casa_o_caminho_e_o_nome_base(tmp_path: Path) -> None:
+    archive = _seven_zip_two_folders(tmp_path)
+
+    [by_path] = _materialize(archive, tmp_path / "t1", "b/dados.csv")
+    assert by_path.read_text() == "x\nfrom_b\n"
+    both = _materialize(archive, tmp_path / "t2", "dados.csv")
+    assert [p.read_text() for p in both] == ["x\nfrom_a\n", "x\nfrom_b\n"]
+
+
+@pytest.mark.skipif(shutil.which("7z") is None, reason="7z not installed")
+def test_materialize_7z_arquivo_unico_na_raiz(tmp_path: Path) -> None:
+    fonte = tmp_path / "fonte"
+    fonte.mkdir()
+    (fonte / "dados.csv").write_text("x\n1\n")
+    archive = tmp_path / "pacote.7z"
+    subprocess.run(
+        ["7z", "a", "-bd", str(archive), "dados.csv"],
+        cwd=fonte,
+        check=True,
+        capture_output=True,
+    )
+
+    [path] = _materialize(archive, tmp_path / "tmp")
+
+    assert path == tmp_path / "tmp" / "dados.csv"
+    assert path.read_text() == "x\n1\n"

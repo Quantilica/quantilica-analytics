@@ -7,6 +7,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Corrigido
+
+- **Pacote `.7z` com o mesmo nome de arquivo em pastas diferentes não perde mais dados.** A extração usava `7z e`, que achata a árvore e, com `-y`, deixava só o último de `a/dados.csv` e `b/dados.csv`. Agora usa `7z x`: os caminhos são preservados (como no `.zip`), `members=` casa o caminho do membro ou o nome-base, e um arquivo extraído fora da pasta de trabalho é recusado com `LakeError`.
+
 ## [0.24.1] - 2026-12-22
 
 ### Corrigido

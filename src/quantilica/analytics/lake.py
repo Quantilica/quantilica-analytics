@@ -1011,11 +1011,12 @@ def _scratch_dir(staging: Path) -> Path:
 def _materialize(src: Path, tmp: Path, members: str | None = None) -> list[Path]:
     """Text files to read: the file itself, or the members of a ZIP/7z.
 
-    A ``.gz`` is decompressed to ``tmp``. ``members`` is a case-insensitive
-    glob (``fnmatch``) on the member's path inside the archive; only the
-    matching members are read, whatever their suffix. It is an error for it to
-    match none. Without ``members`` the data members are chosen by
-    :func:`_data_member_names`.
+    A 7z is extracted keeping the member paths (``7z x``): same-named members
+    in different folders do not overwrite each other. A ``.gz`` is decompressed
+    to ``tmp``. ``members`` is a case-insensitive glob (``fnmatch``) on the
+    member's path inside the archive; only the matching members are read,
+    whatever their suffix. It is an error for it to match none. Without
+    ``members`` the data members are chosen by :func:`_data_member_names`.
     """
     suffix = src.suffix.lower()
     if suffix in TEXT_SUFFIXES:
@@ -1038,7 +1039,7 @@ def _materialize(src: Path, tmp: Path, members: str | None = None) -> list[Path]
         if tool is None:
             raise LakeError("7z not found in PATH (required for .7z files)")
         proc = subprocess.run(
-            [tool, "e", "-y", "-bd", f"-o{tmp}", str(src)],
+            [tool, "x", "-y", "-bd", f"-o{tmp}", str(src)],
             capture_output=True,
             text=True,
         )
@@ -1046,9 +1047,13 @@ def _materialize(src: Path, tmp: Path, members: str | None = None) -> list[Path]
             raise LakeError(f"7z failed on {src.name}: {proc.stderr.strip()[-300:]}")
     else:
         raise LakeError(f"Unsupported format: {src.name}")
-    extracted = {
-        p.relative_to(tmp).as_posix(): p for p in tmp.rglob("*") if p.is_file()
-    }
+    resolved_tmp = tmp.resolve()
+    extracted = {}
+    for p in sorted(tmp.rglob("*")):
+        if not p.resolve().is_relative_to(resolved_tmp):
+            raise LakeError(f"{src.name} has a member outside the work dir: {p.name}")
+        if p.is_file():
+            extracted[p.relative_to(tmp).as_posix()] = p
     chosen = _select_member_names(extracted, members, src.name)
     return [extracted[name] for name in chosen]
 
