@@ -1,7 +1,6 @@
 """Group write path of :class:`~quantilica.analytics.lake.LakeWriter`."""
 
 # The methods use state and methods that LakeWriter and the other mixins define.
-# pyright: reportAttributeAccessIssue=false
 
 from __future__ import annotations
 
@@ -20,6 +19,7 @@ from quantilica.core.lake import file_key
 
 from quantilica.analytics import lake_tipos
 from quantilica.analytics.lake_duckdb import _describe, _ident, _kv_options, _lit
+from quantilica.analytics.lake_estado import _EstadoDoEscritor
 from quantilica.analytics.lake_fs import sha256_file
 from quantilica.analytics.lake_grupo_apoio import (
     _apply_targets,
@@ -94,7 +94,7 @@ from quantilica.analytics.lake_scratch import dataset_lock
 logger = logging.getLogger("quantilica.analytics.lake")
 
 
-class _GrupoMixin:
+class _GrupoMixin(_EstadoDoEscritor):
     """``write_group`` and its planning, staging and conversion."""
 
     def is_current_group(

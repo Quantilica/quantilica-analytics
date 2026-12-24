@@ -2,7 +2,6 @@
 :class:`~quantilica.analytics.lake.LakeWriter`."""
 
 # The methods use state and methods that LakeWriter and the other mixins define.
-# pyright: reportAttributeAccessIssue=false
 
 from __future__ import annotations
 
@@ -18,6 +17,7 @@ from typing import Any
 from quantilica.core.lake import DESCRIPTOR_FILENAME, partition_dir
 from quantilica.core.manifests import read_manifest_sidecar
 
+from quantilica.analytics.lake_estado import _EstadoDoEscritor
 from quantilica.analytics.lake_fs import (
     _copy_to,
     _durable_replace,
@@ -57,7 +57,7 @@ from quantilica.analytics.schema import DataContract
 from quantilica.analytics.writer import manifest_to_metadata
 
 
-class _PublicacaoMixin:
+class _PublicacaoMixin(_EstadoDoEscritor):
     """Target, staging, metadata and publication shared by the write paths."""
 
     # -- shared plumbing --

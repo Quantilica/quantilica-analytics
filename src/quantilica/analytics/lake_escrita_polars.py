@@ -1,7 +1,6 @@
 """Polars write path of :class:`~quantilica.analytics.lake.LakeWriter`."""
 
 # The methods use state and methods that LakeWriter and the other mixins define.
-# pyright: reportAttributeAccessIssue=false
 
 from __future__ import annotations
 
@@ -29,6 +28,7 @@ from quantilica.analytics.lake_duckdb import (
     _try_cast,
     _unique_names,
 )
+from quantilica.analytics.lake_estado import _EstadoDoEscritor
 from quantilica.analytics.lake_fs import _rewrite_parquet_metadata, sha256_file
 from quantilica.analytics.lake_modelo import (
     META_CAST_NULLS,
@@ -72,7 +72,7 @@ _WIDE_CSV_BLOCK_BYTES = 16 << 20
 _WIDE_ROW_GROUP_ROWS = 32_768
 
 
-class _EscritaPolarsMixin:
+class _EscritaPolarsMixin(_EstadoDoEscritor):
     """``write_polars`` and the Polars conversion (wide CSV included)."""
 
     def write_polars(

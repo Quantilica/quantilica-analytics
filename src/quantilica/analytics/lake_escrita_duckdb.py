@@ -2,7 +2,6 @@
 and one member)."""
 
 # The methods use state and methods that LakeWriter and the other mixins define.
-# pyright: reportAttributeAccessIssue=false
 
 from __future__ import annotations
 
@@ -28,6 +27,7 @@ from quantilica.analytics.lake_arquivos import (
     _read_csv_sql,
 )
 from quantilica.analytics.lake_duckdb import _describe, _ident, _kv_options, _lit
+from quantilica.analytics.lake_estado import _EstadoDoEscritor
 from quantilica.analytics.lake_fs import sha256_file
 from quantilica.analytics.lake_grupo_apoio import (
     _member_literal,
@@ -87,7 +87,7 @@ from quantilica.analytics.schema import DataContract
 logger = logging.getLogger("quantilica.analytics.lake")
 
 
-class _EscritaDuckdbMixin:
+class _EscritaDuckdbMixin(_EstadoDoEscritor):
     """``write_duckdb``, ``write_member`` and their conversion."""
 
     def write_duckdb(

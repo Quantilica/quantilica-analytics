@@ -2,7 +2,6 @@
 (``is_current``, ``origin_*``, ``prune_outputs``)."""
 
 # The methods use state and methods that LakeWriter and the other mixins define.
-# pyright: reportAttributeAccessIssue=false
 
 from __future__ import annotations
 
@@ -19,6 +18,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from quantilica.core.lake import file_key
 
+from quantilica.analytics.lake_estado import _EstadoDoEscritor
 from quantilica.analytics.lake_fs import sha256_file
 from quantilica.analytics.lake_leitura import _list_origin_dir
 from quantilica.analytics.lake_modelo import (
@@ -67,7 +67,7 @@ class _DirListing:
     files: dict[str, tuple[int, int]]  # Parquet path -> (size, mtime_ns)
 
 
-class _OrigensMixin:
+class _OrigensMixin(_EstadoDoEscritor):
     """Footer index, origin queries and pruning."""
 
     def is_current(
