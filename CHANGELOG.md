@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Alterado
+
+- Mudança interna, sem efeito para quem usa: o módulo `quantilica.analytics.lake` foi dividido em módulos menores (`lake_modelo`, `lake_escritor`, `lake_leitura` e outros), e continua exportando os mesmos nomes, com as mesmas assinaturas.
+
 ## [0.24.2] - 2026-12-23
 
 ### Corrigido
