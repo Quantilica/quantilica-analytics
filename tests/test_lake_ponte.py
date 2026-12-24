@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import sys
 from pathlib import Path
 
@@ -155,3 +156,38 @@ def test_nome_importado_com_outro_objeto_nao_e_repassado() -> None:
         assert vars(lake_audit).get("_check_readers") is original
     finally:
         lake._check_readers = anterior
+
+
+def test_reload_da_fachada_nao_repassa_atributos_de_modulo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    antes = {
+        nome: (
+            vars(sys.modules[nome])["__name__"],
+            vars(sys.modules[nome]).get("__file__"),
+            sys.modules[nome].__spec__.name,
+        )
+        for nome in lake_ponte.FAMILIA
+    }
+    donos = _donos("_connect")
+    original = lake._connect
+    importlib.reload(lake)
+    try:
+        for nome in lake_ponte.FAMILIA:
+            modulo = sys.modules[nome]
+            assert (
+                modulo.__name__,
+                getattr(modulo, "__file__", None),
+                modulo.__spec__.name,
+            ) == antes[nome]
+        assert lake.__name__ == "quantilica.analytics.lake"
+        assert lake.__spec__.name == "quantilica.analytics.lake"
+        assert type(lake).__name__ == "_Fachada"
+        # um remendo feito depois do reload ainda chega aos donos
+        assert _donos("_connect") == donos
+        monkeypatch.setattr(lake, "_connect", 42)
+        assert all(vars(sys.modules[m])["_connect"] == 42 for m in donos)
+        monkeypatch.undo()
+        assert all(vars(sys.modules[m])["_connect"] is original for m in donos)
+    finally:
+        monkeypatch.undo()
