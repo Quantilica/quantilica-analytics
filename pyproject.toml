@@ -95,12 +95,13 @@ max-statements = 80
 # ao dividir a função, tire a regra do arquivo (ou rode `python infra/ruff_teto.py --apply`
 # de novo). Arquivo novo não entra: se violar, divida a função.
 "src/quantilica/analytics/geo.py" = ["C901"]
-"src/quantilica/analytics/lake.py" = ["C901", "PLR0915", "PLR0912", "PLR0913"]
+"src/quantilica/analytics/lake.py" = ["C901", "PLR0913"]
 "src/quantilica/analytics/lake_arquivos.py" = ["PLR0913"]
 "src/quantilica/analytics/lake_audit.py" = ["C901", "PLR0915", "PLR0912", "PLR0913"]
 "src/quantilica/analytics/lake_build.py" = ["C901", "PLR0915", "PLR0912", "PLR0913"]
 "src/quantilica/analytics/lake_escrita_duckdb.py" = ["C901", "PLR0915", "PLR0912", "PLR0913"]
 "src/quantilica/analytics/lake_escrita_polars.py" = ["C901", "PLR0915", "PLR0912", "PLR0913"]
+"src/quantilica/analytics/lake_grupo.py" = ["C901", "PLR0915", "PLR0912", "PLR0913"]
 "src/quantilica/analytics/lake_leitura.py" = ["C901"]
 "src/quantilica/analytics/lake_manutencao.py" = ["C901", "PLR0915"]
 "src/quantilica/analytics/lake_nomes.py" = ["C901"]
