@@ -67,6 +67,16 @@ from quantilica.core.lake import dataset_lock as _core_dataset_lock
 from quantilica.core.manifests import read_manifest_sidecar, trusted_sha256
 
 from quantilica.analytics import lake_tipos
+from quantilica.analytics.lake_fs import (
+    _CROSS_VOLUME_ERRNOS,
+    _copy_to,
+    _durable_replace,
+    _existing_ancestor,
+    _rewrite_parquet_metadata,
+    _rmdir_if_empty_tmp,
+    _same_volume,
+    sha256_file,
+)
 from quantilica.analytics.lake_modelo import (
     _DADO_SUFFIX,
     _DATE_IN_NAME,
@@ -131,22 +141,6 @@ from quantilica.analytics.writer import manifest_to_metadata
 logger = logging.getLogger("quantilica.analytics.lake")
 
 
-def sha256_file(path: str | os.PathLike[str]) -> str:
-    """SHA-256 of a raw file, reusing the digest of its sidecar when it is trusted.
-
-    Every write path of :class:`LakeWriter` hashes its raw input through this
-    module-level name, which delegates to
-    :func:`quantilica.core.manifests.trusted_sha256`: with a valid
-    ``<file>.manifest.json`` whose size and mtime agree with the file, the bytes
-    are not read (they may live on a network mount, where reading them on every
-    build means downloading the source again). It stays a plain function of this
-    module, looked up at call time, so that callers can still replace
-    ``quantilica.analytics.lake.sha256_file`` to count or cache hashes; the
-    audit (``lake_audit``) keeps its own, always-reading hash.
-    """
-    return trusted_sha256(path)
-
-
 TEXT_SUFFIXES = frozenset({".csv", ".txt"})
 # Suffixes of package members that are known not to be data (documentation,
 # office files, images, web pages). Used only when no member has a text suffix.
@@ -190,27 +184,6 @@ def _transcode_skip_header_latin1(src: Path, dst: Path, *, skip_lines: int) -> N
                 break
         while chunk := fin.read(4 << 20):
             fout.write(chunk.decode("latin-1").encode("utf-8"))
-
-
-def _rewrite_parquet_metadata(path: Path, meta: dict[str, str]) -> None:
-    """Stream-rewrite Parquet file metadata without loading the table into RAM."""
-    options = parquet_options()
-    source = pq.ParquetFile(path)
-    target = plain_schema(source.schema_arrow).with_metadata(
-        {k.encode(): v.encode() for k, v in meta.items()}
-    )
-    tmp = path.with_name(path.name + ".meta")
-    try:
-        with pq.ParquetWriter(tmp, target, **options.pyarrow()) as writer:
-            for batch in source.iter_batches(batch_size=options.row_group_size):
-                writer.write_table(
-                    pa.Table.from_batches([batch]).cast(target),
-                    row_group_size=options.row_group_size,
-                )
-        source.close()
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
 
 
 def _arrow_batch_resolve_partitions(
@@ -1460,91 +1433,6 @@ def member_matches(
         period=_normalize_period(period),
         strict_period=strict_period,
     )
-
-
-def _existing_ancestor(path: Path) -> Path:
-    while not path.exists() and path != path.parent:
-        path = path.parent
-    return path
-
-
-def _same_volume(a: Path, b: Path) -> bool:
-    """Whether ``a`` and ``b`` (or their nearest existing ancestors) share a device."""
-    try:
-        return (
-            os.stat(_existing_ancestor(a)).st_dev
-            == os.stat(_existing_ancestor(b)).st_dev
-        )
-    except OSError:
-        return False
-
-
-def _copy_to(tmp: Path, hop_dir: Path) -> Path:
-    """Copy ``tmp`` into ``hop_dir`` (flushed to disk); returns the copy's path."""
-    hop_dir.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(dir=hop_dir, prefix=".", suffix=TMP_SUFFIX)
-    os.close(fd)
-    hop = Path(name)
-    try:
-        shutil.copyfile(tmp, hop)
-        with open(hop, "rb+") as fh:
-            os.fsync(fh.fileno())
-    except BaseException:
-        hop.unlink(missing_ok=True)
-        raise
-    return hop
-
-
-def _rmdir_if_empty_tmp(directory: Path) -> None:
-    """Remove a ``.tmp`` directory that a cross-volume copy left empty."""
-    if directory.name == TMP_DIRNAME:
-        try:
-            directory.rmdir()
-        except OSError:
-            pass
-
-
-_CROSS_VOLUME_ERRNOS = frozenset(
-    {errno.EXDEV, errno.EINVAL, errno.ENOTSUP, errno.EPERM}
-)
-
-
-def _durable_replace(tmp: Path, final: Path, hop_dir: Path | None = None) -> None:
-    """``os.replace`` after flushing ``tmp`` to disk.
-
-    Without the flush, a power loss right after the rename can leave ``final``
-    with a truncated body (seen on Windows: "Parquet magic bytes not found"),
-    and in a grouped file the old per-member files are already gone.
-
-    When ``tmp`` is on another volume (the scratch directory), the rename is
-    not possible: the file is copied next to ``final`` first (into ``hop_dir``,
-    which must be on ``final``'s volume; default ``final``'s directory) and the
-    rename is done there, so ``final`` is never seen half written. The volumes
-    are compared by device before the rename is tried; a rename that fails with
-    ``EXDEV``, ``EINVAL``, ``ENOTSUP`` or ``EPERM`` (what a virtual or network
-    disk says for "not on the same volume") also falls back to the copy. Any
-    other error (a ``PermissionError`` on an open file, ``ENOSPC``) is raised.
-    An empty ``.tmp`` directory left by the copy is removed.
-    """
-    with open(tmp, "rb+") as fh:
-        os.fsync(fh.fileno())
-    if _same_volume(tmp, final):
-        try:
-            os.replace(tmp, final)
-            return
-        except OSError as exc:
-            if exc.errno not in _CROSS_VOLUME_ERRNOS:
-                raise
-    hop_dir = hop_dir or final.parent
-    hop = _copy_to(tmp, hop_dir)
-    try:
-        os.replace(hop, final)
-    except BaseException:
-        hop.unlink(missing_ok=True)
-        raise
-    finally:
-        _rmdir_if_empty_tmp(hop_dir)
-    tmp.unlink(missing_ok=True)
 
 
 def _kv_options(meta: dict[str, str]) -> str:
