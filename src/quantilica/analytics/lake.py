@@ -73,8 +73,6 @@ from quantilica.analytics.lake_arquivos import (
     _LATIN1,
     _NON_DATA_NAME,
     _SEPARATOR_CANDIDATES,
-    NON_DATA_SUFFIXES,
-    TEXT_SUFFIXES,
     _data_member_names,
     _detect_encoding,
     _find_skip_until,
@@ -90,13 +88,13 @@ from quantilica.analytics.lake_arquivos import (
     _select_member_names,
     _sniff_separator,
     _transcode_skip_header_latin1,
-    detect_encoding,
-    find_skip_until,
 )
+from quantilica.analytics.lake_arquivos import NON_DATA_SUFFIXES as NON_DATA_SUFFIXES
+from quantilica.analytics.lake_arquivos import TEXT_SUFFIXES as TEXT_SUFFIXES
+from quantilica.analytics.lake_arquivos import detect_encoding as detect_encoding
+from quantilica.analytics.lake_arquivos import find_skip_until as find_skip_until
 from quantilica.analytics.lake_duckdb import (
     _MEMORY_RE,
-    DUCKDB_MEMORY_ENV,
-    DUCKDB_THREADS_ENV,
     _connect,
     _describe,
     _duckdb_type,
@@ -107,15 +105,17 @@ from quantilica.analytics.lake_duckdb import (
     _normalize_name,
     _try_cast,
     _unique_names,
-    duckdb_env_settings,
 )
+from quantilica.analytics.lake_duckdb import DUCKDB_MEMORY_ENV as DUCKDB_MEMORY_ENV
+from quantilica.analytics.lake_duckdb import DUCKDB_THREADS_ENV as DUCKDB_THREADS_ENV
+from quantilica.analytics.lake_duckdb import duckdb_env_settings as duckdb_env_settings
 from quantilica.analytics.lake_escrita_polars import (
     _WIDE_CSV_BLOCK_BYTES,
     _WIDE_CSV_COLUMNS,
     _WIDE_ROW_GROUP_ROWS,
 )
 from quantilica.analytics.lake_escritor import (
-    LakeWriter,
+    LakeWriter as LakeWriter,
 )
 from quantilica.analytics.lake_fs import (
     _CROSS_VOLUME_ERRNOS,
@@ -125,8 +125,8 @@ from quantilica.analytics.lake_fs import (
     _rewrite_parquet_metadata,
     _rmdir_if_empty_tmp,
     _same_volume,
-    sha256_file,
 )
+from quantilica.analytics.lake_fs import sha256_file as sha256_file
 from quantilica.analytics.lake_grupo_apoio import (
     _INTEGER_ORDER,
     _apply_targets,
@@ -158,12 +158,12 @@ from quantilica.analytics.lake_leitura import (
     _dataset_files,
     _hidden_columns,
     _list_origin_dir,
-    check_dataset,
-    duckdb_view_sql,
-    scan_dataset,
 )
+from quantilica.analytics.lake_leitura import check_dataset as check_dataset
+from quantilica.analytics.lake_leitura import duckdb_view_sql as duckdb_view_sql
+from quantilica.analytics.lake_leitura import scan_dataset as scan_dataset
 from quantilica.analytics.lake_manutencao import (
-    compact_members,
+    compact_members as compact_members,
 )
 from quantilica.analytics.lake_modelo import (
     _DADO_SUFFIX,
@@ -172,40 +172,6 @@ from quantilica.analytics.lake_modelo import (
     _PART_NAME,
     _PARTITION_DIR,
     _PARTITION_TYPES,
-    ENTRY_FIELDS,
-    ENTRY_PARTITION_RENAMED,
-    ENTRY_PERIOD,
-    IF_CONVERTER_OLDER_ENV,
-    MEMBER_PERIOD_VERSION,
-    META_CAST_NULLS,
-    META_CAST_REPORT,
-    META_CONTRACT_ID,
-    META_CONTRACT_SHA256,
-    META_CONTRACT_VERSION,
-    META_CONVERTED_AT,
-    META_CONVERTER_REVISION,
-    META_FILE_KEY,
-    META_LAYOUT,
-    META_MEMBER_COLUMNS,
-    META_MEMBER_PERIOD,
-    META_MEMBERS,
-    META_MISSING_COLUMNS,
-    META_ORIGIN_OUTPUTS,
-    META_ORIGIN_SHA,
-    META_PARTITION_RENAMED,
-    META_SCHEMA_VERSION,
-    ORIGIN_COLUMN,
-    REQUIRED_METADATA,
-    SCHEMA_VERSION,
-    TMP_DIRNAME,
-    TMP_SUFFIX,
-    DuckSource,
-    GroupMember,
-    GroupWriteResult,
-    LakeError,
-    LakeWriteResult,
-    MemberData,
-    PrunedOutput,
     __version__,
     _declared_types,
     _duckdb_part_number,
@@ -215,7 +181,57 @@ from quantilica.analytics.lake_modelo import (
     _GroupState,
     _partition_type,
 )
-from quantilica.analytics.lake_nomes import RESERVADOS
+from quantilica.analytics.lake_modelo import ENTRY_FIELDS as ENTRY_FIELDS
+from quantilica.analytics.lake_modelo import (
+    ENTRY_PARTITION_RENAMED as ENTRY_PARTITION_RENAMED,
+)
+from quantilica.analytics.lake_modelo import ENTRY_PERIOD as ENTRY_PERIOD
+from quantilica.analytics.lake_modelo import (
+    IF_CONVERTER_OLDER_ENV as IF_CONVERTER_OLDER_ENV,
+)
+from quantilica.analytics.lake_modelo import (
+    MEMBER_PERIOD_VERSION as MEMBER_PERIOD_VERSION,
+)
+from quantilica.analytics.lake_modelo import META_CAST_NULLS as META_CAST_NULLS
+from quantilica.analytics.lake_modelo import META_CAST_REPORT as META_CAST_REPORT
+from quantilica.analytics.lake_modelo import META_CONTRACT_ID as META_CONTRACT_ID
+from quantilica.analytics.lake_modelo import (
+    META_CONTRACT_SHA256 as META_CONTRACT_SHA256,
+)
+from quantilica.analytics.lake_modelo import (
+    META_CONTRACT_VERSION as META_CONTRACT_VERSION,
+)
+from quantilica.analytics.lake_modelo import META_CONVERTED_AT as META_CONVERTED_AT
+from quantilica.analytics.lake_modelo import (
+    META_CONVERTER_REVISION as META_CONVERTER_REVISION,
+)
+from quantilica.analytics.lake_modelo import META_FILE_KEY as META_FILE_KEY
+from quantilica.analytics.lake_modelo import META_LAYOUT as META_LAYOUT
+from quantilica.analytics.lake_modelo import META_MEMBER_COLUMNS as META_MEMBER_COLUMNS
+from quantilica.analytics.lake_modelo import META_MEMBER_PERIOD as META_MEMBER_PERIOD
+from quantilica.analytics.lake_modelo import META_MEMBERS as META_MEMBERS
+from quantilica.analytics.lake_modelo import (
+    META_MISSING_COLUMNS as META_MISSING_COLUMNS,
+)
+from quantilica.analytics.lake_modelo import META_ORIGIN_OUTPUTS as META_ORIGIN_OUTPUTS
+from quantilica.analytics.lake_modelo import META_ORIGIN_SHA as META_ORIGIN_SHA
+from quantilica.analytics.lake_modelo import (
+    META_PARTITION_RENAMED as META_PARTITION_RENAMED,
+)
+from quantilica.analytics.lake_modelo import META_SCHEMA_VERSION as META_SCHEMA_VERSION
+from quantilica.analytics.lake_modelo import ORIGIN_COLUMN as ORIGIN_COLUMN
+from quantilica.analytics.lake_modelo import REQUIRED_METADATA as REQUIRED_METADATA
+from quantilica.analytics.lake_modelo import SCHEMA_VERSION as SCHEMA_VERSION
+from quantilica.analytics.lake_modelo import TMP_DIRNAME as TMP_DIRNAME
+from quantilica.analytics.lake_modelo import TMP_SUFFIX as TMP_SUFFIX
+from quantilica.analytics.lake_modelo import DuckSource as DuckSource
+from quantilica.analytics.lake_modelo import GroupMember as GroupMember
+from quantilica.analytics.lake_modelo import GroupWriteResult as GroupWriteResult
+from quantilica.analytics.lake_modelo import LakeError as LakeError
+from quantilica.analytics.lake_modelo import LakeWriteResult as LakeWriteResult
+from quantilica.analytics.lake_modelo import MemberData as MemberData
+from quantilica.analytics.lake_modelo import PrunedOutput as PrunedOutput
+from quantilica.analytics.lake_nomes import RESERVADOS as RESERVADOS
 from quantilica.analytics.lake_origens import (
     _ORIGIN_RACY_NS,
     _DirListing,
@@ -277,40 +293,42 @@ from quantilica.analytics.lake_rodape import (
     _typed_entry_fields,
     _typed_footer,
     _typed_meta_ok,
-    footer_from_metadata,
-    member_matches,
-    origin_matches,
-    output_id,
 )
+from quantilica.analytics.lake_rodape import (
+    footer_from_metadata as footer_from_metadata,
+)
+from quantilica.analytics.lake_rodape import member_matches as member_matches
+from quantilica.analytics.lake_rodape import origin_matches as origin_matches
+from quantilica.analytics.lake_rodape import output_id as output_id
 from quantilica.analytics.lake_scratch import (
     _LOCKS_HELD,
-    LAKE_SCRATCH_ENV,
-    ORPHAN_SECONDS,
-    OWNER_FILE,
-    STAGE_PREFIX,
-    STALE_SECONDS,
-    WORK_PREFIX,
     _is_stale,
     _make_scratch_dir,
     _pid_alive,
     _pid_alive_windows,
     _remove_stale_scratch,
     _scratch_dir,
-    configure_scratch,
-    dataset_lock,
 )
+from quantilica.analytics.lake_scratch import LAKE_SCRATCH_ENV as LAKE_SCRATCH_ENV
+from quantilica.analytics.lake_scratch import ORPHAN_SECONDS as ORPHAN_SECONDS
+from quantilica.analytics.lake_scratch import OWNER_FILE as OWNER_FILE
+from quantilica.analytics.lake_scratch import STAGE_PREFIX as STAGE_PREFIX
+from quantilica.analytics.lake_scratch import STALE_SECONDS as STALE_SECONDS
+from quantilica.analytics.lake_scratch import WORK_PREFIX as WORK_PREFIX
+from quantilica.analytics.lake_scratch import configure_scratch as configure_scratch
+from quantilica.analytics.lake_scratch import dataset_lock as dataset_lock
+from quantilica.analytics.lake_spec import ERROR_MAX_CHARS as ERROR_MAX_CHARS
+from quantilica.analytics.lake_spec import ConvertResult as ConvertResult
+from quantilica.analytics.lake_spec import DatasetSpec as DatasetSpec
+from quantilica.analytics.lake_spec import SpecLakeConverter as SpecLakeConverter
 from quantilica.analytics.lake_spec import (
-    ERROR_MAX_CHARS,
-    ConvertResult,
-    DatasetSpec,
-    SpecLakeConverter,
     _convert_spec_file,
     _convert_spec_file_with,
     _is_typed,
     _one_line,
     _stamp_schema_version,
-    convert_with_specs,
 )
+from quantilica.analytics.lake_spec import convert_with_specs as convert_with_specs
 from quantilica.analytics.schema import CODE_CLEANINGS, DataContract, Field
 from quantilica.analytics.writer import manifest_to_metadata
 

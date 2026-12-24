@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Corrigido
+
+- **Os nomes públicos de `quantilica.analytics.lake` voltam a ser reconhecidos pelo verificador de tipos.** Na 0.25.0 o módulo virou uma fachada que reexporta os submódulos sem o marcar (`X as X`), e o pyright dos fetchers reprovava cada import (`"LakeWriter" is not exported from module`). Em execução nada mudava.
+
 ## [0.25.0] - 2026-12-24
 
 ### Adicionado
