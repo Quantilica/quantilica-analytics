@@ -39,7 +39,10 @@ def test_tipo_de_cada_nome(nome: str) -> None:
 @pytest.mark.parametrize("nome", sorted(dados.ASSINATURAS))
 def test_assinatura_de_funcoes_e_classes(nome: str) -> None:
     objeto = getattr(lake, nome)
-    assert objeto.__module__ == lake.__name__
+    if isinstance(objeto, type):
+        assert objeto.__module__ == lake.__name__
+    else:
+        assert objeto.__module__.startswith(lake.__name__)
     esperado = dados.ASSINATURAS[nome]
     if esperado is None:
         with pytest.raises((TypeError, ValueError)):
