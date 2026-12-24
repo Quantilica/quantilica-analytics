@@ -16,6 +16,7 @@ import lake_superficie_dados as dados
 import pytest
 
 import quantilica.analytics.lake as lake
+from quantilica.analytics import lake_ponte
 
 
 def _dunder(nome: str) -> bool:
@@ -42,7 +43,10 @@ def test_assinatura_de_funcoes_e_classes(nome: str) -> None:
     if isinstance(objeto, type):
         assert objeto.__module__ == lake.__name__
     else:
-        assert objeto.__module__.startswith(lake.__name__)
+        assert (
+            objeto.__module__ == lake.__name__
+            or objeto.__module__ in lake_ponte.FAMILIA
+        )
     esperado = dados.ASSINATURAS[nome]
     if esperado is None:
         with pytest.raises((TypeError, ValueError)):
