@@ -421,3 +421,43 @@ def test_to_toml_grava_a_serie_como_serie_e_ida_e_volta_mantem_o_hash() -> None:
     assert volta.fields == contrato.fields
     # o resolvido grava a definição, não a expansão
     assert contrato.resolve(["ANO 2003"]).to_toml() == texto
+
+
+# --- contrato resolvido: hash, TOML e igualdade seguem o próprio contrato -----------
+
+
+def test_replace_sobre_contrato_resolvido_muda_hash_e_toml() -> None:
+    definicao = _contrato()
+    resolvido = definicao.resolve(["ANO 2001"])
+    outro = replace(
+        resolvido, colunas_extras="manter_normalizada", max_invalid_frac=0.5
+    )
+    esperado = replace(
+        definicao, colunas_extras="manter_normalizada", max_invalid_frac=0.5
+    )
+    assert outro.sha256() != definicao.sha256()
+    assert outro.sha256() == esperado.sha256()
+    assert outro.to_toml() == esperado.to_toml()
+    assert 'colunas_extras = "manter_normalizada"' in outro.to_toml()
+    renomeado = replace(resolvido, dataset_id="outro", version=7)
+    assert renomeado.sha256() == replace(definicao, dataset_id="outro").sha256()
+    assert "contract_version = 7" in renomeado.to_toml()
+
+
+def test_resolvido_sem_mexer_em_nada_tem_o_hash_e_o_toml_da_definicao() -> None:
+    definicao = _contrato()
+    resolvido = definicao.resolve(["ANO 2001"])
+    assert resolvido.sha256() == definicao.sha256()
+    assert resolvido.to_toml() == definicao.to_toml()
+
+
+def test_resolvidos_de_definicoes_diferentes_nao_sao_iguais() -> None:
+    longo = _contrato()
+    curto = DataContract.from_toml(
+        _toml(_col("codigo"), SERIE.replace("2099", "2050"), _col("observacao"))
+    )
+    a, b = longo.resolve(["ANO 2001"]), curto.resolve(["ANO 2001"])
+    assert a.fields == b.fields
+    assert a.sha256() != b.sha256()
+    assert a != b
+    assert a == longo.resolve(["ANO 2001"])

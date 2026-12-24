@@ -427,8 +427,8 @@ class DataContract:
         max_invalid_frac (float, optional): Default tolerated share of values
             that fail the cast, per column (typed contract). Defaults to 0.001.
         definicao (DataContract | None, optional): Set by :meth:`resolve`: the
-            contract the concrete columns were expanded from, whose hash
-            :meth:`sha256` keeps. Not part of the comparison. Defaults to None.
+            contract the concrete columns were expanded from; :meth:`sha256` and
+            :meth:`to_toml` use its columns. Compared too. Defaults to None.
     """
 
     dataset_id: str
@@ -438,7 +438,7 @@ class DataContract:
     conformado: bool = False
     colunas_extras: str = "erro"
     max_invalid_frac: float = DEFAULT_MAX_INVALID_FRAC
-    definicao: DataContract | None = field(default=None, repr=False, compare=False)
+    definicao: DataContract | None = field(default=None, repr=False)
 
     # -- typed contract (TOML) --
 
@@ -570,6 +570,10 @@ class DataContract:
         fields = contrato_serie.resolver(self, source_names, error)
         return replace(self, fields=fields, definicao=self.definicao or self)
 
+    def _definition_fields(self) -> list[Field]:
+        """The columns as declared: those of the definition for a resolved contract."""
+        return self.fields if self.definicao is None else self.definicao.fields
+
     def sha256(self) -> str:
         """``"h1:"`` and the SHA-256 of what in the contract changes the data.
 
@@ -586,10 +590,9 @@ class DataContract:
         not matter. Recorded in the footer (``quantilica.contract.sha256``) so that
         a contract edited without a new ``contract_version`` still reconverts the
         dataset. A series enters as its template and ``anos`` (``anos`` only on the
-        series), so a resolved contract (:meth:`resolve`) has its definition's hash.
+        series); a resolved contract (:meth:`resolve`) hashes its own top-level keys
+        with the columns of its definition, so a new year does not change the hash.
         """
-        if self.definicao is not None:
-            return self.definicao.sha256()
         payload = {
             "id": self.dataset_id,
             "colunas_extras": self.colunas_extras,
@@ -629,7 +632,7 @@ class DataContract:
                     **({"pivo_ano": f.pivo_ano} if f.pivo_ano is not None else {}),
                     **({"anos": list(f.anos)} if f.anos is not None else {}),
                 }
-                for f in self.fields
+                for f in self._definition_fields()
             ],
         }
         text = json.dumps(
@@ -639,13 +642,11 @@ class DataContract:
 
     def to_toml(self) -> str:
         """The contract as TOML text (:meth:`from_toml` reads it back)."""
-        if self.definicao is not None:
-            return self.definicao.to_toml()
         out = ["[dataset]", f"id = {_toml(self.dataset_id)}"]
         out.append(f"contract_version = {self.version}")
         out.append(f"colunas_extras = {_toml(self.colunas_extras)}")
         out.append(f"max_invalid_frac = {_toml(self.max_invalid_frac)}")
-        for f in self.fields:
+        for f in self._definition_fields():
             tipo = f.tipo or type_name(f.dtype)
             out += ["", "[[coluna]]", f"nome = {_toml(f.name)}"]
             if f.nome_na_fonte:
