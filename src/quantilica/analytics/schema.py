@@ -86,6 +86,7 @@ from typing import Any
 import polars as pl
 import pyarrow as pa
 
+from quantilica.analytics.contrato_decoracao import decoration_problems
 from quantilica.analytics.lake_nomes import RESERVADOS, chave_de_casamento
 
 logger = logging.getLogger("quantilica.analytics.schema")
@@ -155,8 +156,6 @@ TIME_FORMATS = ("hms", "hm", "hms_ou_hm", "hhmm", "hh")
 TEXT_CLEANINGS = ("aparar", "digitos", "alfanumerico")
 CODE_CLEANINGS = ("digitos", "alfanumerico")
 MAX_DIGITS_SIZE = 64
-MAX_DECORATIONS = 16  # literals per remover_prefixo / remover_sufixo
-MAX_DECORATION_LEN = 32  # characters per literal
 COORD_FORMATS = ("dms_lat", "dms_lon")  # float64: degrees, minutes and seconds
 PIVOT_FORMATS = ("dmy2", "dmy_mmm2", "dmy_mmm2_opt", "sas2")  # two-digit year
 PIVOT_REQUIRED = ("dmy2", "sas2")  # the others have a default pivot (50)
@@ -863,7 +862,7 @@ def _field_problems(f: Field) -> list[str]:
             or not 1 <= f.minimo <= f.tamanho
         ):
             problems.append("minimo deve ser um inteiro de 1 até o tamanho")
-    problems.extend(_decoration_problems(f, numeric))
+    problems.extend(decoration_problems(f, numeric))
     if f.max_invalid_frac is not None and not 0 <= f.max_invalid_frac <= 1:
         problems.append("max_invalid_frac deve ficar entre 0 e 1")
     return problems
@@ -893,66 +892,6 @@ def _pivot_problems(f: Field, tipo: str) -> list[str]:
             f"({', '.join(PIVOT_FORMATS)})"
         ]
     return []
-
-
-def _decoration_problems(f: Field, numeric: bool) -> list[str]:
-    """Rules of ``remover_prefixo`` and ``remover_sufixo`` (literals around a number).
-
-    Numeric columns only; each literal is a non-empty text without blanks or control
-    characters at the ends (the blanks between the literal and the number are
-    ignored anyway), does not touch the number with a digit, sign or decimal
-    separator (``R$1`` would swallow the number), and no literal of a list is a
-    prefix (``remover_prefixo``) or a suffix (``remover_sufixo``) of another of the
-    same list, which would make the one removed depend on the order.
-    """
-    problems: list[str] = []
-    for key, lits, edge in (
-        ("remover_prefixo", f.remover_prefixo, -1),
-        ("remover_sufixo", f.remover_sufixo, 0),
-    ):
-        if not lits:
-            continue
-        if not numeric:
-            problems.append(
-                f"{key} só vale para tipos numéricos (int32, int64, float64, decimal)"
-            )
-            continue
-        if not isinstance(lits, tuple) or not all(isinstance(x, str) for x in lits):
-            problems.append(f"{key} deve ser uma lista de textos")
-            continue
-        if len(lits) > MAX_DECORATIONS:
-            problems.append(f"{key} aceita no máximo {MAX_DECORATIONS} literais")
-        for lit in lits:
-            if not lit:
-                problems.append(f"{key}: literal vazio")
-            elif len(lit) > MAX_DECORATION_LEN:
-                problems.append(
-                    f"{key}: o literal {lit!r} passa de {MAX_DECORATION_LEN} caracteres"
-                )
-            elif lit[0].isspace() or lit[-1].isspace():
-                problems.append(
-                    f"{key}: o literal {lit!r} tem espaço nas pontas (o espaço entre "
-                    "o literal e o número já é ignorado)"
-                )
-            elif any(ord(ch) < 32 for ch in lit):
-                problems.append(f"{key}: o literal {lit!r} tem caractere de controle")
-            elif lit[edge].isdigit() or lit[edge] in "+-.,":
-                problems.append(
-                    f"{key}: o literal {lit!r} "
-                    f"{'termina' if edge else 'começa'} em dígito, sinal ou separador "
-                    "decimal, que se confunde com o número"
-                )
-        dup = sorted({x for x in lits if lits.count(x) > 1})
-        if dup:
-            problems.append(f"{key} repetido: {', '.join(map(repr, dup))}")
-        for a in lits:
-            for b in lits:
-                if a != b and a and (b.startswith(a) if edge else b.endswith(a)):
-                    problems.append(
-                        f"{key}: {a!r} é {'prefixo' if edge else 'sufixo'} de {b!r}; "
-                        "o literal removido dependeria da ordem"
-                    )
-    return problems
 
 
 def _contract_from_mapping(data: dict[str, Any]) -> DataContract:
