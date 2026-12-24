@@ -32,9 +32,31 @@ def test_modulo_nao_declara_all() -> None:
     assert not hasattr(lake, "__all__")
 
 
+#: Type names the interpreter itself renamed between versions (the recorded data
+#: were taken on 3.14): ``typing.Literal`` up to 3.12, and ``X | Y`` up to 3.13.
+_TIPOS_DO_INTERPRETADOR = {
+    "_LiteralSpecialForm": "_TypedCacheSpecialForm",
+    "UnionType": "Union",
+}
+
+#: Members written in C that classes inherit from builtins (``with_traceback``,
+#: ``add_note``): whether they have a text signature, and which, depends on the
+#: interpreter, not on this package.
+_SEM_ASSINATURA = frozenset({"method_descriptor"})
+
+
+def _tipo(objeto: object) -> str:
+    nome = type(objeto).__name__
+    return _TIPOS_DO_INTERPRETADOR.get(nome, nome)
+
+
+def _membro(tipo: str, assinatura: str | None) -> tuple[str, str | None]:
+    return (tipo, None if tipo in _SEM_ASSINATURA else assinatura)
+
+
 @pytest.mark.parametrize("nome", dados.NOMES)
 def test_tipo_de_cada_nome(nome: str) -> None:
-    assert type(getattr(lake, nome)).__name__ == dados.TIPOS[nome]
+    assert _tipo(getattr(lake, nome)) == dados.TIPOS[nome]
 
 
 @pytest.mark.parametrize("nome", sorted(dados.ASSINATURAS))
@@ -88,8 +110,8 @@ def test_membros_e_assinaturas_das_classes(classe: str) -> None:
                 assinatura = str(inspect.signature(funcao))
             except (TypeError, ValueError):
                 pass
-        atuais[nome] = (type(atributo).__name__, assinatura)
-    esperado = {n: tuple(v) for n, v in dados.METODOS[classe].items()}
+        atuais[nome] = _membro(type(atributo).__name__, assinatura)
+    esperado = {n: _membro(*v) for n, v in dados.METODOS[classe].items()}
     assert atuais == esperado
 
 
