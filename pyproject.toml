@@ -96,6 +96,7 @@ max-statements = 80
 # de novo). Arquivo novo não entra: se violar, divida a função.
 "src/quantilica/analytics/geo.py" = ["C901"]
 "src/quantilica/analytics/lake.py" = ["C901", "PLR0915", "PLR0912", "PLR0913"]
+"src/quantilica/analytics/lake_arquivos.py" = ["PLR0913"]
 "src/quantilica/analytics/lake_audit.py" = ["C901", "PLR0915", "PLR0912", "PLR0913"]
 "src/quantilica/analytics/lake_build.py" = ["C901", "PLR0915", "PLR0912", "PLR0913"]
 "src/quantilica/analytics/lake_nomes.py" = ["C901"]

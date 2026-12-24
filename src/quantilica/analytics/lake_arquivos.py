@@ -1,0 +1,434 @@
+"""Raw input handling of the lake writers: archive members, CSV reading,
+encodings and separators."""
+
+from __future__ import annotations
+
+import codecs
+import fnmatch
+import gzip
+import logging
+import re
+import shutil
+import subprocess
+import zipfile
+from collections.abc import Iterable
+from pathlib import Path, PurePosixPath
+
+from quantilica.analytics.lake_duckdb import _lit
+from quantilica.analytics.lake_modelo import LakeError
+
+logger = logging.getLogger("quantilica.analytics.lake")
+
+TEXT_SUFFIXES = frozenset({".csv", ".txt"})
+
+# Suffixes of package members that are known not to be data (documentation,
+# office files, images, web pages). Used only when no member has a text suffix.
+NON_DATA_SUFFIXES = frozenset(
+    {
+        ".pdf", ".doc", ".docx", ".odt", ".rtf", ".xls", ".xlsx", ".xlsm",
+        ".ods", ".ppt", ".pptx", ".odp", ".htm", ".html", ".xml", ".md",
+        ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".svg",
+        ".ico", ".db", ".ini", ".lnk", ".log", ".sas", ".sps", ".dta", ".sav",
+        ".zip", ".7z", ".rar", ".gz", ".json", ".dbf", ".dbc", ".parquet", ".sql",
+        ".md5", ".sha1", ".sha256", ".sig", ".do", ".r", ".py", ".yaml", ".yml",
+        ".exe", ".dll", ".bat", ".sh",
+    }
+)  # fmt: skip
+
+# Member names that are documentation, with or without a suffix (``LEIA-ME``,
+# ``leiame.docx``, ``README``, ``Licença``, ``layout_campos``, ``Dicionario``).
+_NON_DATA_NAME = re.compile(
+    r"^(leia[-_ ]?me|read[-_ ]?me|licen[sc]|layout|dicion[aá]rio)"
+)
+
+_LATIN1 = frozenset({"latin-1", "latin1", "iso-8859-1", "iso8859-1", "l1"})
+
+
+def _transcode_skip_header_latin1(src: Path, dst: Path, *, skip_lines: int) -> None:
+    """Stream-transcode a Latin-1 CSV to UTF-8, dropping ``skip_lines`` lines."""
+    with src.open("rb") as fin, dst.open("wb") as fout:
+        for _ in range(skip_lines):
+            if not fin.readline():
+                break
+        while chunk := fin.read(4 << 20):
+            fout.write(chunk.decode("latin-1").encode("utf-8"))
+
+
+def _polars_csv_encoding(encoding: str) -> str | None:
+    """Polars ``read_csv`` encoding name for encodings with exact parity."""
+    norm = encoding.lower()
+    if norm in {"utf-8", "utf8"}:
+        return "utf8"
+    if norm in _LATIN1:
+        return "latin1"
+    return None
+
+
+def _read_csv_header(
+    path: Path,
+    *,
+    separator: str,
+    encoding: str,
+    skip: int,
+    quote: str,
+) -> list[str] | None:
+    """Read raw header names at line ``skip`` without letting Polars rename dups."""
+    import csv
+
+    py_enc = "utf-8" if encoding == "utf8" else "latin-1"
+    try:
+        with path.open("r", encoding=py_enc, newline="") as fh:
+            line = ""
+            for _ in range(skip + 1):
+                line = fh.readline()
+                if not line:
+                    return None
+    except (OSError, UnicodeDecodeError):
+        return None
+    if encoding == "utf8" and line.startswith("\ufeff"):
+        line = line[1:]
+    parsed = next(csv.reader([line], delimiter=separator, quotechar=quote), None)
+    return parsed if parsed else None
+
+
+_C1_BYTES = re.compile(rb"[\x80-\x9f]")
+
+
+def _materialize(src: Path, tmp: Path, members: str | None = None) -> list[Path]:
+    """Text files to read: the file itself, or the members of a ZIP/7z.
+
+    A 7z is extracted keeping the member paths (``7z x``): same-named members
+    in different folders do not overwrite each other. A ``.gz`` is decompressed
+    to ``tmp``. ``members`` is a case-insensitive glob (``fnmatch``) on the
+    member's path inside the archive; only the matching members are read,
+    whatever their suffix. It is an error for it to match none. Without
+    ``members`` the data members are chosen by :func:`_data_member_names`.
+    """
+    suffix = src.suffix.lower()
+    if suffix in TEXT_SUFFIXES:
+        return [src]
+    if suffix == ".gz":
+        tmp.mkdir(parents=True, exist_ok=True)
+        name = src.name[:-3]
+        if Path(name).suffix.lower() not in TEXT_SUFFIXES:
+            name += ".csv"
+        out = tmp / name
+        with gzip.open(src, "rb") as reader, open(out, "wb") as writer:
+            shutil.copyfileobj(reader, writer, 1 << 24)
+        return [out]
+    if suffix == ".zip":
+        with zipfile.ZipFile(src) as archive:
+            entries = [m for m in archive.infolist() if not m.is_dir()]
+            archive.extractall(tmp, members=entries)
+    elif suffix == ".7z":
+        tool = shutil.which("7z") or shutil.which("7zz") or shutil.which("7za")
+        if tool is None:
+            raise LakeError("7z not found in PATH (required for .7z files)")
+        proc = subprocess.run(
+            [tool, "x", "-y", "-bd", f"-o{tmp}", str(src)],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            raise LakeError(f"7z failed on {src.name}: {proc.stderr.strip()[-300:]}")
+    else:
+        raise LakeError(f"Unsupported format: {src.name}")
+    resolved_tmp = tmp.resolve()
+    extracted = {}
+    for p in sorted(tmp.rglob("*")):
+        if not p.resolve().is_relative_to(resolved_tmp):
+            raise LakeError(f"{src.name} has a member outside the work dir: {p.name}")
+        if p.is_file():
+            extracted[p.relative_to(tmp).as_posix()] = p
+    chosen = _select_member_names(extracted, members, src.name)
+    return [extracted[name] for name in chosen]
+
+
+def _select_member_names(
+    names: Iterable[str], members: str | None, package: str | None = None
+) -> list[str]:
+    """The members of a package to read, in reading order (sorted by path).
+
+    With ``members`` (a case-insensitive ``fnmatch`` glob on the member's path
+    or on its base name) the matching members, whatever their suffix; it is an
+    error for it to match none. Without it, :func:`_data_member_names`; it is an
+    error for it to find none. ``package`` (the archive's name) is for the
+    messages; when given, a fallback that picks several members is logged.
+    """
+    ordered = sorted(names, key=lambda n: PurePosixPath(n).parts)
+    label = package or "package"
+    if members:
+        pattern = members.lower()
+        chosen = [
+            n
+            for n in ordered
+            if fnmatch.fnmatchcase(n.lower(), pattern)
+            or fnmatch.fnmatchcase(PurePosixPath(n).name.lower(), pattern)
+        ]
+        if not chosen:
+            raise LakeError(f"{label} has no member matching {members!r}")
+        return chosen
+    chosen = _data_member_names(ordered)
+    if not chosen:
+        raise LakeError(f"{label} contains no data files")
+    if (
+        package
+        and len(chosen) > 1
+        and not any(PurePosixPath(n).suffix.lower() in TEXT_SUFFIXES for n in chosen)
+    ):
+        logger.warning(
+            "lake: %s has no .csv/.txt member; reading %d members by exclusion: %s",
+            package,
+            len(chosen),
+            ", ".join(chosen),
+        )
+    return chosen
+
+
+def _data_member_names(names: Iterable[str]) -> list[str]:
+    """The names of ``names`` that hold data, for a package without ``members``.
+
+    Members with a text suffix (``.csv``/``.txt``) win. If there is none, the
+    data is in members with another (or no) suffix, as in the Receita Federal
+    CNPJ files (``K3241.K03200Y0.D60711.EMPRECSV``) or the RAIS ``.COMT``; then
+    everything is kept except hidden files, ``__MACOSX`` entries, members with
+    a suffix that is known not to be data (see ``NON_DATA_SUFFIXES``) and
+    documentation names (``LEIA-ME``, ``README``, ...).
+    """
+    candidates: list[str] = []
+    for name in names:
+        path = PurePosixPath(name)
+        if path.name.startswith(".") or "__MACOSX" in path.parts:
+            continue
+        candidates.append(name)
+    preferred = [
+        n for n in candidates if PurePosixPath(n).suffix.lower() in TEXT_SUFFIXES
+    ]
+    if preferred:
+        return preferred
+    return [
+        n
+        for n in candidates
+        if PurePosixPath(n).suffix.lower() not in NON_DATA_SUFFIXES
+        and not _NON_DATA_NAME.match(PurePosixPath(n).name.lower())
+    ]
+
+
+def _has_c1_bytes(path: Path) -> bool:
+    """Whether ``path`` holds a byte in 0x80-0x9F (a C1 control in Latin-1)."""
+    with open(path, "rb") as fh:
+        while chunk := fh.read(1 << 24):
+            if _C1_BYTES.search(chunk):
+                return True
+    return False
+
+
+def _latin1_to_utf8(files: list[Path], tmp: Path) -> list[Path]:
+    """UTF-8 copies of Latin-1 ``files``.
+
+    DuckDB's ``latin-1`` decoder rejects C1 bytes (0x80-0x9F) with "File is
+    not latin-1 encoded", although Latin-1 maps every byte; Python's codec
+    reads them as the control characters U+0080-U+009F.
+    """
+    tmp.mkdir(parents=True, exist_ok=True)
+    out = []
+    for i, src in enumerate(files):
+        dst = tmp / f"{i:04d}-{src.name}"
+        with (
+            open(src, encoding="latin-1", newline="") as reader,
+            open(dst, "w", encoding="utf-8", newline="") as writer,
+        ):
+            shutil.copyfileobj(reader, writer, 1 << 24)
+        out.append(dst)
+    return out
+
+
+def _read_csv_sql(
+    files: list[Path],
+    *,
+    separator: str,
+    encoding: str,
+    header: bool,
+    names: tuple[str, ...],
+    quote: str | None = None,
+    escape: str | None = None,
+    parallel: bool = True,
+    skip: int = 0,
+) -> str:
+    args = [
+        "[" + ", ".join(_lit(str(f)) for f in files) + "]",
+        f"delim={_lit(separator)}",
+        f"header={'true' if header else 'false'}",
+        "all_varchar=true",
+        f"encoding={_lit(encoding)}",
+        "null_padding=true",
+        "strict_mode=false",
+        "comment=''",
+    ]
+    if skip > 0:
+        args.append(f"skip={skip}")
+    if quote is not None:
+        args.append(f"quote={_lit(quote)}")
+    if escape is not None:
+        args.append(f"escape={_lit(escape)}")
+    if not parallel:
+        args.append("parallel=false")
+    if not header:
+        args.append("names=[" + ", ".join(_lit(n) for n in names) + "]")
+    return f"read_csv({', '.join(args)})"
+
+
+# --- Declarative DatasetSpec & SpecLakeConverter framework -----------------------
+
+
+def detect_encoding(path_or_bytes: Path | bytes) -> str:
+    """Detect encoding: BOM -> utf-8-sig; valid UTF-8 in 64KB -> utf-8; else cp1252.
+
+    A ``.gz`` and the first data member of a ``.zip`` are sampled decompressed.
+    A multibyte character cut by the 64 KB boundary does not count as invalid.
+    """
+    return _detect_encoding(path_or_bytes)
+
+
+def _detect_encoding(path_or_bytes: Path | bytes, members: str | None = None) -> str:
+    """:func:`detect_encoding`, sampling the ``members`` glob of a ZIP."""
+    if isinstance(path_or_bytes, Path):
+        try:
+            chunk = _sample_bytes(path_or_bytes, members=members)
+        except (OSError, zipfile.BadZipFile, EOFError):
+            with open(path_or_bytes, "rb") as f:
+                chunk = f.read(65536)
+    else:
+        chunk = path_or_bytes[:65536]
+    if chunk.startswith(b"\xef\xbb\xbf"):
+        return "utf-8-sig"
+    try:
+        codecs.getincrementaldecoder("utf-8")().decode(chunk, final=False)
+        return "utf-8"
+    except UnicodeDecodeError:
+        return "cp1252"
+
+
+def find_skip_until(file_path: Path, prefix: str, encoding: str) -> int:
+    """Count how many preamble lines to skip until a line starts with ``prefix``.
+
+    The file is decoded with ``encoding`` itself (Latin-1 is real Latin-1, not
+    cp1252); a ``.gz`` and the first data member of a ``.zip`` are read decompressed.
+    """
+    return _find_skip_until(file_path, prefix, encoding)
+
+
+def _find_skip_until(
+    file_path: Path, prefix: str, encoding: str, members: str | None = None
+) -> int:
+    """:func:`find_skip_until`, reading the ``members`` glob of a ZIP."""
+    enc = _py_codec(encoding)
+    try:
+        if file_path.suffix.lower() == ".gz":
+            with gzip.open(file_path, "rt", encoding=enc, errors="replace") as gz:
+                for idx, line in enumerate(gz):
+                    if line.startswith(prefix):
+                        return idx
+        elif file_path.suffix.lower() == ".zip":
+            with zipfile.ZipFile(file_path) as zf:
+                names = [i.filename for i in zf.infolist() if not i.is_dir()]
+                name = _select_member_names(names, members)[0]
+                with zf.open(name) as member_file:
+                    for idx, line in enumerate(member_file):
+                        decoded = line.decode(enc, errors="replace")
+                        if decoded.startswith(prefix):
+                            return idx
+        else:
+            with open(file_path, encoding=enc, errors="replace") as f:
+                for idx, line in enumerate(f):
+                    if line.startswith(prefix):
+                        return idx
+    except Exception:
+        pass
+    return 0
+
+
+_SEPARATOR_CANDIDATES = (";", ",", "\t", "|")
+
+_ENCODING_ERROR_HINTS = ("unicode", "utf", "encod", "codec", "decode")
+
+
+def _py_codec(encoding: str) -> str:
+    """Python codec name for ``encoding``; Latin-1 stays real Latin-1.
+
+    ``latin-1`` (and its aliases) is *not* ``cp1252``: the two differ in
+    0x80-0x9F, and cp1252 leaves 0x81, 0x8D, 0x8F, 0x90 and 0x9D undefined.
+    """
+    norm = encoding.lower().replace("_", "-")
+    if norm in _LATIN1:
+        return "latin-1"
+    if norm in ("utf8", "utf-8"):
+        return "utf-8"
+    if norm in ("utf8-sig", "utf-8-sig"):
+        return "utf-8-sig"
+    return encoding
+
+
+def _sample_bytes(path: Path, limit: int = 65536, members: str | None = None) -> bytes:
+    """The first ``limit`` bytes of the text in ``path`` (decompressed if needed).
+
+    Looks inside ``.gz`` files and into the first member of a ``.zip`` that
+    :func:`_materialize` would read (same choice and order, ``members``
+    included).
+    """
+    suffix = path.suffix.lower()
+    if suffix == ".gz":
+        with gzip.open(path, "rb") as fh:
+            return fh.read(limit)
+    if suffix == ".zip":
+        with zipfile.ZipFile(path) as zf:
+            infos = {i.filename: i for i in zf.infolist() if not i.is_dir()}
+            try:
+                chosen = _select_member_names(infos, members)
+            except LakeError:
+                return b""
+            with zf.open(infos[chosen[0]]) as fh:
+                return fh.read(limit)
+    with open(path, "rb") as fh:
+        return fh.read(limit)
+
+
+def _sniff_separator(
+    path: Path, encoding: str, skip: int, current: str, members: str | None = None
+) -> str:
+    """The delimiter of the header line when ``current`` does not occur in it.
+
+    Returns ``current`` when it is present in the line (the declared
+    separator is trusted), when no other candidate is, or when the file cannot
+    be sampled (7z, for one).
+    """
+    if path.suffix.lower() not in (*TEXT_SUFFIXES, ".gz", ".zip"):
+        return current
+    try:
+        chunk = _sample_bytes(path, members=members)
+        lines = chunk.decode(_py_codec(encoding), errors="replace").splitlines()
+    except Exception:
+        return current
+    if len(lines) <= skip:
+        return current
+    line = lines[skip]
+    if current in line:
+        return current
+    counts = {c: line.count(c) for c in _SEPARATOR_CANDIDATES if c != current}
+    best = max(counts, key=lambda c: counts[c])
+    if counts[best] == 0:
+        return current
+    logger.warning(
+        "lake: %s: separator %r not found in the header, using %r",
+        path.name,
+        current,
+        best,
+    )
+    return best
+
+
+def _is_encoding_error(exc: Exception) -> bool:
+    if isinstance(exc, UnicodeError):
+        return True
+    text = str(exc).lower()
+    return any(hint in text for hint in _ENCODING_ERROR_HINTS)
