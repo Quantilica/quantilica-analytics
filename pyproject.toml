@@ -100,6 +100,7 @@ max-statements = 80
 "src/quantilica/analytics/lake_audit.py" = ["C901", "PLR0915", "PLR0912", "PLR0913"]
 "src/quantilica/analytics/lake_build.py" = ["C901", "PLR0915", "PLR0912", "PLR0913"]
 "src/quantilica/analytics/lake_escrita_polars.py" = ["C901", "PLR0915", "PLR0912", "PLR0913"]
+"src/quantilica/analytics/lake_leitura.py" = ["C901"]
 "src/quantilica/analytics/lake_manutencao.py" = ["C901", "PLR0915"]
 "src/quantilica/analytics/lake_nomes.py" = ["C901"]
 "src/quantilica/analytics/lake_rodape.py" = ["PLR0913"]
