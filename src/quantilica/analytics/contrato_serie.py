@@ -90,19 +90,36 @@ class _Padrao:
             return None
         return int(texto[len(self.prefixo) : fim])
 
-    def gera(self, ano: int) -> str:
-        return f"{self.prefixo}{ano}{self.sufixo}"
-
     def casa_na_faixa(self, texto: str) -> bool:
         ano = self.ano_de(texto)
         return ano is not None and self.primeiro <= ano <= self.ultimo
 
-    def colide(self, outro: _Padrao) -> bool:
-        """Algum texto que este padrão produz o outro também produz."""
-        return any(
-            outro.casa_na_faixa(self.gera(ano))
-            for ano in range(self.primeiro, self.ultimo + 1)
+    def sobrepoe(self, outro: _Padrao) -> bool:
+        """Algum texto casa com os dois padrões (qualquer que seja a faixa de anos).
+
+        Compara posição a posição, sem enumerar anos: o custo depende do tamanho
+        dos modelos, não da faixa. Dois modelos iguais se sobrepõem.
+        """
+        if len(self.prefixo) + len(self.sufixo) != len(outro.prefixo) + len(
+            outro.sufixo
+        ):
+            return False
+        return all(
+            _compativel(a, b)
+            for a, b in zip(self._moldes(), outro._moldes(), strict=True)
         )
+
+    def _moldes(self) -> list[str | None]:
+        """Um item por posição do texto: o caractere fixo, ou ``None`` num dígito."""
+        return [*self.prefixo, *([None] * 4), *self.sufixo]
+
+
+def _compativel(a: str | None, b: str | None) -> bool:
+    """Duas posições de moldes podem ter o mesmo caractere."""
+    if a is None or b is None:
+        fixo = a or b
+        return fixo is None or fixo in "0123456789"
+    return a == b
 
 
 def _padrao(modelo: str, f: Field, dobrar: bool) -> _Padrao:
@@ -140,7 +157,12 @@ def _problemas_da_serie(f: Field, where: str) -> list[str]:
 
 
 def _conflitos(valid: list[Field], fields: Sequence[Field]) -> list[str]:
-    """Nomes (no lake e na fonte) que uma série produz e outra coluna também."""
+    """Nomes (no lake e na fonte) que uma série produz e outra coluna também.
+
+    Uma coluna comum conflita quando o nome dela cai na faixa da série. Duas séries
+    conflitam quando seus modelos se sobrepõem, qualquer que seja a faixa de cada
+    uma (o esquema de um arquivo não pode depender de onde a faixa foi cortada).
+    """
     out: list[str] = []
     for i, s in enumerate(valid):
         where = f"coluna {s.name!r}"
@@ -161,9 +183,9 @@ def _conflitos(valid: list[Field], fields: Sequence[Field]) -> list[str]:
                         "também seria produzido pela série"
                     )
         for t in valid[i + 1 :]:
-            if nome.colide(_padrao(t.name, t, dobrar=False)):
+            if nome.sobrepoe(_padrao(t.name, t, dobrar=False)):
                 out.append(f"{where}: a série {t.name!r} produz o mesmo nome no lake")
-            if any(p.colide(q) for p in fonte for q in _padroes(t, dobrar=True)):
+            if any(p.sobrepoe(q) for p in fonte for q in _padroes(t, dobrar=True)):
                 out.append(f"{where}: a série {t.name!r} produz o mesmo nome na fonte")
     return out
 

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import builtins
+import time
 from dataclasses import replace
 
 import pyarrow as pa
 import pytest
 
-from quantilica.analytics import lake_tipos
+from quantilica.analytics import contrato_serie, lake_tipos
 from quantilica.analytics.schema import ContratoInvalido, DataContract
 
 SERIE = """
@@ -135,13 +137,39 @@ def test_duas_series_nao_produzem_o_mesmo_nome() -> None:
         DataContract.from_toml(_toml(SERIE, outra_fonte))
 
 
-def test_series_de_faixas_disjuntas_podem_repetir_o_modelo() -> None:
-    a = _serie(anos="anos = [2000, 2009]")
-    b = _serie(anos="anos = [2010, 2019]", tipo='tipo = "int64"')
+@pytest.mark.parametrize("faixa", ["[2000, 2049]", "[2050, 2099]", "[2060, 2070]"])
+def test_series_com_o_mesmo_modelo_sao_erro_qualquer_que_seja_a_faixa(
+    faixa: str,
+) -> None:
+    primeira = _serie(anos="anos = [2000, 2049]")
+    # mesmo modelo de nome (e de nome na fonte), faixa disjunta ou não
+    mesmo = _serie(anos=f"anos = {faixa}")
+    with pytest.raises(ContratoInvalido, match="produz o mesmo nome no lake"):
+        DataContract.from_toml(_toml(primeira, mesmo))
+    # nome diferente, mas o mesmo modelo dobrado na fonte
+    fonte = _serie(nome='nome = "outro_{ano}"', anos=f"anos = {faixa}")
+    with pytest.raises(ContratoInvalido, match="produz o mesmo nome na fonte"):
+        DataContract.from_toml(_toml(primeira, fonte))
+    pontuado = _serie(
+        nome='nome = "outro_{ano}"',
+        fonte='nome_na_fonte = ["Ano-{ano}"]',
+        anos=f"anos = {faixa}",
+    )
+    with pytest.raises(ContratoInvalido, match="produz o mesmo nome na fonte"):
+        DataContract.from_toml(_toml(primeira, pontuado))
+
+
+def test_series_de_modelos_diferentes_convivem_em_faixas_iguais() -> None:
+    a = _serie()
+    b = _serie(nome='nome = "outro_{ano}"', fonte='nome_na_fonte = ["PCT {ano}"]')
     contrato = DataContract.from_toml(_toml(a, b))
-    resolvido = contrato.resolve(["ANO 2012", "ANO 2013"])
-    assert _nomes(resolvido) == [f"valor_ano_{ano}" for ano in range(2010, 2014)]
-    assert resolvido.fields[0].tipo == "int64"
+    resolvido = contrato.resolve(["ANO 2001", "PCT 2001"])
+    assert _nomes(resolvido) == [
+        "valor_ano_2000",
+        "valor_ano_2001",
+        "outro_2000",
+        "outro_2001",
+    ]
 
 
 def test_contrato_sem_serie_nao_muda() -> None:
@@ -242,9 +270,10 @@ def test_cabecalho_declarado_por_coluna_comum_nao_e_da_serie() -> None:
 def test_cabecalho_em_faixa_de_uma_serie_nao_e_ambiguo_com_outra_fora_da_faixa() -> (
     None
 ):
-    a = _serie(anos="anos = [2000, 2009]")
-    b = _serie(anos="anos = [2010, 2019]")
-    contrato = DataContract.from_toml(_toml(a, b))
+    # montado em Python: a leitura do TOML recusa dois modelos iguais
+    a = DataContract.from_toml(_toml(_serie(anos="anos = [2000, 2009]"))).fields[0]
+    b = DataContract.from_toml(_toml(_serie(anos="anos = [2010, 2019]"))).fields[0]
+    contrato = DataContract(dataset_id="teste", fields=[a, b], conformado=True)
     resolvido = contrato.resolve(["ANO 2015"])
     assert _nomes(resolvido)[0] == "valor_ano_2010"
     with pytest.raises(ContratoInvalido, match="2000 a 2009"):
@@ -461,3 +490,37 @@ def test_resolvidos_de_definicoes_diferentes_nao_sao_iguais() -> None:
     assert a.sha256() != b.sha256()
     assert a != b
     assert a == longo.resolve(["ANO 2001"])
+
+
+# --- o custo da leitura não depende do tamanho da faixa -------------------------
+
+
+def test_ler_contrato_com_faixa_enorme_nao_enumera_anos(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def sem_enumerar(*args: int) -> range:
+        if len(args) >= 2 and args[1] - args[0] > 100:
+            raise AssertionError(f"enumerou uma faixa de {args[1] - args[0]} anos")
+        return builtins.range(*args)
+
+    # ``range`` do módulo (que ele chama pelo nome) passa a vigiar o tamanho
+    monkeypatch.setattr(contrato_serie, "range", sem_enumerar, raising=False)
+    series = "".join(
+        _serie(
+            nome=f'nome = "grupo{i}_{{ano}}"',
+            fonte=(
+                f'nome_na_fonte = ["G{i} {{ano}}", "Grupo {i} {{ano}}", '
+                f'"{i}{i}{{ano}}"]'
+            ),
+            anos="anos = [1000, 9999]",
+        )
+        for i in range(6)
+    )
+    comuns = "".join(_col(f"comum_{i}", fonte=f"Comum {i}") for i in range(50))
+    inicio = time.perf_counter()
+    contrato = DataContract.from_toml(_toml(comuns, series))
+    assert len(contrato.fields) == 56
+    assert time.perf_counter() - inicio < 10  # folga enorme: o que vale é não enumerar
+    # a vigilância funciona: expandir uma faixa grande enumera, e o guarda acusa
+    with pytest.raises(AssertionError, match="enumerou"):
+        contrato.resolve(["G0 5000"])
