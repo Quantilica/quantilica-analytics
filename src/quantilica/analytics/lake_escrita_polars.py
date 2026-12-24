@@ -225,9 +225,13 @@ def _colunas_largas(
 
 def _casar_contrato(
     contract: DataContract, out_cols: list[str], partition_keys: set[str]
-) -> None:
+) -> DataContract:
+    """Check the header against the contract; the contract with its series resolved."""
     try:
-        lake_tipos.match_columns(contract, out_cols, partition_keys=partition_keys)
+        match = lake_tipos.match_columns(
+            contract, out_cols, partition_keys=partition_keys
+        )
+        return match.contract
     except lake_tipos.TiposError as exc:
         raise LakeError(str(exc)) from exc
 
@@ -638,7 +642,7 @@ class _EscritaPolarsMixin(_EstadoDoEscritor):
         partition_keys = set(self.descriptor.partition_keys) | set(partitions.keys())
         if entrada.typed:
             assert contract is not None
-            _casar_contrato(contract, out_cols, partition_keys)
+            contract = _casar_contrato(contract, out_cols, partition_keys)
         logger.info(
             "lake: %s has %d columns (>= %d); streaming %s CSV via PyArrow",
             key,
@@ -807,14 +811,14 @@ class _EscritaPolarsMixin(_EstadoDoEscritor):
 
             try:
                 cast_nulls = lake_tipos.check_failures(
-                    contract, stats, examples, extra_fields
+                    match.contract, stats, examples, extra_fields
                 )
             except lake_tipos.TiposError as exc:
                 raise LakeError(str(exc)) from exc
             report = {
                 k: v
                 for k, v in lake_tipos.cast_report(
-                    contract, stats, extra_fields
+                    match.contract, stats, extra_fields
                 ).items()
                 if k in cast_nulls
             }

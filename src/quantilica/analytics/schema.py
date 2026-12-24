@@ -63,6 +63,22 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
     unidade = "..."
     chave_cruzamento = false
 
+A column may be an annual series: ``anos = [2000, 2099]`` (first year, ceiling; four
+digits) makes the entry a template, ``{ano}`` once in ``nome`` and in each
+``nome_na_fonte`` (also in ``descricao``)::
+
+    [[coluna]]
+    nome = "valor_ano_{ano}"         # valor_ano_2000 ... valor_ano_2026
+    nome_na_fonte = ["ANO {ano}"]    # a header that is only the year: "{ano}"
+    anos = [2000, 2099]
+    tipo = "float64"                 # the other keys apply to every year
+
+The source header says which years exist (:meth:`DataContract.resolve`, called by
+the writers): each becomes a column in the template's position, years ascending; a
+year outside ``anos`` is an error under any ``colunas_extras``; the years before the
+last one present that the source lacks go to ``quantilica.missing_columns``;
+``obrigatoria`` asks for at least one year; ``sha256`` is that of the definition.
+
 A column named like a Hive partition key (``ano``, ``mes``...) is allowed and
 handled the same way by ``write_duckdb`` and ``write_polars``: when its values equal
 the partition's it is dropped (the key supplies it, in the file path); when they
@@ -79,13 +95,15 @@ import json
 import logging
 import re
 import tomllib
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import polars as pl
 import pyarrow as pa
 
+from quantilica.analytics import contrato_serie
 from quantilica.analytics.contrato_decoracao import decoration_problems
 from quantilica.analytics.lake_nomes import RESERVADOS, chave_de_casamento
 
@@ -325,6 +343,8 @@ class Field:
             pivot serves every two-digit-year format of the column's list.
         unidade (str | None): Unit of the measure.
         chave_cruzamento (bool): Whether the column is a join key.
+        anos (tuple[int, int] | None): ``(first, last)`` year of an annual series
+            (a *template* with ``{ano}`` in its names; see the module docstring).
     """
 
     name: str
@@ -348,9 +368,10 @@ class Field:
     remover_prefixo: tuple[str, ...] = ()
     remover_sufixo: tuple[str, ...] = ()
     pivo_ano: int | None = None
+    anos: tuple[int, int] | None = None
 
     def __post_init__(self) -> None:
-        for key in ("remover_prefixo", "remover_sufixo"):
+        for key in ("remover_prefixo", "remover_sufixo", "anos"):
             if isinstance(getattr(self, key), list):
                 object.__setattr__(self, key, tuple(getattr(self, key)))
         # A list of one name is that name; a list is a tuple (hashable, canonical).
@@ -405,6 +426,9 @@ class DataContract:
             ``"manter_normalizada"`` (kept as text under a snake_case name).
         max_invalid_frac (float, optional): Default tolerated share of values
             that fail the cast, per column (typed contract). Defaults to 0.001.
+        definicao (DataContract | None, optional): Set by :meth:`resolve`: the
+            contract the concrete columns were expanded from, whose hash
+            :meth:`sha256` keeps. Not part of the comparison. Defaults to None.
     """
 
     dataset_id: str
@@ -414,6 +438,7 @@ class DataContract:
     conformado: bool = False
     colunas_extras: str = "erro"
     max_invalid_frac: float = DEFAULT_MAX_INVALID_FRAC
+    definicao: DataContract | None = field(default=None, repr=False, compare=False)
 
     # -- typed contract (TOML) --
 
@@ -424,7 +449,9 @@ class DataContract:
         ``formato`` for ``date``/``timestamp``, ``verdadeiro``/``falso`` for
         ``bool``, duplicated names and synonyms that two columns share (the same
         text, or texts that differ only in case; synonyms that differ in punctuation
-        or accents, such as ``Q67`` and ``Q6_7``, are allowed).
+        or accents, such as ``Q67`` and ``Q6_7``, are allowed) and the rules of an
+        annual series (:mod:`quantilica.analytics.contrato_serie`; its name rules run
+        on the column of its first year).
 
         Raises:
             ContratoInvalido: With every problem found, one per line.
@@ -450,7 +477,8 @@ class DataContract:
         declared: dict[str, list[tuple[str, str]]] = {}
         own: dict[str, str] = {}
         names: set[str] = set()
-        for f in self.fields:
+        problems.extend(contrato_serie.problemas(self.fields))
+        for f in contrato_serie.amostras(self.fields):
             where = f"coluna {f.name!r}"
             if not COLUMN_NAME_RE.match(f.name) or len(f.name) > COLUMN_NAME_MAX:
                 problems.append(
@@ -523,6 +551,25 @@ class DataContract:
             raise ContratoInvalido(f"TOML inválido: {exc}") from exc
         return _contract_from_mapping(data)
 
+    def resolve(
+        self, source_names: Iterable[str], *, error: type[Exception] = ContratoInvalido
+    ) -> DataContract:
+        """The contract with each annual series expanded against the source header.
+
+        Each year the source brings becomes the column a hand declaration would give
+        (``valor_ano_2026``, source ``ANO 2026``), from the first year up to the last
+        one present; the result has no series and the :meth:`sha256` of this
+        definition. Without series, ``self`` comes back.
+
+        Raises:
+            error: A series column has a year outside ``anos`` or matches two
+                series, or a required series has no year.
+        """
+        if all(f.anos is None for f in self.fields):
+            return self
+        fields = contrato_serie.resolver(self, source_names, error)
+        return replace(self, fields=fields, definicao=self.definicao or self)
+
     def sha256(self) -> str:
         """``"h1:"`` and the SHA-256 of what in the contract changes the data.
 
@@ -538,8 +585,11 @@ class DataContract:
         do not enter, so editing them does not reconvert. The TOML key order does
         not matter. Recorded in the footer (``quantilica.contract.sha256``) so that
         a contract edited without a new ``contract_version`` still reconverts the
-        dataset.
+        dataset. A series enters as its template and ``anos`` (``anos`` only on the
+        series), so a resolved contract (:meth:`resolve`) has its definition's hash.
         """
+        if self.definicao is not None:
+            return self.definicao.sha256()
         payload = {
             "id": self.dataset_id,
             "colunas_extras": self.colunas_extras,
@@ -577,6 +627,7 @@ class DataContract:
                         else {}
                     ),
                     **({"pivo_ano": f.pivo_ano} if f.pivo_ano is not None else {}),
+                    **({"anos": list(f.anos)} if f.anos is not None else {}),
                 }
                 for f in self.fields
             ],
@@ -588,6 +639,8 @@ class DataContract:
 
     def to_toml(self) -> str:
         """The contract as TOML text (:meth:`from_toml` reads it back)."""
+        if self.definicao is not None:
+            return self.definicao.to_toml()
         out = ["[dataset]", f"id = {_toml(self.dataset_id)}"]
         out.append(f"contract_version = {self.version}")
         out.append(f"colunas_extras = {_toml(self.colunas_extras)}")
@@ -613,6 +666,7 @@ class DataContract:
                 ("remover_prefixo", list(f.remover_prefixo) or None),
                 ("remover_sufixo", list(f.remover_sufixo) or None),
                 ("pivo_ano", f.pivo_ano),
+                ("anos", list(f.anos) if f.anos is not None else None),
                 ("max_invalid_frac", f.max_invalid_frac),
                 ("obrigatoria", True if f.required else None),
                 ("descricao", f.description),
@@ -628,6 +682,7 @@ class DataContract:
         Returns:
             pa.Schema: A schema with one :class:`pa.Field` per contract field.
         """
+        contrato_serie.exigir_concreta(self, "to_arrow_schema", ContratoInvalido)
         return pa.schema([field_spec.to_arrow() for field_spec in self.fields])
 
     def to_polars_schema(self) -> pl.Schema:
@@ -636,6 +691,7 @@ class DataContract:
         Returns:
             pl.Schema: A schema mapping each field name to its expected dtype.
         """
+        contrato_serie.exigir_concreta(self, "to_polars_schema", ContratoInvalido)
         return pl.Schema(
             {field_spec.name: field_spec.dtype for field_spec in self.fields}
         )
@@ -652,6 +708,7 @@ class DataContract:
             TypeError: If a field's type does not match the expected type in the
                 contract.
         """
+        contrato_serie.exigir_concreta(self, "validate", ContratoInvalido)
         if isinstance(df, pa.Table):
             self._validate_arrow(df)
             return
@@ -719,6 +776,7 @@ class DataContract:
         Returns:
             pl.DataFrame: A new DataFrame with columns cast to the expected types.
         """
+        contrato_serie.exigir_concreta(self, "cast", ContratoInvalido)
         expressions = []
         for field_spec in self.fields:
             if field_spec.name in df.columns:
@@ -752,6 +810,7 @@ _COLUMN_KEYS = {
     "remover_prefixo",
     "remover_sufixo",
     "pivo_ano",
+    "anos",
     "max_invalid_frac",
     "obrigatoria",
     "descricao",
@@ -941,6 +1000,7 @@ def _contract_from_mapping(data: dict[str, Any]) -> DataContract:
                     col.get("remover_sufixo", []), where, "remover_sufixo"
                 ),
                 pivo_ano=col.get("pivo_ano"),
+                anos=col.get("anos"),
                 unidade=col.get("unidade"),
                 chave_cruzamento=bool(col.get("chave_cruzamento", False)),
             )

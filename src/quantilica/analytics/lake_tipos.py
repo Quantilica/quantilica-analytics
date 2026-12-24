@@ -214,12 +214,15 @@ class Match:
             extras: they pass through after the contract's columns, in the source
             order, under the reserved name, and their type is checked
             (:func:`reserved_field`, :func:`check_reserved_dtype`).
+        contract: The contract of ``match_columns`` with its annual series
+            resolved (:meth:`DataContract.resolve`): look the fields up in it.
     """
 
     pairs: list[tuple[str | None, Field]]
     extras: list[tuple[str, str]] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
     reserved: list[tuple[str, str]] = field(default_factory=list)
+    contract: DataContract = field(kw_only=True)
 
 
 def reserved_key(source: str) -> str | None:
@@ -329,24 +332,21 @@ def match_columns(
     columns declare synonyms that differ only in punctuation or accents (``Q67`` and
     ``Q6_7``): then the exact name wins, then the name that differs only in case.
     """
+    contract = contract.resolve(source_names, error=TiposError)
     # A synonym declared in ``nome_na_fonte`` outranks the own name of another column
-    # (``CNPJ`` is the declared name of ``cnpj_basico`` even if ``cnpj`` exists); the
-    # own name is a synonym of its column only. ``check_definition`` rules out two
-    # columns claiming the same own name or two declared synonyms that differ only
-    # in case. Two columns may declare synonyms that differ only in punctuation
-    # (``Q67`` and ``Q6_7``): a header that folds to both is told apart by
-    # :func:`_pick_candidate` (exact name first, then case only).
+    # (``CNPJ`` is the declared name of ``cnpj_basico`` even if ``cnpj`` exists);
+    # ``check_definition`` rules out two columns claiming the same own name or two
+    # synonyms that differ only in case. Synonyms that differ only in punctuation
+    # (``Q67``, ``Q6_7``) are told apart by :func:`_pick_candidate`.
     declared: dict[str, dict[str, tuple[Field, list[str]]]] = {}
     own: dict[str, dict[str, tuple[Field, list[str]]]] = {}
     for f in contract.fields:
         for name in f.nome_na_fonte:
-            declared.setdefault(fold_name(name), {}).setdefault(f.name, (f, []))[
-                1
-            ].append(name)
+            claim = declared.setdefault(fold_name(name), {})
+            claim.setdefault(f.name, (f, []))[1].append(name)
     for f in contract.fields:
-        own.setdefault(fold_name(f.name), {}).setdefault(f.name, (f, []))[1].append(
-            f.name
-        )
+        claim = own.setdefault(fold_name(f.name), {})
+        claim.setdefault(f.name, (f, []))[1].append(f.name)
 
     def lookup(source: str) -> Field | None:
         key = fold_name(source)
@@ -413,7 +413,7 @@ def match_columns(
             name = base[: 63 - len(suffix)] + suffix
         taken.add(name)
         out.append((source, name))
-    return Match(pairs, out, missing, reserved)
+    return Match(pairs, out, missing, reserved, contract=contract)
 
 
 # --- shared rules ------------------------------------------------------------------
@@ -1900,7 +1900,7 @@ def _conform_polars_wide_eager(
     )
     cast_nulls = (
         check_failures(
-            contract,
+            match.contract,
             stats,
             lambda name: saved_examples.get(name, []),
             extra_fields,
@@ -1911,7 +1911,7 @@ def _conform_polars_wide_eager(
     report = (
         {
             k: v
-            for k, v in cast_report(contract, stats, extra_fields).items()
+            for k, v in cast_report(match.contract, stats, extra_fields).items()
             if k in cast_nulls
         }
         if stats
@@ -2086,10 +2086,10 @@ def conform_polars(
             )
             return out["v"].to_list()
 
-        cast_nulls = check_failures(contract, stats, examples, extra_fields)
+        cast_nulls = check_failures(match.contract, stats, examples, extra_fields)
         report = {
             k: v
-            for k, v in cast_report(contract, stats, extra_fields).items()
+            for k, v in cast_report(match.contract, stats, extra_fields).items()
             if k in cast_nulls
         }
     typed: list[pl.Expr] = []
