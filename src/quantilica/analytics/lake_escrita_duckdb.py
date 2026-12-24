@@ -10,6 +10,7 @@ import logging
 import shutil
 import tempfile
 from collections.abc import Collection, Mapping
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -85,6 +86,176 @@ from quantilica.analytics.lake_scratch import _scratch_dir, dataset_lock
 from quantilica.analytics.schema import DataContract
 
 logger = logging.getLogger("quantilica.analytics.lake")
+
+
+@dataclass(frozen=True, slots=True)
+class _ParamsDuck:
+    """What ``write_duckdb`` asked of one conversion, fixed before the query."""
+
+    origin: Path
+    target: Path
+    key: str
+    digest: str
+    staging: Path
+    partitions: dict[str, Any]
+    partition_keys: set[str]
+    header: bool
+    names: tuple[str, ...]
+    rename: dict[str, str]
+    required: tuple[str, ...]
+    contract: DataContract | None
+    converter: str
+    decimal_comma: bool
+    origin_outputs: Collection[str] | None
+
+
+@dataclass(frozen=True, slots=True)
+class _ConsultaDuck:
+    """The query that reads the CSV, and what building it found out."""
+
+    query: str
+    cast_nulls: dict[str, int]
+    cast_report: dict[str, Any]
+    missing: list[str]
+    clashes: list[_PartitionClash]
+
+
+def _entrada_duck(
+    src: Path, scratch: Path, members: str | None, encoding: str
+) -> tuple[list[Path], str]:
+    """Text files to read, and the encoding to read them with."""
+    if members:
+        files = _materialize(src, scratch / "raw", members)
+    else:
+        files = _materialize(src, scratch / "raw")
+    if encoding.lower() in _LATIN1 and any(map(_has_c1_bytes, files)):
+        files = _latin1_to_utf8(files, scratch / "utf8")
+        encoding = "utf-8"
+    return files, encoding
+
+
+def _consulta_duck(
+    escritor: _EstadoDoEscritor, conn: Any, read: str, p: _ParamsDuck
+) -> _ConsultaDuck:
+    if p.contract is not None and p.contract.conformado:
+        (
+            select,
+            cast_nulls,
+            cast_report,
+            missing,
+            clashes,
+        ) = escritor._typed_select(
+            conn,
+            read,
+            p.header,
+            p.names,
+            p.contract,
+            p.partitions,
+            p.partition_keys,
+            p.key,
+        )
+        return _ConsultaDuck(select, cast_nulls, cast_report, missing, clashes)
+    return _consulta_duck_livre(escritor, conn, read, p)
+
+
+def _consulta_duck_livre(
+    escritor: _EstadoDoEscritor, conn: Any, read: str, p: _ParamsDuck
+) -> _ConsultaDuck:
+    """The query of an untyped CSV (or one with a Python contract)."""
+    clashes: list[_PartitionClash] = []
+    columns = escritor._columns(conn, read, p.header, p.names, p.rename, p.required)
+    if p.partition_keys:
+        columns, clashes = _duckdb_resolve_partitions(
+            conn,
+            read,
+            columns,
+            p.partitions,
+            escritor._partition_types(p.partitions),
+            label=p.key,
+        )
+    if not columns:
+        raise LakeError(
+            "No payload columns left to write after dropping "
+            f"partition keys {p.partition_keys}"
+        )
+    select = escritor._select_list(
+        columns,
+        p.contract,
+        partition_keys=p.partition_keys,
+        decimal_comma=p.decimal_comma,
+    )
+    cast_nulls: dict[str, int] = {}
+    if p.contract is not None:
+        cast_nulls = escritor._count_cast_nulls(
+            conn,
+            read,
+            columns,
+            p.contract,
+            partition_keys=p.partition_keys,
+            decimal_comma=p.decimal_comma,
+        )
+    return _ConsultaDuck(f"SELECT {select} FROM {read}", cast_nulls, {}, [], clashes)
+
+
+def _opcoes_duck(
+    escritor: _EstadoDoEscritor, p: _ParamsDuck, consulta: _ConsultaDuck
+) -> str:
+    """Options of the ``COPY``: Parquet encoding and the footer's ``KV_METADATA``."""
+    meta = escritor._metadata(
+        p.key, p.origin, p.digest, p.contract, p.converter, p.origin_outputs
+    )
+    if consulta.cast_nulls:
+        meta[META_CAST_NULLS] = json.dumps(consulta.cast_nulls, sort_keys=True)
+    if consulta.cast_report:
+        meta[META_CAST_REPORT] = json.dumps(consulta.cast_report, sort_keys=True)
+    if consulta.missing:
+        meta[META_MISSING_COLUMNS] = json.dumps(consulta.missing)
+    if renamed := _renamed_footer([_renamed_record(consulta.clashes)]):
+        meta[META_PARTITION_RENAMED] = renamed
+    kv = ", ".join(f"{_lit(k)}: {_lit(v)}" for k, v in meta.items())
+    return f"{parquet_options().duckdb()}, KV_METADATA {{{kv}}}"
+
+
+def _copiar_arquivo_unico(
+    escritor: _EstadoDoEscritor, conn: Any, p: _ParamsDuck, query: str, options: str
+) -> tuple[Any, list[Path]]:
+    """``COPY`` the query into one Parquet and publish it."""
+    tmp_out = p.staging / f"{p.key}.parquet{TMP_SUFFIX}"
+    try:
+        rows = _first_value(
+            conn.execute(f"COPY ({query}) TO {_lit(str(tmp_out))} ({options})")
+        )
+        outputs = escritor._publish(p.target, p.key, [tmp_out])
+    except BaseException:
+        tmp_out.unlink(missing_ok=True)
+        raise
+    return rows, outputs
+
+
+def _copiar_em_partes(
+    escritor: _EstadoDoEscritor, conn: Any, p: _ParamsDuck, query: str, options: str
+) -> tuple[Any, list[Path]]:
+    """``COPY`` the query into parts of ``max_part_bytes`` and publish them."""
+    with tempfile.TemporaryDirectory() as duck_tmp:
+        out_dir = Path(duck_tmp) / "parts"
+        rows = _first_value(
+            conn.execute(
+                f"COPY ({query}) TO {_lit(str(out_dir))} "
+                f"({options}, FILE_SIZE_BYTES {escritor.max_part_bytes})"
+            )
+        )
+        raw_parts = sorted(out_dir.glob("*.parquet"), key=_duckdb_part_number)
+        staged = []
+        for idx, raw_part in enumerate(raw_parts, 1):
+            part_tmp = p.staging / f"{p.key}-{idx:03d}.parquet{TMP_SUFFIX}"
+            shutil.move(str(raw_part), str(part_tmp))
+            staged.append(part_tmp)
+        if not staged:  # empty input: still publish one (empty) file
+            tmp_out = p.staging / f"{p.key}.parquet{TMP_SUFFIX}"
+            conn.execute(f"COPY ({query}) TO {_lit(str(tmp_out))} ({options})")
+            staged = [tmp_out]
+        outputs = escritor._publish(p.target, p.key, staged)
+    return rows, outputs
 
 
 class _EscritaDuckdbMixin(_EstadoDoEscritor):
@@ -602,7 +773,7 @@ class _EscritaDuckdbMixin(_EstadoDoEscritor):
 
     # -- DuckDB engine --
 
-    def _duckdb_convert(
+    def _duckdb_convert(  # noqa: PLR0913
         self,
         src: Path,
         target: Path,
@@ -630,13 +801,7 @@ class _EscritaDuckdbMixin(_EstadoDoEscritor):
     ) -> LakeWriteResult:
         scratch = _scratch_dir(staging)
         try:
-            if members:
-                files = _materialize(src, scratch / "raw", members)
-            else:
-                files = _materialize(src, scratch / "raw")
-            if encoding.lower() in _LATIN1 and any(map(_has_c1_bytes, files)):
-                files = _latin1_to_utf8(files, scratch / "utf8")
-                encoding = "utf-8"
+            files, encoding = _entrada_duck(src, scratch, members, encoding)
             wide = self._try_wide_csv_polars(
                 files,
                 origin or src,
@@ -672,116 +837,38 @@ class _EscritaDuckdbMixin(_EstadoDoEscritor):
                     parallel=parallel,
                     skip=skip,
                 )
-                partition_keys = set(self.descriptor.partition_keys) | set(
-                    partitions.keys()
+                p = _ParamsDuck(
+                    origin=origin or src,
+                    target=target,
+                    key=key,
+                    digest=digest,
+                    staging=staging,
+                    partitions=partitions,
+                    partition_keys=set(self.descriptor.partition_keys)
+                    | set(partitions.keys()),
+                    header=header,
+                    names=names,
+                    rename=rename,
+                    required=required,
+                    contract=contract,
+                    converter=converter,
+                    decimal_comma=decimal_comma,
+                    origin_outputs=origin_outputs,
                 )
-                cast_nulls: dict[str, int] = {}
-                cast_report: dict[str, Any] = {}
-                missing: list[str] = []
-                clashes: list[_PartitionClash] = []
-                if contract is not None and contract.conformado:
-                    (
-                        select,
-                        cast_nulls,
-                        cast_report,
-                        missing,
-                        clashes,
-                    ) = self._typed_select(
-                        conn,
-                        read,
-                        header,
-                        names,
-                        contract,
-                        partitions,
-                        partition_keys,
-                        key,
-                    )
-                    query = select
-                else:
-                    columns = self._columns(conn, read, header, names, rename, required)
-                    if partition_keys:
-                        columns, clashes = _duckdb_resolve_partitions(
-                            conn,
-                            read,
-                            columns,
-                            partitions,
-                            self._partition_types(partitions),
-                            label=key,
-                        )
-                    if not columns:
-                        raise LakeError(
-                            "No payload columns left to write after dropping "
-                            f"partition keys {partition_keys}"
-                        )
-                    select = self._select_list(
-                        columns,
-                        contract,
-                        partition_keys=partition_keys,
-                        decimal_comma=decimal_comma,
-                    )
-                    if contract is not None:
-                        cast_nulls = self._count_cast_nulls(
-                            conn,
-                            read,
-                            columns,
-                            contract,
-                            partition_keys=partition_keys,
-                            decimal_comma=decimal_comma,
-                        )
-                    query = f"SELECT {select} FROM {read}"
-                meta = self._metadata(
-                    key, origin or src, digest, contract, converter, origin_outputs
-                )
-                if cast_nulls:
-                    meta[META_CAST_NULLS] = json.dumps(cast_nulls, sort_keys=True)
-                if cast_report:
-                    meta[META_CAST_REPORT] = json.dumps(cast_report, sort_keys=True)
-                if missing:
-                    meta[META_MISSING_COLUMNS] = json.dumps(missing)
-                if renamed := _renamed_footer([_renamed_record(clashes)]):
-                    meta[META_PARTITION_RENAMED] = renamed
-                kv = ", ".join(f"{_lit(k)}: {_lit(v)}" for k, v in meta.items())
-                options = f"{parquet_options().duckdb()}, KV_METADATA {{{kv}}}"
+                consulta = _consulta_duck(self, conn, read, p)
+                options = _opcoes_duck(self, p, consulta)
                 target.mkdir(parents=True, exist_ok=True)
                 if self.max_part_bytes is None:
-                    tmp_out = staging / f"{key}.parquet{TMP_SUFFIX}"
-                    try:
-                        rows = _first_value(
-                            conn.execute(
-                                f"COPY ({query}) TO {_lit(str(tmp_out))} ({options})"
-                            )
-                        )
-                        outputs = self._publish(target, key, [tmp_out])
-                    except BaseException:
-                        tmp_out.unlink(missing_ok=True)
-                        raise
+                    rows, outputs = _copiar_arquivo_unico(
+                        self, conn, p, consulta.query, options
+                    )
                 else:
-                    with tempfile.TemporaryDirectory() as duck_tmp:
-                        out_dir = Path(duck_tmp) / "parts"
-                        rows = _first_value(
-                            conn.execute(
-                                f"COPY ({query}) TO {_lit(str(out_dir))} "
-                                f"({options}, FILE_SIZE_BYTES {self.max_part_bytes})"
-                            )
-                        )
-                        raw_parts = sorted(
-                            out_dir.glob("*.parquet"), key=_duckdb_part_number
-                        )
-                        staged = []
-                        for idx, raw_part in enumerate(raw_parts, 1):
-                            part_tmp = staging / f"{key}-{idx:03d}.parquet{TMP_SUFFIX}"
-                            shutil.move(str(raw_part), str(part_tmp))
-                            staged.append(part_tmp)
-                        if not staged:  # empty input: still publish one (empty) file
-                            tmp_out = staging / f"{key}.parquet{TMP_SUFFIX}"
-                            conn.execute(
-                                f"COPY ({query}) TO {_lit(str(tmp_out))} ({options})"
-                            )
-                            staged = [tmp_out]
-                        outputs = self._publish(target, key, staged)
+                    rows, outputs = _copiar_em_partes(
+                        self, conn, p, consulta.query, options
+                    )
         finally:
             if scratch != staging:
                 shutil.rmtree(scratch, ignore_errors=True)
         return LakeWriteResult(
-            origin or src, outputs, "converted", int(rows or 0), cast_nulls
+            origin or src, outputs, "converted", int(rows or 0), consulta.cast_nulls
         )

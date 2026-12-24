@@ -9,7 +9,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ### Alterado
 
-- Mudança interna, sem efeito para quem usa: o módulo `quantilica.analytics.lake` foi dividido em módulos menores (`lake_modelo`, `lake_escritor`, `lake_leitura` e outros), e continua exportando os mesmos nomes, com as mesmas assinaturas.
+- Mudança interna, sem efeito para quem usa: o módulo `quantilica.analytics.lake` foi dividido em módulos menores (`lake_modelo`, `lake_escritor`, `lake_leitura` e outros), e continua exportando os mesmos nomes, com as mesmas assinaturas. Dentro deles, as duas maiores funções de escrita (a conversão de CSV largo por PyArrow e a conversão por DuckDB de `write_duckdb`) foram divididas em funções menores, com a mesma saída.
 
 ## [0.24.2] - 2026-12-23
 
