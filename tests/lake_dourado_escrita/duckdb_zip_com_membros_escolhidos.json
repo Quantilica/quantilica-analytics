@@ -1,0 +1,62 @@
+{
+ "arvore_da_origem": [
+  "raw/membros.zip"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock",
+  "lake/_dataset.json",
+  "lake/ano=2004/membros.parquet"
+ ],
+ "logs": [
+  [
+   "INFO",
+   "lake: membros.zip -> <tmp>/lake/ano=2004 (2 rows)"
+  ]
+ ],
+ "resultados": [
+  {
+   "cast_nulls": {},
+   "linhas": 2,
+   "origem": "<tmp>/raw/membros.zip",
+   "saidas": [
+    {
+     "arquivo": "lake/ano=2004/membros.parquet",
+     "dados": "[{\"a\": \"1\", \"b\": \"2\"}, {\"a\": \"3\", \"b\": \"4\"}]",
+     "esquema": [
+      [
+       "a",
+       "string",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 2,
+     "rodape": {
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "membros",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "membros.zip",
+      "quantilica.origin_sha256": "c8467777f00cac1cb7d855626fc452f03bffce2e27cf1609cee23384f55426c4",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    }
+   ],
+   "status": "converted"
+  }
+ ],
+ "rotas": {
+  "duck": 1,
+  "largo": [
+   "None"
+  ],
+  "polars_convert": 0
+ }
+}

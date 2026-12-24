@@ -1,0 +1,97 @@
+{
+ "arvore_da_origem": [
+  "raw/extra.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock",
+  "lake/_dataset.json",
+  "lake/ano=2004/extra.parquet"
+ ],
+ "logs": [
+  [
+   "INFO",
+   "lake: extra has 4 columns (>= 4); streaming typed CSV via PyArrow"
+  ],
+  [
+   "WARNING",
+   "lake: extra: column 'ano' collides with partition 'ano' and differs from it in 3 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: extra: column 'ano' collides with partition 'ano' and differs from it in 0 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: extra: column 'ano' collides with partition 'ano' and differs from it in 3 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: extra: column 'ano' collides with partition 'ano' and differs from it in 2 row(s); written as 'ano_dado'"
+  ],
+  [
+   "INFO",
+   "lake: extra.csv -> <tmp>/lake/ano=2004 (30 rows)"
+  ]
+ ],
+ "resultados": [
+  {
+   "cast_nulls": {},
+   "linhas": 30,
+   "origem": "<tmp>/raw/extra.csv",
+   "saidas": [
+    {
+     "arquivo": "lake/ano=2004/extra.parquet",
+     "dados": "[{\"ano_dado\": 2004, \"cod\": \"000\", \"val\": \"0.50\", \"extra_col\": \"x0\"}, {\"ano_dado\": 2004, \"cod\": \"001\", \"val\": \"1.50\", \"extra_col\": \"x1\"}, {\"ano_dado\": 2004, \"cod\": \"002\", \"val\": \"2.50\", \"extra_col\": \"x2\"}, {\"ano_dado\": 2004, \"cod\": \"003\", \"val\": \"3.50\", \"extra_col\": \"x3\"}, {\"ano_dado\": 2004, \"cod\": \"004\", \"val\": \"4.50\", \"extra_col\": \"x4\"}, {\"ano_dado\": 2004, \"cod\": \"005\", \"val\": \"5.50\", \"extra_col\": \"x5\"}, {\"ano_dado\": 2004, \"cod\": \"006\", \"val\": \"6.50\", \"extra_col\": \"x6\"}, {\"ano_dado\": 2004, \"cod\": \"007\", \"val\": \"7.50\", \"extra_col\": \"x7\"}, {\"ano_dado\": 2004, \"cod\": \"008\", \"val\": \"8.50\", \"extra_col\": \"x8\"}, {\"ano_dado\": 2004, \"cod\": \"009\", \"val\": \"9.50\", \"extra_col\": \"x9\"}, {\"ano_dado\": 2004, \"cod\": \"010\", \"val\": \"10.50\", \"extra_col\": \"x10\"}, {\"ano_dado\": 2004, \"cod\": \"011\", \"val\": \"11.50\", \"extra_col\": \"x11\"}, {\"ano_dado\": 2004, \"cod\": \"012\", \"val\": \"12.50\", \"extra_col\": \"x12\"}, {\"ano_dado\": 2004, \"cod\": \"013\", \"val\": \"13.50\", \"extra_col\": \"x13\"}, {\"ano_dado\": 2004, \"cod\": \"014\", \"val\": \"14.50\", \"extra_col\": \"x14\"}, {\"ano_dado\": 2004, \"cod\": \"015\", \"val\": \"15.50\", \"extra_col\": \"x15\"}, {\"ano_dado\": 2004, \"cod\": \"016\", \"val\": \"16.50\", \"extra_col\": \"x16\"}, {\"ano_dado\": 2004, \"cod\": \"017\", \"val\": \"17.50\", \"extra_col\": \"x17\"}, {\"ano_dado\": 2004, \"cod\": \"018\", \"val\": \"18.50\", \"extra_col\": \"x18\"}, {\"ano_dado\": 2004, \"cod\": \"019\", \"val\": \"19.50\", \"extra_col\": \"x19\"}, {\"ano_dado\": 2004, \"cod\": \"020\", \"val\": \"20.50\", \"extra_col\": \"x20\"}, {\"ano_dado\": 2004, \"cod\": \"021\", \"val\": \"21.50\", \"extra_col\": \"x21\"}, {\"ano_dado\": 2004, \"cod\": \"022\", \"val\": \"22.50\", \"extra_col\": \"x22\"}, {\"ano_dado\": 2004, \"cod\": \"023\", \"val\": \"23.50\", \"extra_col\": \"x23\"}, {\"ano_dado\": 2004, \"cod\": \"024\", \"val\": \"24.50\", \"extra_col\": \"x24\"}, {\"ano_dado\": 2005, \"cod\": \"025\", \"val\": \"25.50\", \"extra_col\": \"x25\"}, {\"ano_dado\": 2005, \"cod\": \"026\", \"val\": \"26.50\", \"extra_col\": \"x26\"}, {\"ano_dado\": 2005, \"cod\": \"027\", \"val\": \"27.50\", \"extra_col\": \"x27\"}, {\"ano_dado\": 2005, \"cod\": \"028\", \"val\": \"28.50\", \"extra_col\": \"x28\"}, {\"ano_dado\": 2005, \"cod\": \"029\", \"val\": \"29.50\", \"extra_col\": \"x29\"}]",
+     "esquema": [
+      [
+       "ano_dado",
+       "int32",
+       true
+      ],
+      [
+       "cod",
+       "string",
+       true
+      ],
+      [
+       "val",
+       "decimal128(10, 2)",
+       true
+      ],
+      [
+       "extra_col",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 30,
+     "rodape": {
+      "quantilica.contract.id": "dourado",
+      "quantilica.contract.sha256": "h1:b707d578e5816b12b42e9e37ba833d68f6e24b6ed56a5f218b10014fb1d92bcc",
+      "quantilica.contract.version": "3",
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "extra",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "extra.csv",
+      "quantilica.origin_sha256": "ac947abf22e14d8e48b0e1e57ea2e777bda50ef4bc6542bc4e5f255f6cc0a1d9",
+      "quantilica.partition_renamed": "{\"ano\": {\"partition\": \"ano\", \"to\": \"ano_dado\"}}",
+      "quantilica.schema_version": "2",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    }
+   ],
+   "status": "converted"
+  }
+ ],
+ "rotas": {
+  "duck": 0,
+  "largo": [
+   "resultado"
+  ],
+  "polars_convert": 0
+ }
+}

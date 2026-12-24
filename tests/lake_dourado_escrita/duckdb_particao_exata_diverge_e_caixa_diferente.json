@@ -1,0 +1,72 @@
+{
+ "arvore_da_origem": [
+  "raw/clash.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock",
+  "lake/_dataset.json",
+  "lake/ano=2004/clash.parquet"
+ ],
+ "logs": [
+  [
+   "WARNING",
+   "lake: clash: column 'ano' collides with partition 'ano' and differs from it in 1 row(s); written as 'ano_dado'"
+  ],
+  [
+   "INFO",
+   "lake: clash.csv -> <tmp>/lake/ano=2004 (2 rows)"
+  ]
+ ],
+ "resultados": [
+  {
+   "cast_nulls": {},
+   "linhas": 2,
+   "origem": "<tmp>/raw/clash.csv",
+   "saidas": [
+    {
+     "arquivo": "lake/ano=2004/clash.parquet",
+     "dados": "[{\"ano_dado\": \"2004\", \"ano_1\": \"2004\", \"v\": \"a\"}, {\"ano_dado\": \"1999\", \"ano_1\": \"2004\", \"v\": \"b\"}]",
+     "esquema": [
+      [
+       "ano_dado",
+       "string",
+       true
+      ],
+      [
+       "ano_1",
+       "string",
+       true
+      ],
+      [
+       "v",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 2,
+     "rodape": {
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "clash",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "clash.csv",
+      "quantilica.origin_sha256": "6c874bcc5950e801006c8e7c68585ab17f20e2423a42ae70733cae59ef8b704c",
+      "quantilica.partition_renamed": "{\"ano\": {\"partition\": \"ano\", \"to\": \"ano_dado\"}}",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    }
+   ],
+   "status": "converted"
+  }
+ ],
+ "rotas": {
+  "duck": 1,
+  "largo": [
+   "None"
+  ],
+  "polars_convert": 0
+ }
+}

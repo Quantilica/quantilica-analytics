@@ -1,0 +1,71 @@
+{
+ "arvore_da_origem": [
+  "raw/igual.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock",
+  "lake/_dataset.json",
+  "lake/ano=2004/igual.parquet"
+ ],
+ "logs": [
+  [
+   "INFO",
+   "lake: igual has 4 columns (>= 4); streaming untyped CSV via PyArrow"
+  ],
+  [
+   "INFO",
+   "lake: igual.csv -> <tmp>/lake/ano=2004 (5 rows)"
+  ]
+ ],
+ "resultados": [
+  {
+   "cast_nulls": {},
+   "linhas": 5,
+   "origem": "<tmp>/raw/igual.csv",
+   "saidas": [
+    {
+     "arquivo": "lake/ano=2004/igual.parquet",
+     "dados": "[{\"cod\": \"000\", \"val\": \"0,50\", \"txt\": \"linha_0000\"}, {\"cod\": \"001\", \"val\": \"1,50\", \"txt\": \"linha_0001\"}, {\"cod\": \"002\", \"val\": \"2,50\", \"txt\": \"linha_0002\"}, {\"cod\": \"003\", \"val\": \"3,50\", \"txt\": \"linha_0003\"}, {\"cod\": \"004\", \"val\": \"4,50\", \"txt\": \"linha_0004\"}]",
+     "esquema": [
+      [
+       "cod",
+       "string",
+       true
+      ],
+      [
+       "val",
+       "string",
+       true
+      ],
+      [
+       "txt",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 5,
+     "rodape": {
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "igual",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "igual.csv",
+      "quantilica.origin_sha256": "da9fe89b67d1c0df33298919a5a3328ec8176001597659c106fbdd9c5b77f5c8",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    }
+   ],
+   "status": "converted"
+  }
+ ],
+ "rotas": {
+  "duck": 0,
+  "largo": [
+   "resultado"
+  ],
+  "polars_convert": 0
+ }
+}

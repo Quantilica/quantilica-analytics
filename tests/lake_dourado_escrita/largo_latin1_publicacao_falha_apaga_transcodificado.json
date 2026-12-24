@@ -1,0 +1,26 @@
+{
+ "arvore_da_origem": [
+  "raw/pub.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock"
+ ],
+ "erro": {
+  "causa": null,
+  "mensagem": "publicação recusada",
+  "tipo": "RuntimeError"
+ },
+ "logs": [
+  [
+   "INFO",
+   "lake: pub has 4 columns (>= 4); streaming untyped CSV via PyArrow"
+  ]
+ ],
+ "rotas": {
+  "duck": 0,
+  "largo": [
+   "erro RuntimeError"
+  ],
+  "polars_convert": 0
+ }
+}

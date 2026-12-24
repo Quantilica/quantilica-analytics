@@ -1,0 +1,54 @@
+{
+ "arvore_da_origem": [
+  "raw/exemplos.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock"
+ ],
+ "erro": {
+  "causa": "TiposError",
+  "mensagem": "o contrato 'dourado' (versão 3) derrubou a conversão por falha de cast acima do limite:\n- val (decimal(10,2)): 20 de 60 valores não convertem (33.3333% > 10.0000%); exemplos: ['ruim3,', 'ruim6,', 'ruim9,', 'ruim12,', 'ruim15,']",
+  "tipo": "LakeError"
+ },
+ "logs": [
+  [
+   "INFO",
+   "lake: exemplos has 4 columns (>= 4); streaming typed CSV via PyArrow"
+  ],
+  [
+   "WARNING",
+   "lake: exemplos: column 'ano' collides with partition 'ano' and differs from it in 9 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: exemplos: column 'ano' collides with partition 'ano' and differs from it in 10 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: exemplos: column 'ano' collides with partition 'ano' and differs from it in 9 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: exemplos: column 'ano' collides with partition 'ano' and differs from it in 10 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: exemplos: column 'ano' collides with partition 'ano' and differs from it in 10 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: exemplos: column 'ano' collides with partition 'ano' and differs from it in 9 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: exemplos: column 'ano' collides with partition 'ano' and differs from it in 3 row(s); written as 'ano_dado'"
+  ]
+ ],
+ "rotas": {
+  "duck": 0,
+  "largo": [
+   "erro LakeError"
+  ],
+  "polars_convert": 0
+ }
+}

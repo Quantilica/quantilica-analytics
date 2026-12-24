@@ -1,0 +1,99 @@
+{
+ "arvore_da_origem": [
+  "raw/a.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock",
+  "lake/_dataset.json",
+  "lake/ano=2004/a.parquet"
+ ],
+ "logs": [
+  [
+   "INFO",
+   "lake: a.csv -> <tmp>/lake/ano=2004 (1 rows)"
+  ]
+ ],
+ "resultados": [
+  {
+   "cast_nulls": {},
+   "linhas": 1,
+   "origem": "<tmp>/raw/a.csv",
+   "saidas": [
+    {
+     "arquivo": "lake/ano=2004/a.parquet",
+     "dados": "[{\"a\": \"1\", \"b\": \"2\"}]",
+     "esquema": [
+      [
+       "a",
+       "string",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 1,
+     "rodape": {
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "a",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "a.csv",
+      "quantilica.origin_sha256": "fc86f9438942e593639cc8d59691e3975f7d40ba7ce4ba5d107ee74d539c9538",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    }
+   ],
+   "status": "converted"
+  },
+  {
+   "cast_nulls": {},
+   "linhas": 0,
+   "origem": "<tmp>/raw/a.csv",
+   "saidas": [
+    {
+     "arquivo": "lake/ano=2004/a.parquet",
+     "dados": "[{\"a\": \"1\", \"b\": \"2\"}]",
+     "esquema": [
+      [
+       "a",
+       "string",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 1,
+     "rodape": {
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "a",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "a.csv",
+      "quantilica.origin_sha256": "fc86f9438942e593639cc8d59691e3975f7d40ba7ce4ba5d107ee74d539c9538",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    }
+   ],
+   "status": "skipped"
+  }
+ ],
+ "rotas": {
+  "duck": 1,
+  "largo": [
+   "None"
+  ],
+  "polars_convert": 0
+ }
+}

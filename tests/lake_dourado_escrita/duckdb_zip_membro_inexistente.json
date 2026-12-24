@@ -1,0 +1,19 @@
+{
+ "arvore_da_origem": [
+  "raw/membros.zip"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock"
+ ],
+ "erro": {
+  "causa": null,
+  "mensagem": "membros.zip has no member matching 'nenhum*'",
+  "tipo": "LakeError"
+ },
+ "logs": [],
+ "rotas": {
+  "duck": 0,
+  "largo": [],
+  "polars_convert": 0
+ }
+}

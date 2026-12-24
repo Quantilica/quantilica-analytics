@@ -1,0 +1,182 @@
+{
+ "arvore_da_origem": [
+  "raw/grande.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock",
+  "lake/_dataset.json",
+  "lake/ano=2004/grande-001.parquet",
+  "lake/ano=2004/grande-002.parquet",
+  "lake/ano=2004/grande-003.parquet",
+  "lake/ano=2004/grande-004.parquet",
+  "lake/ano=2004/grande-005.parquet"
+ ],
+ "logs": [
+  [
+   "INFO",
+   "lake: grande.csv -> <tmp>/lake/ano=2004 (9000 rows)"
+  ]
+ ],
+ "resultados": [
+  {
+   "cast_nulls": {},
+   "linhas": 9000,
+   "origem": "<tmp>/raw/grande.csv",
+   "saidas": [
+    {
+     "arquivo": "lake/ano=2004/grande-001.parquet",
+     "dados": "sha256:f47de70519b7824754d8583dee8ce7ec695503e28431b97e4feefc876a683242",
+     "esquema": [
+      [
+       "id",
+       "string",
+       true
+      ],
+      [
+       "texto",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 2048,
+     "rodape": {
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "grande",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "grande.csv",
+      "quantilica.origin_sha256": "e2480935665143c581286f3e95ff2321c92cf65292366529c1144ad1ec58c1bd",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    },
+    {
+     "arquivo": "lake/ano=2004/grande-002.parquet",
+     "dados": "sha256:44f83edf23f516d2ca6fe0b356813b8d11500f0c3710458cf65c62d511320204",
+     "esquema": [
+      [
+       "id",
+       "string",
+       true
+      ],
+      [
+       "texto",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 2048,
+     "rodape": {
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "grande",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "grande.csv",
+      "quantilica.origin_sha256": "e2480935665143c581286f3e95ff2321c92cf65292366529c1144ad1ec58c1bd",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    },
+    {
+     "arquivo": "lake/ano=2004/grande-003.parquet",
+     "dados": "sha256:7ba680d40490aef4c09118ba329021e9e3396029359787a448921360bd9fab67",
+     "esquema": [
+      [
+       "id",
+       "string",
+       true
+      ],
+      [
+       "texto",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 2048,
+     "rodape": {
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "grande",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "grande.csv",
+      "quantilica.origin_sha256": "e2480935665143c581286f3e95ff2321c92cf65292366529c1144ad1ec58c1bd",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    },
+    {
+     "arquivo": "lake/ano=2004/grande-004.parquet",
+     "dados": "sha256:183443d572d910fb0170e750797303da71c6690e3ac47e1c0de586b652a89581",
+     "esquema": [
+      [
+       "id",
+       "string",
+       true
+      ],
+      [
+       "texto",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 2048,
+     "rodape": {
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "grande",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "grande.csv",
+      "quantilica.origin_sha256": "e2480935665143c581286f3e95ff2321c92cf65292366529c1144ad1ec58c1bd",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    },
+    {
+     "arquivo": "lake/ano=2004/grande-005.parquet",
+     "dados": "sha256:330f3136fc077ca1ebaeb1fc0354bfb767949629b073cc54f34db16a6f2e0b87",
+     "esquema": [
+      [
+       "id",
+       "string",
+       true
+      ],
+      [
+       "texto",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 808,
+     "rodape": {
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "grande",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "grande.csv",
+      "quantilica.origin_sha256": "e2480935665143c581286f3e95ff2321c92cf65292366529c1144ad1ec58c1bd",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    }
+   ],
+   "status": "converted"
+  }
+ ],
+ "rotas": {
+  "duck": 1,
+  "largo": [
+   "None"
+  ],
+  "polars_convert": 0
+ }
+}

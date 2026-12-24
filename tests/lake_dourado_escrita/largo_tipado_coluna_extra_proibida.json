@@ -1,0 +1,21 @@
+{
+ "arvore_da_origem": [
+  "raw/extra.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock"
+ ],
+ "erro": {
+  "causa": "TiposError",
+  "mensagem": "colunas da fonte que o contrato 'dourado' não declara: ['SURPRESA'] (declare-as com nome_na_fonte ou use colunas_extras = \"manter_normalizada\")",
+  "tipo": "LakeError"
+ },
+ "logs": [],
+ "rotas": {
+  "duck": 0,
+  "largo": [
+   "erro LakeError"
+  ],
+  "polars_convert": 0
+ }
+}

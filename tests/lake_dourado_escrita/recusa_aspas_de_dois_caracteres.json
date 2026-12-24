@@ -1,0 +1,21 @@
+{
+ "arvore_da_origem": [
+  "raw/a.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock"
+ ],
+ "erro": {
+  "causa": null,
+  "mensagem": "Invalid Input Error: The quote option cannot exceed a size of 1 byte.",
+  "tipo": "InvalidInputException"
+ },
+ "logs": [],
+ "rotas": {
+  "duck": 1,
+  "largo": [
+   "None"
+  ],
+  "polars_convert": 0
+ }
+}

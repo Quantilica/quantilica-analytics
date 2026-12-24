@@ -1,0 +1,62 @@
+{
+ "arvore_da_origem": [
+  "raw/repetido.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock"
+ ],
+ "erro": {
+  "causa": null,
+  "mensagem": "repetido: repeated partition clash retry",
+  "tipo": "LakeError"
+ },
+ "logs": [
+  [
+   "INFO",
+   "lake: repetido has 5 columns (>= 5); streaming untyped CSV via PyArrow"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 6 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 0 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 0 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 6 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 9 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 5 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 0 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 0 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'uf' collides with partition 'uf' and differs from it in 1 row(s); written as 'uf_dado'"
+  ]
+ ],
+ "rotas": {
+  "duck": 0,
+  "largo": [
+   "erro LakeError"
+  ],
+  "polars_convert": 0
+ }
+}

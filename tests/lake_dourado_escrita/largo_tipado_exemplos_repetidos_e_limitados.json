@@ -1,0 +1,113 @@
+{
+ "arvore_da_origem": [
+  "raw/exemplos.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock",
+  "lake/_dataset.json",
+  "lake/ano=2004/exemplos.parquet"
+ ],
+ "logs": [
+  [
+   "INFO",
+   "lake: exemplos has 4 columns (>= 4); streaming typed CSV via PyArrow"
+  ],
+  [
+   "WARNING",
+   "lake: exemplos: column 'ano' collides with partition 'ano' and differs from it in 9 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: exemplos: column 'ano' collides with partition 'ano' and differs from it in 10 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: exemplos: column 'ano' collides with partition 'ano' and differs from it in 9 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: exemplos: column 'ano' collides with partition 'ano' and differs from it in 10 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: exemplos: column 'ano' collides with partition 'ano' and differs from it in 10 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: exemplos: column 'ano' collides with partition 'ano' and differs from it in 9 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: exemplos: column 'ano' collides with partition 'ano' and differs from it in 3 row(s); written as 'ano_dado'"
+  ],
+  [
+   "INFO",
+   "lake: exemplos.csv -> <tmp>/lake/ano=2004 (60 rows)"
+  ]
+ ],
+ "resultados": [
+  {
+   "cast_nulls": {
+    "val": 20
+   },
+   "linhas": 60,
+   "origem": "<tmp>/raw/exemplos.csv",
+   "saidas": [
+    {
+     "arquivo": "lake/ano=2004/exemplos.parquet",
+     "dados": "[{\"ano_dado\": 2024, \"cod\": \"000\", \"val\": \"0.50\", \"txt\": \"linha_0000\"}, {\"ano_dado\": 2024, \"cod\": \"001\", \"val\": \"1.50\", \"txt\": \"linha_0001\"}, {\"ano_dado\": 2024, \"cod\": \"003\", \"val\": null, \"txt\": \"linha_0003\"}, {\"ano_dado\": 2024, \"cod\": \"003\", \"val\": \"3.50\", \"txt\": \"linha_0003\"}, {\"ano_dado\": 2024, \"cod\": \"004\", \"val\": \"4.50\", \"txt\": \"linha_0004\"}, {\"ano_dado\": 2024, \"cod\": \"006\", \"val\": null, \"txt\": \"linha_0006\"}, {\"ano_dado\": 2024, \"cod\": \"006\", \"val\": \"6.50\", \"txt\": \"linha_0006\"}, {\"ano_dado\": 2024, \"cod\": \"007\", \"val\": \"7.50\", \"txt\": \"linha_0007\"}, {\"ano_dado\": 2024, \"cod\": \"009\", \"val\": null, \"txt\": \"linha_0009\"}, {\"ano_dado\": 2024, \"cod\": \"009\", \"val\": \"9.50\", \"txt\": \"linha_0009\"}, {\"ano_dado\": 2024, \"cod\": \"010\", \"val\": \"10.50\", \"txt\": \"linha_0010\"}, {\"ano_dado\": 2024, \"cod\": \"012\", \"val\": null, \"txt\": \"linha_0012\"}, {\"ano_dado\": 2024, \"cod\": \"012\", \"val\": \"12.50\", \"txt\": \"linha_0012\"}, {\"ano_dado\": 2024, \"cod\": \"013\", \"val\": \"13.50\", \"txt\": \"linha_0013\"}, {\"ano_dado\": 2024, \"cod\": \"015\", \"val\": null, \"txt\": \"linha_0015\"}, {\"ano_dado\": 2024, \"cod\": \"015\", \"val\": \"15.50\", \"txt\": \"linha_0015\"}, {\"ano_dado\": 2024, \"cod\": \"016\", \"val\": \"16.50\", \"txt\": \"linha_0016\"}, {\"ano_dado\": 2024, \"cod\": \"018\", \"val\": null, \"txt\": \"linha_0018\"}, {\"ano_dado\": 2024, \"cod\": \"018\", \"val\": \"18.50\", \"txt\": \"linha_0018\"}, {\"ano_dado\": 2024, \"cod\": \"019\", \"val\": \"19.50\", \"txt\": \"linha_0019\"}, {\"ano_dado\": 2024, \"cod\": \"021\", \"val\": null, \"txt\": \"linha_0021\"}, {\"ano_dado\": 2024, \"cod\": \"021\", \"val\": \"21.50\", \"txt\": \"linha_0021\"}, {\"ano_dado\": 2024, \"cod\": \"022\", \"val\": \"22.50\", \"txt\": \"linha_0022\"}, {\"ano_dado\": 2024, \"cod\": \"024\", \"val\": null, \"txt\": \"linha_0024\"}, {\"ano_dado\": 2024, \"cod\": \"024\", \"val\": \"24.50\", \"txt\": \"linha_0024\"}, {\"ano_dado\": 2024, \"cod\": \"025\", \"val\": \"25.50\", \"txt\": \"linha_0025\"}, {\"ano_dado\": 2024, \"cod\": \"027\", \"val\": null, \"txt\": \"linha_0027\"}, {\"ano_dado\": 2024, \"cod\": \"027\", \"val\": \"27.50\", \"txt\": \"linha_0027\"}, {\"ano_dado\": 2024, \"cod\": \"028\", \"val\": \"28.50\", \"txt\": \"linha_0028\"}, {\"ano_dado\": 2024, \"cod\": \"030\", \"val\": null, \"txt\": \"linha_0030\"}, {\"ano_dado\": 2024, \"cod\": \"030\", \"val\": \"30.50\", \"txt\": \"linha_0030\"}, {\"ano_dado\": 2024, \"cod\": \"031\", \"val\": \"31.50\", \"txt\": \"linha_0031\"}, {\"ano_dado\": 2024, \"cod\": \"033\", \"val\": null, \"txt\": \"linha_0033\"}, {\"ano_dado\": 2024, \"cod\": \"033\", \"val\": \"33.50\", \"txt\": \"linha_0033\"}, {\"ano_dado\": 2024, \"cod\": \"034\", \"val\": \"34.50\", \"txt\": \"linha_0034\"}, {\"ano_dado\": 2024, \"cod\": \"036\", \"val\": null, \"txt\": \"linha_0036\"}, {\"ano_dado\": 2024, \"cod\": \"036\", \"val\": \"36.50\", \"txt\": \"linha_0036\"}, {\"ano_dado\": 2024, \"cod\": \"037\", \"val\": \"37.50\", \"txt\": \"linha_0037\"}, {\"ano_dado\": 2024, \"cod\": \"039\", \"val\": null, \"txt\": \"linha_0039\"}, {\"ano_dado\": 2024, \"cod\": \"039\", \"val\": \"39.50\", \"txt\": \"linha_0039\"}, {\"ano_dado\": 2024, \"cod\": \"040\", \"val\": \"40.50\", \"txt\": \"linha_0040\"}, {\"ano_dado\": 2024, \"cod\": \"042\", \"val\": null, \"txt\": \"linha_0042\"}, {\"ano_dado\": 2024, \"cod\": \"042\", \"val\": \"42.50\", \"txt\": \"linha_0042\"}, {\"ano_dado\": 2024, \"cod\": \"043\", \"val\": \"43.50\", \"txt\": \"linha_0043\"}, {\"ano_dado\": 2024, \"cod\": \"045\", \"val\": null, \"txt\": \"linha_0045\"}, {\"ano_dado\": 2024, \"cod\": \"045\", \"val\": \"45.50\", \"txt\": \"linha_0045\"}, {\"ano_dado\": 2024, \"cod\": \"046\", \"val\": \"46.50\", \"txt\": \"linha_0046\"}, {\"ano_dado\": 2024, \"cod\": \"048\", \"val\": null, \"txt\": \"linha_0048\"}, {\"ano_dado\": 2024, \"cod\": \"048\", \"val\": \"48.50\", \"txt\": \"linha_0048\"}, {\"ano_dado\": 2024, \"cod\": \"049\", \"val\": \"49.50\", \"txt\": \"linha_0049\"}, {\"ano_dado\": 2024, \"cod\": \"051\", \"val\": null, \"txt\": \"linha_0051\"}, {\"ano_dado\": 2024, \"cod\": \"051\", \"val\": \"51.50\", \"txt\": \"linha_0051\"}, {\"ano_dado\": 2024, \"cod\": \"052\", \"val\": \"52.50\", \"txt\": \"linha_0052\"}, {\"ano_dado\": 2024, \"cod\": \"054\", \"val\": null, \"txt\": \"linha_0054\"}, {\"ano_dado\": 2024, \"cod\": \"054\", \"val\": \"54.50\", \"txt\": \"linha_0054\"}, {\"ano_dado\": 2024, \"cod\": \"055\", \"val\": \"55.50\", \"txt\": \"linha_0055\"}, {\"ano_dado\": 2024, \"cod\": \"057\", \"val\": null, \"txt\": \"linha_0057\"}, {\"ano_dado\": 2024, \"cod\": \"057\", \"val\": \"57.50\", \"txt\": \"linha_0057\"}, {\"ano_dado\": 2024, \"cod\": \"058\", \"val\": \"58.50\", \"txt\": \"linha_0058\"}, {\"ano_dado\": 2024, \"cod\": \"060\", \"val\": null, \"txt\": \"linha_0060\"}]",
+     "esquema": [
+      [
+       "ano_dado",
+       "int32",
+       true
+      ],
+      [
+       "cod",
+       "string",
+       true
+      ],
+      [
+       "val",
+       "decimal128(10, 2)",
+       true
+      ],
+      [
+       "txt",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 60,
+     "rodape": {
+      "quantilica.cast_nulls": "{\"val\": 20}",
+      "quantilica.cast_report": "{\"val\": {\"falhas\": 20, \"limite\": 0.9, \"tentados\": 60}}",
+      "quantilica.contract.id": "dourado",
+      "quantilica.contract.sha256": "h1:2c88cf4bb24f5eab4e329bebaa00ea47739d017f8055cd7ed4bb6db8af987d9e",
+      "quantilica.contract.version": "3",
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "exemplos",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "exemplos.csv",
+      "quantilica.origin_sha256": "9666729475855c82eeb97ddd1ed0800bf4304bf935f58abcc9bb36700b97448b",
+      "quantilica.partition_renamed": "{\"ano\": {\"partition\": \"ano\", \"to\": \"ano_dado\"}}",
+      "quantilica.schema_version": "2",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    }
+   ],
+   "status": "converted"
+  }
+ ],
+ "rotas": {
+  "duck": 0,
+  "largo": [
+   "resultado"
+  ],
+  "polars_convert": 0
+ }
+}

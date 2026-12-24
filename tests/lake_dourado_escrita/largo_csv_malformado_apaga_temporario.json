@@ -1,0 +1,26 @@
+{
+ "arvore_da_origem": [
+  "raw/malformado.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock"
+ ],
+ "erro": {
+  "causa": null,
+  "mensagem": "CSV parse error: Expected 4 columns, got 6: 2004|999|1,50|linha|sobra|demais",
+  "tipo": "ArrowInvalid"
+ },
+ "logs": [
+  [
+   "INFO",
+   "lake: malformado has 4 columns (>= 4); streaming untyped CSV via PyArrow"
+  ]
+ ],
+ "rotas": {
+  "duck": 0,
+  "largo": [
+   "erro ArrowInvalid"
+  ],
+  "polars_convert": 0
+ }
+}

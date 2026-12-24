@@ -1,0 +1,112 @@
+{
+ "arvore_da_origem": [
+  "raw/dados.csv",
+  "raw/dados.zip"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock",
+  "lake/_dataset.json",
+  "lake/ano=2004/censo_2004.parquet"
+ ],
+ "logs": [
+  [
+   "INFO",
+   "lake: censo_2004 has 12 columns (>= 10); streaming untyped CSV via PyArrow"
+  ],
+  [
+   "INFO",
+   "lake: dados.zip -> <tmp>/lake/ano=2004 (2 rows)"
+  ]
+ ],
+ "resultados": [
+  {
+   "cast_nulls": {},
+   "linhas": 2,
+   "origem": "<tmp>/raw/dados.zip",
+   "saidas": [
+    {
+     "arquivo": "lake/ano=2004/censo_2004.parquet",
+     "dados": "[{\"codigo\": \"1\", \"codigo_2\": \"a\", \"municipio\": \"São Paulo\", \"sigla_uf\": \"SP\", \"c0\": \"s\", \"c1\": \"s\", \"c2\": \"s\", \"c3\": \"s\", \"c4\": \"s\", \"c5\": \"s\", \"c6\": \"s\"}, {\"codigo\": null, \"codigo_2\": \"b\", \"municipio\": \"Rondônia\", \"sigla_uf\": \"RO\", \"c0\": \"n\", \"c1\": \"n\", \"c2\": \"n\", \"c3\": \"n\", \"c4\": \"n\", \"c5\": \"n\", \"c6\": \"n\"}]",
+     "esquema": [
+      [
+       "codigo",
+       "string",
+       true
+      ],
+      [
+       "codigo_2",
+       "string",
+       true
+      ],
+      [
+       "municipio",
+       "string",
+       true
+      ],
+      [
+       "sigla_uf",
+       "string",
+       true
+      ],
+      [
+       "c0",
+       "string",
+       true
+      ],
+      [
+       "c1",
+       "string",
+       true
+      ],
+      [
+       "c2",
+       "string",
+       true
+      ],
+      [
+       "c3",
+       "string",
+       true
+      ],
+      [
+       "c4",
+       "string",
+       true
+      ],
+      [
+       "c5",
+       "string",
+       true
+      ],
+      [
+       "c6",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 2,
+     "rodape": {
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "teste 1.0",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "censo_2004",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "dados.zip",
+      "quantilica.origin_sha256": "1951f53594c705607645b612ca23011a5238385d30bc82f14010d5b0b1fee3ae",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    }
+   ],
+   "status": "converted"
+  }
+ ],
+ "rotas": {
+  "duck": 0,
+  "largo": [
+   "resultado"
+  ],
+  "polars_convert": 0
+ }
+}

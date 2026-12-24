@@ -1,0 +1,21 @@
+{
+ "arvore_da_origem": [
+  "raw/ruim.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock"
+ ],
+ "erro": {
+  "causa": null,
+  "mensagem": "Unexpected header in src/dourado: missing ['obrigatoria'] (columns: ['a', 'b']...)",
+  "tipo": "LakeError"
+ },
+ "logs": [],
+ "rotas": {
+  "duck": 1,
+  "largo": [
+   "None"
+  ],
+  "polars_convert": 0
+ }
+}

@@ -1,0 +1,81 @@
+{
+ "arvore_da_origem": [
+  "raw/vazio.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock",
+  "lake/_dataset.json",
+  "lake/ano=2004/vazio.parquet"
+ ],
+ "logs": [
+  [
+   "INFO",
+   "lake: vazio has 5 columns (>= 5); streaming untyped CSV via PyArrow"
+  ],
+  [
+   "INFO",
+   "lake: vazio.csv -> <tmp>/lake/ano=2004 (0 rows)"
+  ]
+ ],
+ "resultados": [
+  {
+   "cast_nulls": {},
+   "linhas": 0,
+   "origem": "<tmp>/raw/vazio.csv",
+   "saidas": [
+    {
+     "arquivo": "lake/ano=2004/vazio.parquet",
+     "dados": "[]",
+     "esquema": [
+      [
+       "a",
+       "string",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ],
+      [
+       "c",
+       "string",
+       true
+      ],
+      [
+       "d",
+       "string",
+       true
+      ],
+      [
+       "e",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 0,
+     "rodape": {
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "vazio",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "vazio.csv",
+      "quantilica.origin_sha256": "42b0e090b5e57d1113dccbf03b5ca707ac077865f43ad1556f1857e9ca3ca0a6",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    }
+   ],
+   "status": "converted"
+  }
+ ],
+ "rotas": {
+  "duck": 0,
+  "largo": [
+   "resultado"
+  ],
+  "polars_convert": 1
+ }
+}

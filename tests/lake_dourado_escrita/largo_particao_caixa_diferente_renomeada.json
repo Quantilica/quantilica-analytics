@@ -1,0 +1,81 @@
+{
+ "arvore_da_origem": [
+  "raw/caixa.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock",
+  "lake/_dataset.json",
+  "lake/ano=2004/caixa.parquet"
+ ],
+ "logs": [
+  [
+   "INFO",
+   "lake: caixa has 4 columns (>= 4); streaming untyped CSV via PyArrow"
+  ],
+  [
+   "WARNING",
+   "lake: caixa: column 'ano' collides with partition 'ano' and differs from it in 1 row(s); written as 'ano_dado'"
+  ],
+  [
+   "INFO",
+   "lake: caixa.csv -> <tmp>/lake/ano=2004 (3 rows)"
+  ]
+ ],
+ "resultados": [
+  {
+   "cast_nulls": {},
+   "linhas": 3,
+   "origem": "<tmp>/raw/caixa.csv",
+   "saidas": [
+    {
+     "arquivo": "lake/ano=2004/caixa.parquet",
+     "dados": "[{\"ano_dado\": \"2004\", \"cod\": \"1\", \"val\": \"2\", \"txt\": \"a\"}, {\"ano_dado\": \"1999\", \"cod\": \"3\", \"val\": \"4\", \"txt\": \"b\"}, {\"ano_dado\": null, \"cod\": \"5\", \"val\": \"6\", \"txt\": \"c\"}]",
+     "esquema": [
+      [
+       "ano_dado",
+       "string",
+       true
+      ],
+      [
+       "cod",
+       "string",
+       true
+      ],
+      [
+       "val",
+       "string",
+       true
+      ],
+      [
+       "txt",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 3,
+     "rodape": {
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "caixa",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "caixa.csv",
+      "quantilica.origin_sha256": "cd23378ae17505530807f21baea48df01d08a7d940e5bf3315b8359508d83a31",
+      "quantilica.partition_renamed": "{\"ano\": {\"partition\": \"ano\", \"to\": \"ano_dado\"}}",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    }
+   ],
+   "status": "converted"
+  }
+ ],
+ "rotas": {
+  "duck": 0,
+  "largo": [
+   "resultado"
+  ],
+  "polars_convert": 0
+ }
+}

@@ -1,0 +1,202 @@
+{
+ "arvore_da_origem": [
+  "raw/grande.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock",
+  "lake/_dataset.json",
+  "lake/ano=2004/grande-001.parquet",
+  "lake/ano=2004/grande-002.parquet",
+  "lake/ano=2004/grande-003.parquet",
+  "lake/ano=2004/grande-004.parquet",
+  "lake/ano=2004/grande-005.parquet"
+ ],
+ "logs": [
+  [
+   "INFO",
+   "lake: grande.csv -> <tmp>/lake/ano=2004 (9000 rows)"
+  ]
+ ],
+ "resultados": [
+  {
+   "cast_nulls": {},
+   "linhas": 9000,
+   "origem": "<tmp>/raw/grande.csv",
+   "saidas": [
+    {
+     "arquivo": "lake/ano=2004/grande-001.parquet",
+     "dados": "sha256:68382428448c8d82b4352f278f1ca65678ded6b1df6dd7f0306767f6ed045cd6",
+     "esquema": [
+      [
+       "id",
+       "int32",
+       true
+      ],
+      [
+       "val",
+       "decimal128(10, 2)",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 2048,
+     "rodape": {
+      "quantilica.contract.id": "dourado",
+      "quantilica.contract.sha256": "h1:bd6906a5b801f014402ef9fdc0a7b71d04a2062254fd114a4ab2779a9a25ad59",
+      "quantilica.contract.version": "3",
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "grande",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "grande.csv",
+      "quantilica.origin_sha256": "b6052383caeb1f4fc7deefbd9aae75b512410328bc02cd2283d86f2b8976a4e6",
+      "quantilica.schema_version": "2",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    },
+    {
+     "arquivo": "lake/ano=2004/grande-002.parquet",
+     "dados": "sha256:b7bafa63941b32a9f69726044ca9e1937af441499f873d4d705e119dc5871a01",
+     "esquema": [
+      [
+       "id",
+       "int32",
+       true
+      ],
+      [
+       "val",
+       "decimal128(10, 2)",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 2048,
+     "rodape": {
+      "quantilica.contract.id": "dourado",
+      "quantilica.contract.sha256": "h1:bd6906a5b801f014402ef9fdc0a7b71d04a2062254fd114a4ab2779a9a25ad59",
+      "quantilica.contract.version": "3",
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "grande",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "grande.csv",
+      "quantilica.origin_sha256": "b6052383caeb1f4fc7deefbd9aae75b512410328bc02cd2283d86f2b8976a4e6",
+      "quantilica.schema_version": "2",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    },
+    {
+     "arquivo": "lake/ano=2004/grande-003.parquet",
+     "dados": "sha256:94912d6efdb493ab363157091060161148113dcf62a891abc7d40d6b4e20f948",
+     "esquema": [
+      [
+       "id",
+       "int32",
+       true
+      ],
+      [
+       "val",
+       "decimal128(10, 2)",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 2048,
+     "rodape": {
+      "quantilica.contract.id": "dourado",
+      "quantilica.contract.sha256": "h1:bd6906a5b801f014402ef9fdc0a7b71d04a2062254fd114a4ab2779a9a25ad59",
+      "quantilica.contract.version": "3",
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "grande",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "grande.csv",
+      "quantilica.origin_sha256": "b6052383caeb1f4fc7deefbd9aae75b512410328bc02cd2283d86f2b8976a4e6",
+      "quantilica.schema_version": "2",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    },
+    {
+     "arquivo": "lake/ano=2004/grande-004.parquet",
+     "dados": "sha256:0b6b39acc4a29ca03796934482a8a3a198bcca60d93035fdc17a6bcd7f968d27",
+     "esquema": [
+      [
+       "id",
+       "int32",
+       true
+      ],
+      [
+       "val",
+       "decimal128(10, 2)",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 2048,
+     "rodape": {
+      "quantilica.contract.id": "dourado",
+      "quantilica.contract.sha256": "h1:bd6906a5b801f014402ef9fdc0a7b71d04a2062254fd114a4ab2779a9a25ad59",
+      "quantilica.contract.version": "3",
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "grande",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "grande.csv",
+      "quantilica.origin_sha256": "b6052383caeb1f4fc7deefbd9aae75b512410328bc02cd2283d86f2b8976a4e6",
+      "quantilica.schema_version": "2",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    },
+    {
+     "arquivo": "lake/ano=2004/grande-005.parquet",
+     "dados": "sha256:d2336b5d4f3c349025f4015e9a2f4ca4a1307dae3ed6624a224beb9ec3d14f15",
+     "esquema": [
+      [
+       "id",
+       "int32",
+       true
+      ],
+      [
+       "val",
+       "decimal128(10, 2)",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 808,
+     "rodape": {
+      "quantilica.contract.id": "dourado",
+      "quantilica.contract.sha256": "h1:bd6906a5b801f014402ef9fdc0a7b71d04a2062254fd114a4ab2779a9a25ad59",
+      "quantilica.contract.version": "3",
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "grande",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "grande.csv",
+      "quantilica.origin_sha256": "b6052383caeb1f4fc7deefbd9aae75b512410328bc02cd2283d86f2b8976a4e6",
+      "quantilica.schema_version": "2",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    }
+   ],
+   "status": "converted"
+  }
+ ],
+ "rotas": {
+  "duck": 1,
+  "largo": [
+   "None"
+  ],
+  "polars_convert": 0
+ }
+}

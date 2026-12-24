@@ -1,0 +1,46 @@
+{
+ "arvore_da_origem": [
+  "raw/tipado.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock"
+ ],
+ "erro": {
+  "causa": "TiposError",
+  "mensagem": "o contrato 'dourado' (versão 3) derrubou a conversão por falha de cast acima do limite:\n- val (decimal(10,2)): 4 de 40 valores não convertem (10.0000% > 1.0000%); exemplos: ['ruim5', 'ruim6', 'ruim38', 'ruim39']",
+  "tipo": "LakeError"
+ },
+ "logs": [
+  [
+   "INFO",
+   "lake: tipado has 4 columns (>= 4); streaming typed CSV via PyArrow"
+  ],
+  [
+   "WARNING",
+   "lake: tipado: column 'ano' collides with partition 'ano' and differs from it in 9 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: tipado: column 'ano' collides with partition 'ano' and differs from it in 10 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: tipado: column 'ano' collides with partition 'ano' and differs from it in 10 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: tipado: column 'ano' collides with partition 'ano' and differs from it in 10 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: tipado: column 'ano' collides with partition 'ano' and differs from it in 1 row(s); written as 'ano_dado'"
+  ]
+ ],
+ "rotas": {
+  "duck": 0,
+  "largo": [
+   "erro LakeError"
+  ],
+  "polars_convert": 0
+ }
+}

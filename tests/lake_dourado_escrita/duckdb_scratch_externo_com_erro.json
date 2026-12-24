@@ -1,0 +1,22 @@
+{
+ "arvore_da_origem": [
+  "raw/s.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock"
+ ],
+ "arvore_do_scratch": [],
+ "erro": {
+  "causa": null,
+  "mensagem": "Unexpected header in src/dourado: missing ['faltando'] (columns: ['a', 'b']...)",
+  "tipo": "LakeError"
+ },
+ "logs": [],
+ "rotas": {
+  "duck": 1,
+  "largo": [
+   "None"
+  ],
+  "polars_convert": 0
+ }
+}

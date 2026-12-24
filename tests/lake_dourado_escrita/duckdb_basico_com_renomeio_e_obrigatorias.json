@@ -1,0 +1,72 @@
+{
+ "arvore_da_origem": [
+  "raw/basico.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock",
+  "lake/_dataset.json",
+  "lake/ano=2004/basico.parquet"
+ ],
+ "logs": [
+  [
+   "INFO",
+   "lake: basico.csv -> <tmp>/lake/ano=2004 (2 rows)"
+  ]
+ ],
+ "resultados": [
+  {
+   "cast_nulls": {},
+   "linhas": 2,
+   "origem": "<tmp>/raw/basico.csv",
+   "saidas": [
+    {
+     "arquivo": "lake/ano=2004/basico.parquet",
+     "dados": "[{\"codigo\": \"1\", \"codigo_2\": \"a\", \"sigla_uf\": \"SP\", \"val\": \"1,5\"}, {\"codigo\": null, \"codigo_2\": \"b\", \"sigla_uf\": \"RO\", \"val\": \"2,5\"}]",
+     "esquema": [
+      [
+       "codigo",
+       "string",
+       true
+      ],
+      [
+       "codigo_2",
+       "string",
+       true
+      ],
+      [
+       "sigla_uf",
+       "string",
+       true
+      ],
+      [
+       "val",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 2,
+     "rodape": {
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "basico",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "basico.csv",
+      "quantilica.origin_sha256": "3e438f9d1a64cc2f4f447558344a80a9b4d864ea21296490fc14242a396fd2d1",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    }
+   ],
+   "status": "converted"
+  }
+ ],
+ "rotas": {
+  "duck": 1,
+  "largo": [
+   "None"
+  ],
+  "polars_convert": 0
+ }
+}

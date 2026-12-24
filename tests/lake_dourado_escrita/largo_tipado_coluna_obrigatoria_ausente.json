@@ -1,0 +1,21 @@
+{
+ "arvore_da_origem": [
+  "raw/falta.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock"
+ ],
+ "erro": {
+  "causa": "TiposError",
+  "mensagem": "o contrato 'dourado' exige as colunas ['e'], ausentes na fonte",
+  "tipo": "LakeError"
+ },
+ "logs": [],
+ "rotas": {
+  "duck": 0,
+  "largo": [
+   "erro LakeError"
+  ],
+  "polars_convert": 0
+ }
+}

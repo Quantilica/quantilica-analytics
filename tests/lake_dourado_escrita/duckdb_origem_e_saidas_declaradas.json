@@ -1,0 +1,64 @@
+{
+ "arvore_da_origem": [
+  "raw/extraido.csv",
+  "raw/original.zip"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock",
+  "lake/_dataset.json",
+  "lake/ano=2004/original.parquet"
+ ],
+ "logs": [
+  [
+   "INFO",
+   "lake: extraido.csv -> <tmp>/lake/ano=2004 (1 rows)"
+  ]
+ ],
+ "resultados": [
+  {
+   "cast_nulls": {},
+   "linhas": 1,
+   "origem": "<tmp>/raw/original.zip",
+   "saidas": [
+    {
+     "arquivo": "lake/ano=2004/original.parquet",
+     "dados": "[{\"a\": \"1\", \"b\": \"2\"}]",
+     "esquema": [
+      [
+       "a",
+       "string",
+       true
+      ],
+      [
+       "b",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 1,
+     "rodape": {
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "original",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "original.zip",
+      "quantilica.origin_outputs": "[\"ano=2004/original\"]",
+      "quantilica.origin_sha256": "32cd5cdd58128e2c61094d0fe52bfa74467faeba678fe85410e61f6d55f85896",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    }
+   ],
+   "status": "converted"
+  }
+ ],
+ "rotas": {
+  "duck": 1,
+  "largo": [
+   "None"
+  ],
+  "polars_convert": 0
+ }
+}

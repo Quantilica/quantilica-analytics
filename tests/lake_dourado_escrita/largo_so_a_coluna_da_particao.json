@@ -1,0 +1,26 @@
+{
+ "arvore_da_origem": [
+  "raw/so_ano.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock"
+ ],
+ "erro": {
+  "causa": null,
+  "mensagem": "No payload columns left to write after dropping partition keys {'ano'}",
+  "tipo": "LakeError"
+ },
+ "logs": [
+  [
+   "INFO",
+   "lake: so_ano has 1 columns (>= 1); streaming untyped CSV via PyArrow"
+  ]
+ ],
+ "rotas": {
+  "duck": 0,
+  "largo": [
+   "erro LakeError"
+  ],
+  "polars_convert": 0
+ }
+}

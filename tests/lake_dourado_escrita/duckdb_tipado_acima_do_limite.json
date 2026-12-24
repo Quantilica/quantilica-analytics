@@ -1,0 +1,21 @@
+{
+ "arvore_da_origem": [
+  "raw/tipado.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock"
+ ],
+ "erro": {
+  "causa": "TiposError",
+  "mensagem": "o contrato 'dourado' (versão 3) derrubou a conversão por falha de cast acima do limite:\n- v (int32): 2 de 3 valores não convertem (66.6667% > 10.0000%); exemplos: ['x', 'y']; valores como 1,000 ou 15.000 são ambíguos (milhar ou decimal): declare separador_decimal na coluna",
+  "tipo": "LakeError"
+ },
+ "logs": [],
+ "rotas": {
+  "duck": 1,
+  "largo": [
+   "None"
+  ],
+  "polars_convert": 0
+ }
+}

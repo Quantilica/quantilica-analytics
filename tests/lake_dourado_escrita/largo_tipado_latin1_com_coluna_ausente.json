@@ -1,0 +1,111 @@
+{
+ "arvore_da_origem": [
+  "raw/tipado.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock",
+  "lake/_dataset.json",
+  "lake/ano=2004/tipado.parquet"
+ ],
+ "logs": [
+  [
+   "INFO",
+   "lake: tipado has 10 columns (>= 10); streaming typed CSV via PyArrow"
+  ],
+  [
+   "INFO",
+   "lake: tipado.csv -> <tmp>/lake/ano=2004 (2 rows)"
+  ]
+ ],
+ "resultados": [
+  {
+   "cast_nulls": {},
+   "linhas": 2,
+   "origem": "<tmp>/raw/tipado.csv",
+   "saidas": [
+    {
+     "arquivo": "lake/ano=2004/tipado.parquet",
+     "dados": "[{\"item_a\": \"01\", \"item_b\": \"02\", \"v_dec\": \"12.50\", \"c0\": \"s\", \"c1\": \"s\", \"c2\": \"s\", \"c3\": \"s\", \"c4\": \"s\", \"c5\": \"s\", \"c6\": \"s\"}, {\"item_a\": \"03\", \"item_b\": null, \"v_dec\": \"1.25\", \"c0\": \"n\", \"c1\": \"n\", \"c2\": \"n\", \"c3\": \"n\", \"c4\": \"n\", \"c5\": \"n\", \"c6\": \"n\"}]",
+     "esquema": [
+      [
+       "item_a",
+       "string",
+       true
+      ],
+      [
+       "item_b",
+       "string",
+       true
+      ],
+      [
+       "v_dec",
+       "decimal128(10, 2)",
+       true
+      ],
+      [
+       "c0",
+       "string",
+       true
+      ],
+      [
+       "c1",
+       "string",
+       true
+      ],
+      [
+       "c2",
+       "string",
+       true
+      ],
+      [
+       "c3",
+       "string",
+       true
+      ],
+      [
+       "c4",
+       "string",
+       true
+      ],
+      [
+       "c5",
+       "string",
+       true
+      ],
+      [
+       "c6",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 2,
+     "rodape": {
+      "quantilica.contract.id": "dourado",
+      "quantilica.contract.sha256": "h1:36575ec1614f8873d090ca9879ebd97064073d362e29b35de9a45a7fa1ca89b0",
+      "quantilica.contract.version": "3",
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "tipado",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.missing_columns": "[\"ausente_da_era\"]",
+      "quantilica.origin_file": "tipado.csv",
+      "quantilica.origin_sha256": "c6cfbcc8e672a123be55b767eb81b1bfd883e10632504e098ca09e37735b8277",
+      "quantilica.schema_version": "2",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    }
+   ],
+   "status": "converted"
+  }
+ ],
+ "rotas": {
+  "duck": 0,
+  "largo": [
+   "resultado"
+  ],
+  "polars_convert": 0
+ }
+}

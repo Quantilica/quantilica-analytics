@@ -1,0 +1,78 @@
+{
+ "arvore_da_origem": [
+  "raw/tipado.csv"
+ ],
+ "arvore_do_lake": [
+  "lake/.lock",
+  "lake/_dataset.json",
+  "lake/ano=2004/tipado.parquet"
+ ],
+ "logs": [
+  [
+   "INFO",
+   "lake: tipado.csv -> <tmp>/lake/ano=2004 (4 rows)"
+  ]
+ ],
+ "resultados": [
+  {
+   "cast_nulls": {
+    "cod": 1,
+    "dt": 1,
+    "val": 1
+   },
+   "linhas": 4,
+   "origem": "<tmp>/raw/tipado.csv",
+   "saidas": [
+    {
+     "arquivo": "lake/ano=2004/tipado.parquet",
+     "dados": "[{\"cod\": \"00001\", \"val\": \"10.5000\", \"dt\": \"2024-02-01\"}, {\"cod\": \"00123\", \"val\": \"0.0299\", \"dt\": null}, {\"cod\": null, \"val\": null, \"dt\": \"2024-04-03\"}, {\"cod\": \"00045\", \"val\": \"1234.5000\", \"dt\": \"2024-06-05\"}]",
+     "esquema": [
+      [
+       "cod",
+       "string",
+       true
+      ],
+      [
+       "val",
+       "decimal128(12, 4)",
+       true
+      ],
+      [
+       "dt",
+       "date32[day]",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 4,
+     "rodape": {
+      "quantilica.cast_nulls": "{\"cod\": 1, \"dt\": 1, \"val\": 1}",
+      "quantilica.cast_report": "{\"cod\": {\"falhas\": 1, \"limite\": 0.5, \"tentados\": 4}, \"dt\": {\"falhas\": 1, \"limite\": 0.5, \"tentados\": 4}, \"val\": {\"falhas\": 1, \"limite\": 0.5, \"tentados\": 4}}",
+      "quantilica.contract.id": "dourado",
+      "quantilica.contract.sha256": "h1:92ac3374315699a36485e45dc8fd5a47eecc7a761abfcce4666ef1bd1b780b22",
+      "quantilica.contract.version": "3",
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "tipado",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.missing_columns": "[\"ausente\"]",
+      "quantilica.origin_file": "tipado.csv",
+      "quantilica.origin_sha256": "2b87b438c3bcc318d423c272f812d2f4e791f28d89cd83b5d370b7d9c518abbf",
+      "quantilica.schema_version": "2",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    }
+   ],
+   "status": "converted"
+  }
+ ],
+ "rotas": {
+  "duck": 1,
+  "largo": [
+   "None"
+  ],
+  "polars_convert": 0
+ }
+}
