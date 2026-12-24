@@ -9,7 +9,8 @@ replacement would only change the name in ``lake`` and the writers would keep
 calling the original.
 
 :func:`instalar` turns the module object of ``lake`` into one that passes every
-assignment on to each module of the family that holds the same name, and that
+assignment (and deletion) on to each module of the family that holds the same
+object under the same name (the map is fixed when it is installed), and that
 reads :data:`ESTADO` (a name rebound with ``global``, whose copy in ``lake``
 would go stale) from where it lives.
 """
@@ -51,8 +52,35 @@ FAMILIA = tuple(
 ESTADO = frozenset({"_scratch_configured"})
 
 
+#: ``name -> modules of the family that own it``, fixed by :func:`instalar`.
+_DONOS: dict[str, tuple[types.ModuleType, ...]] = {}
+
+
 def _modulos() -> list[types.ModuleType]:
     return [sys.modules[nome] for nome in FAMILIA if nome in sys.modules]
+
+
+def _dunder(nome: str) -> bool:
+    return nome.startswith("__") and nome.endswith("__")
+
+
+def _mapear(fachada: types.ModuleType) -> dict[str, tuple[types.ModuleType, ...]]:
+    """Owners of each name: the modules that hold the very object ``lake`` holds.
+
+    Names of :data:`ESTADO` belong to every module that has them. Dunder names
+    (``__name__``, ``__spec__``, ``__file__``...) have no owner: ``importlib.reload``
+    rewrites them on ``lake`` and they must never reach the other modules.
+    """
+    donos: dict[str, list[types.ModuleType]] = {}
+    for modulo in _modulos():
+        for nome, objeto in vars(modulo).items():
+            if _dunder(nome):
+                continue
+            if nome in ESTADO or (
+                nome in vars(fachada) and vars(fachada)[nome] is objeto
+            ):
+                donos.setdefault(nome, []).append(modulo)
+    return {nome: tuple(modulos) for nome, modulos in donos.items()}
 
 
 class _Fachada(types.ModuleType):
@@ -68,14 +96,22 @@ class _Fachada(types.ModuleType):
     def __setattr__(self, nome: str, valor: Any) -> None:
         if nome not in ESTADO or nome in vars(self):
             super().__setattr__(nome, valor)
-        for modulo in _modulos():
-            if nome in vars(modulo):
-                setattr(modulo, nome, valor)
+        for modulo in _DONOS.get(nome, ()):
+            setattr(modulo, nome, valor)
 
     def __delattr__(self, nome: str) -> None:
+        """Delete ``nome`` from ``lake`` and from each of its owners.
+
+        Deleting from the owners keeps what it meant before the split: the code
+        that read the name now fails (``NameError``) or takes its "without it"
+        branch, and ``getattr(lake, nome, None)`` is ``None``. The owners come
+        from the fixed map of :func:`instalar`, not from what the modules hold
+        now, so the ``setattr`` that undoes the deletion (``monkeypatch.undo``)
+        puts the name back in every owner, not only in ``lake``.
+        """
         if nome not in ESTADO or nome in vars(self):
             super().__delattr__(nome)
-        for modulo in _modulos():
+        for modulo in _DONOS.get(nome, ()):
             if nome in vars(modulo):
                 delattr(modulo, nome)
 
@@ -91,6 +127,8 @@ def instalar(nome_da_fachada: str) -> None:
     of ``LakeError``, ``LakeWriter`` and the result types read as before.
     """
     fachada = sys.modules[nome_da_fachada]
+    _DONOS.clear()
+    _DONOS.update(_mapear(fachada))
     for objeto in list(vars(fachada).values()):
         if isinstance(objeto, type) and objeto.__module__ in FAMILIA:
             objeto.__module__ = nome_da_fachada
