@@ -11,8 +11,9 @@ calling the original.
 :func:`instalar` turns the module object of ``lake`` into one that passes every
 assignment (and deletion) on to each module of the family that holds the same
 object under the same name (the map is fixed when it is installed), and that
-reads :data:`ESTADO` (a name rebound with ``global``, whose copy in ``lake``
-would go stale) from where it lives.
+reads and writes :data:`ESTADO` (a name rebound with ``global``, whose copy in
+``lake`` would go stale) where it lives, through a data descriptor on the type
+of the module.
 """
 
 from __future__ import annotations
@@ -83,21 +84,41 @@ def _mapear(fachada: types.ModuleType) -> dict[str, tuple[types.ModuleType, ...]
     return {nome: tuple(modulos) for nome, modulos in donos.items()}
 
 
+def _estado(nome: str) -> property:
+    """Data descriptor that serves a name of :data:`ESTADO` from its owners.
+
+    It has to be a data descriptor on the type, not a ``__getattr__`` fallback:
+    a patcher that finds neither an entry in ``vars(lake)`` nor a data
+    descriptor undoes its patch with ``delattr`` (pytest >= 9.2 does), which
+    would delete the name from the owner instead of restoring its value.
+    """
+
+    def ler(fachada: types.ModuleType) -> Any:
+        for modulo in _DONOS.get(nome, ()):
+            if nome in vars(modulo):
+                return vars(modulo)[nome]
+        raise AttributeError(f"module {fachada.__name__!r} has no attribute {nome!r}")
+
+    def gravar(_fachada: types.ModuleType, valor: Any) -> None:
+        for modulo in _DONOS.get(nome, ()):
+            setattr(modulo, nome, valor)
+
+    def apagar(_fachada: types.ModuleType) -> None:
+        for modulo in _DONOS.get(nome, ()):
+            if nome in vars(modulo):
+                delattr(modulo, nome)
+
+    return property(ler, gravar, apagar)
+
+
 class _Fachada(types.ModuleType):
     """Module type of ``quantilica.analytics.lake``."""
 
-    def __getattr__(self, nome: str) -> Any:
-        if nome in ESTADO:  # only reached when ``lake`` holds no copy
-            for modulo in _modulos():
-                if nome in vars(modulo):
-                    return vars(modulo)[nome]
-        raise AttributeError(f"module {self.__name__!r} has no attribute {nome!r}")
-
     def __setattr__(self, nome: str, valor: Any) -> None:
-        if nome not in ESTADO or nome in vars(self):
-            super().__setattr__(nome, valor)
-        for modulo in _DONOS.get(nome, ()):
-            setattr(modulo, nome, valor)
+        super().__setattr__(nome, valor)  # a name of ESTADO goes to its descriptor
+        if nome not in ESTADO:
+            for modulo in _DONOS.get(nome, ()):
+                setattr(modulo, nome, valor)
 
     def __delattr__(self, nome: str) -> None:
         """Delete ``nome`` from ``lake`` and from each of its owners.
@@ -109,14 +130,19 @@ class _Fachada(types.ModuleType):
         now, so the ``setattr`` that undoes the deletion (``monkeypatch.undo``)
         puts the name back in every owner, not only in ``lake``.
         """
-        if nome not in ESTADO or nome in vars(self):
-            super().__delattr__(nome)
-        for modulo in _DONOS.get(nome, ()):
-            if nome in vars(modulo):
-                delattr(modulo, nome)
+        super().__delattr__(nome)  # a name of ESTADO goes to its descriptor
+        if nome not in ESTADO:
+            for modulo in _DONOS.get(nome, ()):
+                if nome in vars(modulo):
+                    delattr(modulo, nome)
 
     def __dir__(self) -> list[str]:
         return sorted(set(super().__dir__()) | ESTADO)
+
+
+for _nome in ESTADO:
+    setattr(_Fachada, _nome, _estado(_nome))
+del _nome
 
 
 def instalar(nome_da_fachada: str) -> None:

@@ -95,6 +95,31 @@ def test_estado_do_scratch_fica_so_com_o_dono(monkeypatch: pytest.MonkeyPatch) -
     assert "_scratch_configured" in dir(lake)
 
 
+def test_estado_e_restaurado_por_quem_desfaz_apagando() -> None:
+    """Undoing a patch of a state name must give the owner its value back.
+
+    ``lake`` holds no copy of the names of ``ESTADO``. A patcher that finds no
+    entry in ``vars(lake)`` and no data descriptor on its type undoes the patch
+    with ``delattr`` (pytest >= 9.2 does), which would delete the name from its
+    owner; the data descriptor makes it restore the old value with ``setattr``.
+    """
+    from quantilica.analytics import lake_ponte, lake_scratch
+
+    for nome in lake_ponte.ESTADO:
+        descritor = vars(type(lake)).get(nome)
+        assert hasattr(type(descritor), "__set__"), nome
+        assert hasattr(type(descritor), "__delete__"), nome
+
+    antes = lake_scratch._scratch_configured
+    remendo = pytest.MonkeyPatch()
+    remendo.setattr(lake, "_scratch_configured", not antes)
+    assert lake_scratch._scratch_configured is (not antes)
+    remendo.undo()
+    assert lake_scratch._scratch_configured is antes
+    assert lake._scratch_configured is antes
+    assert "_scratch_configured" not in vars(lake)
+
+
 def test_classes_reexportadas_mantem_o_modulo_antigo() -> None:
     for nome in ("LakeWriter", "LakeError", "LakeWriteResult", "DatasetSpec"):
         classe = getattr(lake, nome)
