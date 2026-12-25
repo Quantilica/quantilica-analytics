@@ -255,7 +255,8 @@ class _CsvLargo:
         try:
             self._preparar()
             force_keep: set[str] = set()
-            for _attempt in range(2):
+            # Each restart adds a partition key to ``force_keep``: one per key, at most.
+            for _passada in range(len(self.part_types) + 1):
                 saida = self._tentar(force_keep)
                 if isinstance(saida, LakeWriteResult):
                     return saida
@@ -266,7 +267,7 @@ class _CsvLargo:
                     self.tmp_out.unlink(missing_ok=True)
                     return self._vazio()
                 return self._finalizar(saida)
-            raise LakeError(f"{self.p.key}: repeated partition clash retry")
+            raise LakeError(f"{self.p.key}: partition clash restarts did not converge")
         except BaseException:
             self.tmp_out.unlink(missing_ok=True)
             raise
