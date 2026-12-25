@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Corrigido
+
+- **A conversão de CSV largo (PyArrow, a partir de 1.000 colunas) não falha mais com `LakeError: ... repeated partition clash retry` quando duas ou mais chaves de partição têm a coluna de mesmo nome que só diverge do valor da partição em lotes tardios.** A leitura em lotes descarta a coluna que repete a partição e, quando um lote tardio diverge, recomeça mantendo-a como `<chave>_dado`; o caminho largo só tinha duas passadas, então a segunda chave que divergisse depois da primeira estourava. O limite agora depende do dado: no máximo uma passada a mais por chave de partição (cada recomeço fixa uma chave, então sempre converge), sem carregar o arquivo na memória e sem deixar Parquet parcial entre as passadas. O Parquet sai igual ao do caminho DuckDB (arquivos, linhas, tipos, ordem das colunas e rodapé). O caso sem divergência, e o de uma só chave, não mudam. Os avisos de colisão das passadas descartadas continuam no log.
+
 ## [0.25.1] - 2026-12-24
 
 ### Corrigido

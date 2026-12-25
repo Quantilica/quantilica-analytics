@@ -3,13 +3,10 @@
   "raw/repetido.csv"
  ],
  "arvore_do_lake": [
-  "lake/.lock"
+  "lake/.lock",
+  "lake/_dataset.json",
+  "lake/ano=2024/uf=sp/repetido.parquet"
  ],
- "erro": {
-  "causa": null,
-  "mensagem": "repetido: repeated partition clash retry",
-  "tipo": "LakeError"
- },
  "logs": [
   [
    "INFO",
@@ -50,12 +47,151 @@
   [
    "WARNING",
    "lake: repetido: column 'uf' collides with partition 'uf' and differs from it in 1 row(s); written as 'uf_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 0 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'uf' collides with partition 'uf' and differs from it in 0 row(s); written as 'uf_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 0 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'uf' collides with partition 'uf' and differs from it in 0 row(s); written as 'uf_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 6 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'uf' collides with partition 'uf' and differs from it in 0 row(s); written as 'uf_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 9 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'uf' collides with partition 'uf' and differs from it in 0 row(s); written as 'uf_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 5 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'uf' collides with partition 'uf' and differs from it in 0 row(s); written as 'uf_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 0 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'uf' collides with partition 'uf' and differs from it in 0 row(s); written as 'uf_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 0 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'uf' collides with partition 'uf' and differs from it in 1 row(s); written as 'uf_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 0 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'uf' collides with partition 'uf' and differs from it in 9 row(s); written as 'uf_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 0 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'uf' collides with partition 'uf' and differs from it in 9 row(s); written as 'uf_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'ano' collides with partition 'ano' and differs from it in 0 row(s); written as 'ano_dado'"
+  ],
+  [
+   "WARNING",
+   "lake: repetido: column 'uf' collides with partition 'uf' and differs from it in 1 row(s); written as 'uf_dado'"
+  ],
+  [
+   "INFO",
+   "lake: repetido.csv -> <tmp>/lake/ano=2024/uf=sp (80 rows)"
   ]
+ ],
+ "resultados": [
+  {
+   "cast_nulls": {},
+   "linhas": 80,
+   "origem": "<tmp>/raw/repetido.csv",
+   "saidas": [
+    {
+     "arquivo": "lake/ano=2024/uf=sp/repetido.parquet",
+     "dados": "[{\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"000\", \"val\": \"0,50\", \"txt\": \"linha_0000\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"001\", \"val\": \"1,50\", \"txt\": \"linha_0001\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"002\", \"val\": \"2,50\", \"txt\": \"linha_0002\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"003\", \"val\": \"3,50\", \"txt\": \"linha_0003\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"004\", \"val\": \"4,50\", \"txt\": \"linha_0004\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"005\", \"val\": \"5,50\", \"txt\": \"linha_0005\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"006\", \"val\": \"6,50\", \"txt\": \"linha_0006\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"007\", \"val\": \"7,50\", \"txt\": \"linha_0007\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"008\", \"val\": \"8,50\", \"txt\": \"linha_0008\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"009\", \"val\": \"9,50\", \"txt\": \"linha_0009\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"010\", \"val\": \"10,50\", \"txt\": \"linha_0010\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"011\", \"val\": \"11,50\", \"txt\": \"linha_0011\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"012\", \"val\": \"12,50\", \"txt\": \"linha_0012\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"013\", \"val\": \"13,50\", \"txt\": \"linha_0013\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"014\", \"val\": \"14,50\", \"txt\": \"linha_0014\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"015\", \"val\": \"15,50\", \"txt\": \"linha_0015\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"016\", \"val\": \"16,50\", \"txt\": \"linha_0016\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"017\", \"val\": \"17,50\", \"txt\": \"linha_0017\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"018\", \"val\": \"18,50\", \"txt\": \"linha_0018\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"019\", \"val\": \"19,50\", \"txt\": \"linha_0019\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"020\", \"val\": \"20,50\", \"txt\": \"linha_0020\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"021\", \"val\": \"21,50\", \"txt\": \"linha_0021\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"022\", \"val\": \"22,50\", \"txt\": \"linha_0022\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"023\", \"val\": \"23,50\", \"txt\": \"linha_0023\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"024\", \"val\": \"24,50\", \"txt\": \"linha_0024\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"025\", \"val\": \"25,50\", \"txt\": \"linha_0025\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"026\", \"val\": \"26,50\", \"txt\": \"linha_0026\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"027\", \"val\": \"27,50\", \"txt\": \"linha_0027\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"028\", \"val\": \"28,50\", \"txt\": \"linha_0028\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"029\", \"val\": \"29,50\", \"txt\": \"linha_0029\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"030\", \"val\": \"30,50\", \"txt\": \"linha_0030\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"031\", \"val\": \"31,50\", \"txt\": \"linha_0031\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"032\", \"val\": \"32,50\", \"txt\": \"linha_0032\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"033\", \"val\": \"33,50\", \"txt\": \"linha_0033\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"034\", \"val\": \"34,50\", \"txt\": \"linha_0034\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"035\", \"val\": \"35,50\", \"txt\": \"linha_0035\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"036\", \"val\": \"36,50\", \"txt\": \"linha_0036\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"037\", \"val\": \"37,50\", \"txt\": \"linha_0037\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"038\", \"val\": \"38,50\", \"txt\": \"linha_0038\"}, {\"ano_dado\": \"2025\", \"uf_dado\": \"sp\", \"cod\": \"039\", \"val\": \"39,50\", \"txt\": \"linha_0039\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"040\", \"val\": \"40,50\", \"txt\": \"linha_0040\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"041\", \"val\": \"41,50\", \"txt\": \"linha_0041\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"042\", \"val\": \"42,50\", \"txt\": \"linha_0042\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"043\", \"val\": \"43,50\", \"txt\": \"linha_0043\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"044\", \"val\": \"44,50\", \"txt\": \"linha_0044\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"045\", \"val\": \"45,50\", \"txt\": \"linha_0045\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"046\", \"val\": \"46,50\", \"txt\": \"linha_0046\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"047\", \"val\": \"47,50\", \"txt\": \"linha_0047\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"048\", \"val\": \"48,50\", \"txt\": \"linha_0048\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"049\", \"val\": \"49,50\", \"txt\": \"linha_0049\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"050\", \"val\": \"50,50\", \"txt\": \"linha_0050\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"051\", \"val\": \"51,50\", \"txt\": \"linha_0051\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"052\", \"val\": \"52,50\", \"txt\": \"linha_0052\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"053\", \"val\": \"53,50\", \"txt\": \"linha_0053\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"054\", \"val\": \"54,50\", \"txt\": \"linha_0054\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"055\", \"val\": \"55,50\", \"txt\": \"linha_0055\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"056\", \"val\": \"56,50\", \"txt\": \"linha_0056\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"057\", \"val\": \"57,50\", \"txt\": \"linha_0057\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"058\", \"val\": \"58,50\", \"txt\": \"linha_0058\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"sp\", \"cod\": \"059\", \"val\": \"59,50\", \"txt\": \"linha_0059\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"060\", \"val\": \"60,50\", \"txt\": \"linha_0060\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"061\", \"val\": \"61,50\", \"txt\": \"linha_0061\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"062\", \"val\": \"62,50\", \"txt\": \"linha_0062\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"063\", \"val\": \"63,50\", \"txt\": \"linha_0063\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"064\", \"val\": \"64,50\", \"txt\": \"linha_0064\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"065\", \"val\": \"65,50\", \"txt\": \"linha_0065\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"066\", \"val\": \"66,50\", \"txt\": \"linha_0066\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"067\", \"val\": \"67,50\", \"txt\": \"linha_0067\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"068\", \"val\": \"68,50\", \"txt\": \"linha_0068\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"069\", \"val\": \"69,50\", \"txt\": \"linha_0069\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"070\", \"val\": \"70,50\", \"txt\": \"linha_0070\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"071\", \"val\": \"71,50\", \"txt\": \"linha_0071\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"072\", \"val\": \"72,50\", \"txt\": \"linha_0072\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"073\", \"val\": \"73,50\", \"txt\": \"linha_0073\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"074\", \"val\": \"74,50\", \"txt\": \"linha_0074\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"075\", \"val\": \"75,50\", \"txt\": \"linha_0075\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"076\", \"val\": \"76,50\", \"txt\": \"linha_0076\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"077\", \"val\": \"77,50\", \"txt\": \"linha_0077\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"078\", \"val\": \"78,50\", \"txt\": \"linha_0078\"}, {\"ano_dado\": \"2024\", \"uf_dado\": \"mg\", \"cod\": \"079\", \"val\": \"79,50\", \"txt\": \"linha_0079\"}]",
+     "esquema": [
+      [
+       "ano_dado",
+       "string",
+       true
+      ],
+      [
+       "uf_dado",
+       "string",
+       true
+      ],
+      [
+       "cod",
+       "string",
+       true
+      ],
+      [
+       "val",
+       "string",
+       true
+      ],
+      [
+       "txt",
+       "string",
+       true
+      ]
+     ],
+     "grupos_de_linhas": 1,
+     "linhas": 80,
+     "rodape": {
+      "quantilica.converted_at": "<converted_at>",
+      "quantilica.converter": "quantilica-analytics",
+      "quantilica.dataset_id": "dourado",
+      "quantilica.file_key": "repetido",
+      "quantilica.lake.layout_version": "1",
+      "quantilica.origin_file": "repetido.csv",
+      "quantilica.origin_sha256": "6eea5024a85fa50428d91e67cbb4223f51c1e716d7fe5b71896f87c7a29b5b4b",
+      "quantilica.partition_renamed": "{\"ano\": {\"partition\": \"ano\", \"to\": \"ano_dado\"}, \"uf\": {\"partition\": \"uf\", \"to\": \"uf_dado\"}}",
+      "quantilica.source_id": "src",
+      "quantilica.writer": "<writer>"
+     }
+    }
+   ],
+   "status": "converted"
+  }
  ],
  "rotas": {
   "duck": 0,
   "largo": [
-   "erro LakeError"
+   "resultado"
   ],
   "polars_convert": 0
  }
