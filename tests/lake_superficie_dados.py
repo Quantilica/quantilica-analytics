@@ -566,7 +566,8 @@ ASSINATURAS = {
     "= (), members: 'str | None' = None, contract: 'DataContract | "
     "Callable[[], DataContract] | None' = None, normalize: "
     "'Callable[[Path], Iterable[bytes]] | None' = None, fallback: "
-    "'bool' = True, parallel: 'bool' = True) -> None",
+    "'bool' = True, parallel: 'bool' = True, quote: 'str | None' = "
+    "None, escape: 'str | None' = None) -> None",
     "DuckSource": "(sql: 'str') -> None",
     "GroupMember": "(src: 'Path', data: 'MemberData | Callable[[], MemberData]', "
     "key: 'str | None' = None, columns: 'Mapping[str, str]' = "
@@ -1507,19 +1508,22 @@ METODOS = {
             "'DataContract | Callable[[], DataContract] | "
             "None' = None, normalize: 'Callable[[Path], "
             "Iterable[bytes]] | None' = None, fallback: "
-            "'bool' = True, parallel: 'bool' = True) -> "
-            "None",
+            "'bool' = True, parallel: 'bool' = True, quote: "
+            "'str | None' = None, escape: 'str | None' = None) "
+            "-> None",
         ),
         "alias": ("property", "(self) -> 'str'"),
         "contract": ("NoneType", None),
         "decimal_comma": ("bool", None),
         "encoding": ("str", None),
+        "escape": ("NoneType", None),
         "fallback": ("bool", None),
         "header": ("bool", None),
         "members": ("NoneType", None),
         "normalize": ("NoneType", None),
         "parallel": ("bool", None),
         "partition_types": ("property", "(self) -> 'dict[str, str]'"),
+        "quote": ("NoneType", None),
         "reader": ("str", None),
         "required": ("tuple", None),
         "resolved_contract": ("function", "(self) -> 'DataContract | None'"),

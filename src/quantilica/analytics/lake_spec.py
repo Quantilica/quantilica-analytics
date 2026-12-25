@@ -84,6 +84,23 @@ class DatasetSpec:
     that span lines (a description with a line break, say); it is the same switch
     as :meth:`LakeWriter.write_duckdb`'s ``parallel``. Slower on large files.
     """
+    quote: str | None = None
+    """Quote character of the CSV (``reader="duckdb"`` and ``reader="polars"``).
+
+    ``None`` (the default) leaves the choice to the reader: DuckDB's sniffer reads a
+    sample of the file and can pick ``'`` as the *escape* of a file quoted with
+    ``"``, which silently drops the apostrophe of ``"Santa Bárbara d'Oeste"``
+    (see :meth:`LakeWriter.write_duckdb`). Declare ``quote='"'`` and
+    ``escape='"'`` for a file quoted with double quotes; both readers then give
+    the same text. ``""`` means no quoting.
+    """
+    escape: str | None = None
+    """Escape character of the CSV (``reader="duckdb"`` and ``reader="polars"``).
+
+    ``None`` leaves it to the reader. Polars has no escape character (a quote is
+    escaped by doubling it), so with ``reader="polars"`` it must be ``None`` or
+    equal to ``quote`` (``'"'`` by default); anything else is a :class:`LakeError`.
+    """
 
     def resolved_contract(self) -> DataContract | None:
         """The contract as an object: calls ``contract`` when it is a function."""
@@ -115,6 +132,24 @@ class DatasetSpec:
         ``varchar`` (the layout writes ``mes=01``, which an integer would drop).
         """
         return partition_types_for(self.partition_keys)
+
+
+def _polars_dialect(spec: DatasetSpec) -> dict[str, Any]:
+    """``quote_char`` for Polars' CSV reader, only when ``spec`` declares a dialect."""
+    if spec.quote is None and spec.escape is None:
+        return {}
+    quote = '"' if spec.quote is None else spec.quote
+    if spec.escape is not None and spec.escape != quote:
+        raise LakeError(
+            f"{spec.dataset_id}: o leitor polars não tem caractere de escape "
+            f"(a aspa se escapa dobrada): escape={spec.escape!r} deve ser None "
+            f"ou igual a quote={quote!r}"
+        )
+    if len(quote) > 1:
+        raise LakeError(
+            f"{spec.dataset_id}: quote deve ter um caractere ou ser vazio: {quote!r}"
+        )
+    return {"quote_char": quote or None}
 
 
 def _is_typed(contract: object) -> bool:
@@ -219,9 +254,10 @@ def _convert_spec_file_with(
             separator = _sniff_separator(path, codec, 0, separator)
         # A typed contract parses text: type inference would lose leading zeros
         # (``007``) and the sentinels before the contract sees them.
-        as_text: dict[str, Any] = (
+        opcoes_csv: dict[str, Any] = (
             {"infer_schema": False} if _is_typed(spec.contract) else {}
         )
+        opcoes_csv.update(_polars_dialect(spec))
         if codec in ("utf-8", "utf-8-sig"):
             return writer.write_polars(
                 pl.scan_csv(
@@ -229,7 +265,7 @@ def _convert_spec_file_with(
                     separator=separator,
                     encoding="utf8",
                     has_header=spec.header,
-                    **as_text,
+                    **opcoes_csv,
                 ),
                 path,
                 partitions=partitions,
@@ -243,7 +279,7 @@ def _convert_spec_file_with(
                 separator=separator,
                 encoding=codec,
                 has_header=spec.header,
-                **as_text,
+                **opcoes_csv,
             )
         )
 
@@ -268,6 +304,8 @@ def _convert_spec_file_with(
             decimal_comma=spec.decimal_comma,
             members=spec.members,
             parallel=spec.parallel,
+            quote=spec.quote,
+            escape=spec.escape,
         )
 
     if spec.reader == "fixed_width":
