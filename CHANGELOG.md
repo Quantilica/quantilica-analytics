@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Adicionado
+
+- **`DatasetSpec.quote` e `DatasetSpec.escape`: o dialeto de aspas do CSV, declarado na spec.** Valem para `reader="duckdb"` (repassados a `read_csv`, como `LakeWriter.write_duckdb(quote=, escape=)` já fazia) e para `reader="polars"` (`quote` vira `quote_char`; o Polars não tem caractere de escape, a aspa se escapa dobrada, então `escape` tem de ser `None` ou igual a `quote`, senão o arquivo falha com `LakeError`). `quote=""` desliga as aspas. Sem declarar (`None`, o padrão), nada muda: o DuckDB segue com a detecção automática e o Polars com `"`. **Por que declarar:** a detecção do DuckDB lê uma amostra do arquivo e, num CSV com mais de 2.046 linhas de dados em que os únicos campos entre aspas duplas têm apóstrofo (o exportador que só põe aspas onde o texto tem `'`), escolhe `'` como *escape* das aspas e descarta o apóstrofo em silêncio: `"Santa Bárbara d'Oeste"` sai `Santa Bárbara dOeste` no Parquet, sem erro nem aviso. Com o primeiro campo entre aspas depois da amostra (entre 20 mil e 25 mil linhas, nas medidas com o DuckDB 2.0.1) a detecção nem vê as aspas e o campo com `;` quebra em duas colunas, também sem erro. Para um CSV com aspas duplas, declare `quote='"'` e `escape='"'`: os dois leitores dão o mesmo texto.
+
 ## [0.25.1] - 2026-12-24
 
 ### Corrigido
