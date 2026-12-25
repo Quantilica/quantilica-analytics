@@ -22,6 +22,7 @@ from quantilica.core.lake import file_key
 from quantilica.analytics import lake_tipos
 from quantilica.analytics.lake_arquivos import (
     _LATIN1,
+    _conferir_dialeto_csv,
     _has_c1_bytes,
     _latin1_to_utf8,
     _materialize,
@@ -294,8 +295,15 @@ class _EscritaDuckdbMixin(_EstadoDoEscritor):
 
         Columns are read as text, named from the header (normalized, then
         ``rename``) or from ``names`` when ``header`` is false. ``quote`` and
-        ``escape`` fix DuckDB's CSV dialect; ``None`` keeps its auto-detection,
-        which can pick ``'`` as the escape of a file quoted with ``"``.
+        ``escape`` fix DuckDB's CSV dialect; ``None`` keeps its auto-detection.
+        Unless both are given, ``sniff_csv`` is asked first, with the options of
+        the read, and a detected ``'`` as quote or escape (a file quoted with
+        ``"`` whose only quoted fields hold an apostrophe, over 2,046 rows)
+        raises :class:`LakeError` before anything is written, because the read
+        would drop the apostrophe silently: declare ``quote='"', escape='"'``.
+        Not guarded: a first quoted field only after the sniffer's sample (about
+        20-25 thousand rows) is read as unquoted and a ``"A;B"`` splits in two
+        columns; declare ``quote`` for such a file.
         ``parallel=False`` reads with a single thread, which DuckDB requires for
         quoted fields spanning lines. Latin-1 input with C1 bytes (0x80-0x9F),
         which DuckDB's decoder rejects, is first transcoded to UTF-8.
@@ -826,6 +834,19 @@ class _EscritaDuckdbMixin(_EstadoDoEscritor):
             if wide is not None:
                 return wide
             with self._duck(scratch) as conn:
+                _conferir_dialeto_csv(
+                    conn,
+                    files,
+                    origem=origin or src,
+                    separator=separator,
+                    encoding=encoding,
+                    header=header,
+                    names=names,
+                    quote=quote,
+                    escape=escape,
+                    parallel=parallel,
+                    skip=skip,
+                )
                 read = _read_csv_sql(
                     files,
                     separator=separator,

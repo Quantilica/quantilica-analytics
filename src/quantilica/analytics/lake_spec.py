@@ -89,10 +89,11 @@ class DatasetSpec:
 
     ``None`` (the default) leaves the choice to the reader: DuckDB's sniffer reads a
     sample of the file and can pick ``'`` as the *escape* of a file quoted with
-    ``"``, which silently drops the apostrophe of ``"Santa Bárbara d'Oeste"``
-    (see :meth:`LakeWriter.write_duckdb`). Declare ``quote='"'`` and
-    ``escape='"'`` for a file quoted with double quotes; both readers then give
-    the same text. ``""`` means no quoting.
+    ``"``, which would silently drop the apostrophe of ``"Santa Bárbara d'Oeste"``;
+    with ``reader="duckdb"`` such a conversion fails with :class:`LakeError` (see
+    :meth:`LakeWriter.write_duckdb`). Declare ``quote='"'`` and ``escape='"'`` for a
+    file quoted with double quotes; both readers then give the same text. ``""``
+    means no quoting.
     """
     escape: str | None = None
     """Escape character of the CSV (``reader="duckdb"`` and ``reader="polars"``).

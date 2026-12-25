@@ -13,6 +13,9 @@ import subprocess
 import zipfile
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
+from typing import Any
+
+import duckdb
 
 from quantilica.analytics.lake_duckdb import _lit
 from quantilica.analytics.lake_modelo import LakeError
@@ -243,20 +246,24 @@ def _latin1_to_utf8(files: list[Path], tmp: Path) -> list[Path]:
     return out
 
 
-def _read_csv_sql(
-    files: list[Path],
+def _opcoes_csv_sql(
     *,
     separator: str,
     encoding: str,
     header: bool,
     names: tuple[str, ...],
-    quote: str | None = None,
-    escape: str | None = None,
-    parallel: bool = True,
-    skip: int = 0,
-) -> str:
+    quote: str | None,
+    escape: str | None,
+    parallel: bool,
+    skip: int,
+) -> list[str]:
+    """The options of ``read_csv``, shared by the read and by the dialect check.
+
+    One list feeds both :func:`_read_csv_sql` and :func:`_conferir_dialeto_csv`,
+    so the sniffer is asked about the file with exactly the options it will see
+    in the real read.
+    """
     args = [
-        "[" + ", ".join(_lit(str(f)) for f in files) + "]",
         f"delim={_lit(separator)}",
         f"header={'true' if header else 'false'}",
         "all_varchar=true",
@@ -275,7 +282,112 @@ def _read_csv_sql(
         args.append("parallel=false")
     if not header:
         args.append("names=[" + ", ".join(_lit(n) for n in names) + "]")
+    return args
+
+
+def _read_csv_sql(
+    files: list[Path],
+    *,
+    separator: str,
+    encoding: str,
+    header: bool,
+    names: tuple[str, ...],
+    quote: str | None = None,
+    escape: str | None = None,
+    parallel: bool = True,
+    skip: int = 0,
+) -> str:
+    args = [
+        "[" + ", ".join(_lit(str(f)) for f in files) + "]",
+        *_opcoes_csv_sql(
+            separator=separator,
+            encoding=encoding,
+            header=header,
+            names=names,
+            quote=quote,
+            escape=escape,
+            parallel=parallel,
+            skip=skip,
+        ),
+    ]
     return f"read_csv({', '.join(args)})"
+
+
+def _conferir_dialeto_csv(
+    conn: Any,
+    files: list[Path],
+    *,
+    origem: Path,
+    separator: str,
+    encoding: str,
+    header: bool,
+    names: tuple[str, ...],
+    quote: str | None = None,
+    escape: str | None = None,
+    parallel: bool = True,
+    skip: int = 0,
+) -> None:
+    """Fail when DuckDB's sniffer would read the CSV with ``'`` as quote or escape.
+
+    On a file with 2,047 or more data rows whose only double-quoted fields hold
+    an apostrophe, the sniffer picks ``Quote='"'`` and ``Escape="'"`` and the
+    reader then drops every apostrophe of those fields without an error
+    (``Santa Bárbara d'Oeste`` becomes ``dOeste``). Nobody writes ``'`` as the
+    escape of a Brazilian open-data CSV, so the sniffer choosing it means it got
+    the dialect wrong: the conversion stops and says how to fix the dialect.
+
+    ``sniff_csv`` gets the very options of the real read (:func:`_opcoes_csv_sql`)
+    and runs the same sniffer on the same default sample, so it reports the
+    dialect the read will use. Only the first file is asked: with several files
+    the reader sniffs the first and applies its dialect to all of them. A
+    dialect the caller declares is not checked, and with both ``quote`` and
+    ``escape`` declared nothing is sniffed. A file ``sniff_csv`` itself cannot
+    analyze is left to the real read, which raises its own error.
+
+    Known limit, not guarded: a first quoted field only after the sniffer's
+    sample (about 20-25 thousand rows) leaves ``Quote`` empty and a quoted
+    ``"A;B"`` splits in two columns, silently. Declare ``quote`` for such files.
+    """
+    if quote is not None and escape is not None:
+        return
+    opcoes = _opcoes_csv_sql(
+        separator=separator,
+        encoding=encoding,
+        header=header,
+        names=names,
+        quote=quote,
+        escape=escape,
+        parallel=parallel,
+        skip=skip,
+    )
+    sql = (
+        "SELECT Quote, Escape FROM sniff_csv("
+        + ", ".join([_lit(str(files[0])), *opcoes])
+        + ")"
+    )
+    try:
+        row = conn.execute(sql).fetchone()
+    except duckdb.Error:
+        return
+    if row is None:
+        return
+    quote_det, escape_det = row
+    quote_final = quote if quote is not None else quote_det
+    escape_final = escape if escape is not None else escape_det
+    errado = (quote is None and quote_det == "'") or (
+        escape is None and escape_final == "'" and quote_final not in ("'", "")
+    )
+    if not errado:
+        return
+    raise LakeError(
+        f"{origem.name}: o detector de dialeto do DuckDB escolheu "
+        f"Quote={quote_final!r} e Escape={escape_final!r}, "
+        "e o apóstrofo seria tratado como aspas ou escape e descartado do texto "
+        'sem erro ("Santa Bárbara d\'Oeste" viraria "Santa Bárbara dOeste"). '
+        "Declare o dialeto do arquivo: DatasetSpec(quote='\"', escape='\"') ou "
+        "LakeWriter.write_duckdb(quote='\"', escape='\"'); um CSV que usa "
+        'apóstrofo como aspas de verdade declara quote="\'".'
+    )
 
 
 # --- Declarative DatasetSpec & SpecLakeConverter framework -----------------------
