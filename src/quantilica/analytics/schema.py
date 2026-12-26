@@ -27,7 +27,10 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
                          # timestamp|timestamp_utc|bool|time
     formato = "ymd"      # date: dmy|ymd|aaaamm|mmaaaa|mmm-aaaa|serial_excel|
                          # ymd_zero|dmy_zero|sas_zero|dmy_mmm2|ddmmaaaa|dmmaaaa|
-                         # dmy2 (two-digit year: needs pivo_ano);
+                         # dmy2 (dd/mm/aa), aammdd (six digits) and aamm (four
+                         # digits): two-digit year, need pivo_ano;
+                         # ddmaaaa (7 digits, month without its zero) and mdy
+                         # (month/day/year, 1-2 digits each);
                          # timestamp: iso|dmy_hms|sas|dmy_opt_hms|ymd_opt_hms|
                          # sas_opt|dmy_mmm2_opt|dmy_hms_hifen|dmy_opt_hms_hifen|
                          # sas2 (15JAN20:13:45:30, two-digit year: needs pivo_ano).
@@ -54,14 +57,27 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
                                # ("R$ 1.234,56", "-R$ 5", "80,0%"); optional in
                                # each value, case-sensitive, blanks between the
                                # literal and the number ignored
-    pivo_ano = 50        # two-digit year formats (dmy2...): yy below it is 20yy,
-                         # from it 19yy (50: 49 is 2049, 50 is 1950). Required by
-                         # dmy2; optional (default 50) for dmy_mmm2/dmy_mmm2_opt
+    pivo_ano = 50        # two-digit year formats (dmy2, aammdd, aamm...): yy below it
+                         # is 20yy, from it 19yy (50: 49 is 2049, 50 is 1950). Required
+                         # by dmy2/aammdd/aamm/sas2 (no silent default: the century of a
+                         # two-digit year is a decision of the contract); optional
+                         # (default 50) for dmy_mmm2/dmy_mmm2_opt
     max_invalid_frac = 0.001
     obrigatoria = false  # true: a source without the column is an error
     descricao = "..."
     unidade = "..."
     chave_cruzamento = false
+    data_minima = "1900-01-01"   # date/timestamp: plausible range (ISO date; goes
+    data_maxima = "geracao"      # into the hash). Outside it the value becomes null and
+                                 # counts as a cast failure. data_maxima = "geracao":
+                                 # the file's generation date, when the converter gives
+                                 # it (DataContract.com_geracao); otherwise no limit
+    dominio = "sih-rd/procedimentos"   # documentation only (outside the hash):
+    dominio_posicao = 1          # lookup table "<dataset>/<tabela>" of the codes and,
+    dominio_tamanho = 2          # for a composite code, the part (1-based) and its size
+    dominios_agrupamento = ["sih-rd/capitulos"]   # tables that group the codes
+    derivada = true              # computed from other source columns/fields ...
+    derivada_de = ["DT_MOTCOB"]  # ... which derivada_de lists (required by derivada)
 
 A column may be an annual series: ``anos = [2000, 2099]`` (first year, ceiling; four
 digits) makes the entry a template, ``{ano}`` once in ``nome`` and in each
@@ -97,13 +113,14 @@ import re
 import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import polars as pl
 import pyarrow as pa
 
-from quantilica.analytics import contrato_serie
+from quantilica.analytics import contrato_dominio, contrato_serie
 from quantilica.analytics.contrato_decoracao import decoration_problems
 from quantilica.analytics.lake_nomes import RESERVADOS, chave_de_casamento
 
@@ -169,14 +186,30 @@ DATE_FORMATS = (
     "ddmmaaaa",
     "dmmaaaa",
     "dmy2",
+    "ddmaaaa",
+    "mdy",
+    "aammdd",
+    "aamm",
 )
 TIME_FORMATS = ("hms", "hm", "hms_ou_hm", "hhmm", "hh")
 TEXT_CLEANINGS = ("aparar", "digitos", "alfanumerico")
 CODE_CLEANINGS = ("digitos", "alfanumerico")
 MAX_DIGITS_SIZE = 64
 COORD_FORMATS = ("dms_lat", "dms_lon")  # float64: degrees, minutes and seconds
-PIVOT_FORMATS = ("dmy2", "dmy_mmm2", "dmy_mmm2_opt", "sas2")  # two-digit year
-PIVOT_REQUIRED = ("dmy2", "sas2")  # the others have a default pivot (50)
+PIVOT_FORMATS = (  # two-digit year
+    "dmy2",
+    "aammdd",
+    "aamm",
+    "dmy_mmm2",
+    "dmy_mmm2_opt",
+    "sas2",
+)
+PIVOT_REQUIRED = (
+    "dmy2",
+    "aammdd",
+    "aamm",
+    "sas2",
+)  # the others have a default pivot (50)
 TIMESTAMP_FORMATS = (
     "iso",
     "dmy_hms",
@@ -345,6 +378,24 @@ class Field:
         chave_cruzamento (bool): Whether the column is a join key.
         anos (tuple[int, int] | None): ``(first, last)`` year of an annual series
             (a *template* with ``{ano}`` in its names; see the module docstring).
+        data_minima (str | None): ``date``/``timestamp`` columns: earliest plausible
+            date, ISO (``"1900-01-01"``). A converted value before it becomes null
+            and counts as a cast failure. Enters the contract hash.
+        data_maxima (str | None): The latest plausible date, ISO, or ``"geracao"``
+            (the file's generation date, when the converter reports it through
+            :meth:`DataContract.com_geracao`; without it there is no upper limit).
+            Enters the contract hash.
+        dominio (str | None): Documentation only (outside the hash): the lookup
+            table that gives the meaning of the codes, ``"<dataset>/<tabela>"``.
+        dominio_posicao (int | None): Documentation only: 1-based position of the
+            column's code inside a composite code of ``dominio`` (needs ``dominio``).
+        dominio_tamanho (int | None): Documentation only: length of that part.
+        dominios_agrupamento (tuple[str, ...]): Documentation only: tables
+            (``"<dataset>/<tabela>"``) that group the codes of this column.
+        derivada (bool): Documentation only: the column is computed from others
+            of the source, not read as is (needs ``derivada_de``).
+        derivada_de (tuple[str, ...]): Documentation only: the source columns or
+            fields it is computed from.
     """
 
     name: str
@@ -369,9 +420,23 @@ class Field:
     remover_sufixo: tuple[str, ...] = ()
     pivo_ano: int | None = None
     anos: tuple[int, int] | None = None
+    data_minima: str | None = None
+    data_maxima: str | None = None
+    dominio: str | None = None
+    dominio_posicao: int | None = None
+    dominio_tamanho: int | None = None
+    dominios_agrupamento: tuple[str, ...] = ()
+    derivada: bool = False
+    derivada_de: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        for key in ("remover_prefixo", "remover_sufixo", "anos"):
+        for key in (
+            "remover_prefixo",
+            "remover_sufixo",
+            "anos",
+            "dominios_agrupamento",
+            "derivada_de",
+        ):
             if isinstance(getattr(self, key), list):
                 object.__setattr__(self, key, tuple(getattr(self, key)))
         # A list of one name is that name; a list is a tuple (hashable, canonical).
@@ -570,6 +635,28 @@ class DataContract:
         fields = contrato_serie.resolver(self, source_names, error)
         return replace(self, fields=fields, definicao=self.definicao or self)
 
+    def com_geracao(self, geracao: date | None) -> DataContract:
+        """The contract with ``data_maxima = "geracao"`` set to a date.
+
+        ``geracao`` is the generation date of the file being converted, when the
+        converter knows it: every column that declares ``data_maxima = "geracao"``
+        then has it as its upper limit (the day itself is valid). Without a date
+        (``None``) those columns have no upper limit. The result keeps the
+        :meth:`sha256` of this contract (the word ``"geracao"`` is what is hashed),
+        like :meth:`resolve`. Without such a column, ``self`` comes back.
+        """
+        if geracao is None or not any(
+            f.data_maxima == contrato_dominio.GERACAO for f in self.fields
+        ):
+            return self
+        fields = [
+            replace(f, data_maxima=geracao.isoformat())
+            if f.data_maxima == contrato_dominio.GERACAO
+            else f
+            for f in self.fields
+        ]
+        return replace(self, fields=fields, definicao=self.definicao or self)
+
     def _definition_fields(self) -> list[Field]:
         """The columns as declared: those of the definition for a resolved contract."""
         return self.fields if self.definicao is None else self.definicao.fields
@@ -583,10 +670,12 @@ class DataContract:
         is ``decimal(18,2)``), ``formato``, ``sentinelas``, ``verdadeiro``,
         ``falso``, ``separador_decimal``, ``max_invalid_frac`` and ``obrigatoria``,
         plus ``limpeza``, ``tamanho``, ``minimo``, ``remover_prefixo``,
-        ``remover_sufixo`` and ``pivo_ano`` only on the columns that declare them
-        (the hash of a contract without them does not change).
-        ``descricao``, ``unidade`` and ``chave_cruzamento`` are documentation: they
-        do not enter, so editing them does not reconvert. The TOML key order does
+        ``remover_sufixo``, ``pivo_ano``, ``data_minima`` and ``data_maxima`` only on
+        the columns that declare them (the hash of a contract without them does not
+        change). ``descricao``, ``unidade``, ``chave_cruzamento`` and the domain
+        keys (``dominio``, ``dominio_posicao``, ``dominio_tamanho``,
+        ``dominios_agrupamento``, ``derivada``, ``derivada_de``) are documentation:
+        they do not enter, so editing them does not reconvert. The TOML key order does
         not matter. Recorded in the footer (``quantilica.contract.sha256``) so that
         a contract edited without a new ``contract_version`` still reconverts the
         dataset. A series enters as its template and ``anos`` (``anos`` only on the
@@ -631,6 +720,16 @@ class DataContract:
                     ),
                     **({"pivo_ano": f.pivo_ano} if f.pivo_ano is not None else {}),
                     **({"anos": list(f.anos)} if f.anos is not None else {}),
+                    **(
+                        {"data_minima": f.data_minima}
+                        if f.data_minima is not None
+                        else {}
+                    ),
+                    **(
+                        {"data_maxima": f.data_maxima}
+                        if f.data_maxima is not None
+                        else {}
+                    ),
                 }
                 for f in self._definition_fields()
             ],
@@ -668,11 +767,19 @@ class DataContract:
                 ("remover_sufixo", list(f.remover_sufixo) or None),
                 ("pivo_ano", f.pivo_ano),
                 ("anos", list(f.anos) if f.anos is not None else None),
+                ("data_minima", f.data_minima),
+                ("data_maxima", f.data_maxima),
                 ("max_invalid_frac", f.max_invalid_frac),
                 ("obrigatoria", True if f.required else None),
                 ("descricao", f.description),
                 ("unidade", f.unidade),
                 ("chave_cruzamento", True if f.chave_cruzamento else None),
+                ("dominio", f.dominio),
+                ("dominio_posicao", f.dominio_posicao),
+                ("dominio_tamanho", f.dominio_tamanho),
+                ("dominios_agrupamento", list(f.dominios_agrupamento) or None),
+                ("derivada", True if f.derivada else None),
+                ("derivada_de", list(f.derivada_de) or None),
             ]
             out += [f"{k} = {_toml(v)}" for k, v in pairs if v is not None]
         return "\n".join(out) + "\n"
@@ -817,6 +924,14 @@ _COLUMN_KEYS = {
     "descricao",
     "unidade",
     "chave_cruzamento",
+    "data_minima",
+    "data_maxima",
+    "dominio",
+    "dominio_posicao",
+    "dominio_tamanho",
+    "dominios_agrupamento",
+    "derivada",
+    "derivada_de",
 }
 _DATASET_KEYS = {"id", "contract_version", "colunas_extras", "max_invalid_frac"}
 
@@ -923,6 +1038,7 @@ def _field_problems(f: Field) -> list[str]:
         ):
             problems.append("minimo deve ser um inteiro de 1 até o tamanho")
     problems.extend(decoration_problems(f, numeric))
+    problems.extend(contrato_dominio.problemas(f, tipo))
     if f.max_invalid_frac is not None and not 0 <= f.max_invalid_frac <= 1:
         problems.append("max_invalid_frac deve ficar entre 0 e 1")
     return problems
@@ -1002,6 +1118,18 @@ def _contract_from_mapping(data: dict[str, Any]) -> DataContract:
                 ),
                 pivo_ano=col.get("pivo_ano"),
                 anos=col.get("anos"),
+                data_minima=contrato_dominio.data_texto(col.get("data_minima")),
+                data_maxima=contrato_dominio.data_texto(col.get("data_maxima")),
+                dominio=col.get("dominio"),
+                dominio_posicao=col.get("dominio_posicao"),
+                dominio_tamanho=col.get("dominio_tamanho"),
+                dominios_agrupamento=_text_list(
+                    col.get("dominios_agrupamento", []), where, "dominios_agrupamento"
+                ),
+                derivada=col.get("derivada", False),
+                derivada_de=_text_list(
+                    col.get("derivada_de", []), where, "derivada_de"
+                ),
                 unidade=col.get("unidade"),
                 chave_cruzamento=bool(col.get("chave_cruzamento", False)),
             )
