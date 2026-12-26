@@ -355,6 +355,70 @@ def test_faixa_em_instante(tipo: str) -> None:
     )
 
 
+def test_faixa_por_formato_antes_do_coalesce_lista_ambigua() -> None:
+    # 13/02/2020 e 02/13/2020: o primeiro formato que reconhece o texto e o lê fora da
+    # faixa não encerra a lista; o seguinte ainda é tentado.
+    f = _field(
+        "date",
+        formato=["dmy", "mdy"],
+        data_minima="2000-01-01",
+        data_maxima="2020-12-31",
+    )
+    _confere(
+        f,
+        [
+            ("02/13/2020", D(2020, 2, 13)),  # dmy: mês 13, inválido; mdy lê
+            ("01/02/2025", None),  # dmy fora da faixa e mdy também
+            ("01/02/1999", None),
+            ("05/06/2010", D(2010, 6, 5)),  # o primeiro que vale decide
+        ],
+    )
+    # o primeiro formato lê uma data válida fora da faixa; só o segundo cai nela
+    g = _field("date", formato=["dmy", "mdy"], data_maxima="2020-12-31")
+    _confere(g, [("1/2/2020", D(2020, 2, 1))])
+    h = _field("date", formato=["ymd", "ddmmaaaa"], data_minima="1950-01-01")
+    _confere(
+        h,
+        [
+            ("2020-01-02", D(2020, 1, 2)),
+            ("1940-01-02", None),
+            ("02012020", D(2020, 1, 2)),
+        ],
+    )
+    # ymd8 lê 19401231 como 1940 (fora); ddmmaaaa: dia 19, mês 40, inválido
+    _confere(h, [("19401231", None)])
+    # o primeiro lê fora da faixa e o segundo, o mesmo texto, dentro
+    i = _field(
+        "date",
+        formato=["ymd", "ddmmaaaa"],
+        data_minima="1000-01-01",
+        data_maxima="2100-12-31",
+    )
+    _confere(i, [("20121999", D(1999, 12, 20))])  # ymd8: 2012-19-99 inválido
+    j = _field("date", formato=["ymd", "ddmmaaaa"], data_maxima="2012-12-31")
+    _confere(j, [("20121999", D(1999, 12, 20)), ("10122012", D(2012, 12, 10))])
+    k = _field("date", formato=["ymd", "ddmmaaaa"], data_minima="2000-01-01")
+    # 20101999: ymd8 = 2010-19-99 inválido; ddmmaaaa = dia 20, mês 10, 1999: fora
+    _confere(k, [("20101999", None), ("20102001", D(2001, 10, 20))])
+
+
+def test_faixa_por_formato_em_instante() -> None:
+    f = _field(
+        "timestamp",
+        formato=["iso", "dmy_hms"],
+        data_minima="2000-01-01",
+        data_maxima="2020-12-31",
+    )
+    _confere(
+        f,
+        [
+            ("2021-01-01 10:00:00", None),
+            ("31/12/2020 10:00:00", dt.datetime(2020, 12, 31, 10)),
+            ("2020-06-01 10:00:00", dt.datetime(2020, 6, 1, 10)),
+        ],
+    )
+
+
 def test_faixa_na_conversao_direta_de_coluna_ja_tipada() -> None:
     c = DataContract.from_toml(
         TOML_FAIXA.format(

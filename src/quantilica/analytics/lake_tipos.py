@@ -164,7 +164,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, cast
 
 import polars as pl
@@ -903,7 +903,9 @@ def _sql_in_range(f: Field, value: str) -> str:
 
 def _sql_date(f: Field, c: str) -> str:
     """First format of the list that recognises the text (``COALESCE``)."""
-    exprs = [_sql_date_one(fmt, c, _pivot(f)) for fmt in formatos_de(f)]
+    exprs = [
+        _sql_in_range(f, _sql_date_one(fmt, c, _pivot(f))) for fmt in formatos_de(f)
+    ]
     return exprs[0] if len(exprs) == 1 else f"COALESCE({', '.join(exprs)})"
 
 
@@ -946,7 +948,9 @@ def _sql_date_one(fmt: str, c: str, pivot: str = _YEAR_PIVOT) -> str:
 
 def _sql_timestamp(f: Field, c: str) -> str:
     """First format of the list that recognises the text (``COALESCE``)."""
-    exprs = [_sql_timestamp_one(f, fmt, c) for fmt in formatos_de(f)]
+    exprs = [
+        _sql_in_range(f, _sql_timestamp_one(f, fmt, c)) for fmt in formatos_de(f)
+    ]
     return exprs[0] if len(exprs) == 1 else f"COALESCE({', '.join(exprs)})"
 
 
@@ -1088,11 +1092,11 @@ def sql_parse(f: Field, c: str) -> str:
             f"WHEN lower({c}) IN ({false}) THEN FALSE END"
         )
     if tipo == "date":
-        return _sql_in_range(f, _sql_date(f, c))
+        return _sql_date(f, c)
     if tipo == "time":
         return _sql_time(f, c)
     if tipo in ("timestamp", "timestamp_utc"):
-        return _sql_in_range(f, _sql_timestamp(f, c))
+        return _sql_timestamp(f, c)
     if tipo == "float64" and f.formato is not None:
         return _sql_dms(f, c)
     norm = _sql_rules(c, _rules_for(f))
@@ -1243,14 +1247,36 @@ def _pl_out_of_range(f: Field, value: pl.Expr) -> pl.Expr | None:
 
 
 def _pl_in_range(f: Field, value: pl.Expr) -> pl.Expr:
-    """``value`` (a date/instant expression), null when outside the plausible range."""
+    """``value`` (a date/instant expression), null when outside the plausible range.
+
+    Applied to each format on its own (before the ``coalesce`` of the list), so a
+    date that one format reads outside the range lets the next format try the text.
+    For a ``date`` the expression is referenced once, which keeps the cost of the
+    parse (a ``when``/``then`` over ``value`` would evaluate it twice): the value is
+    clipped to one day beyond each limit, and those two days, which no value inside
+    the range can be, are turned into null. An instant keeps the ``when``/``then``.
+    """
+    low, high = contrato_dominio.faixa(f)
+    if low is None and high is None:
+        return value
+    if f.tipo == "date":
+        try:
+            below = low - timedelta(days=1) if low is not None else None
+            above = high + timedelta(days=1) if high is not None else None
+        except OverflowError:
+            below = above = None
+        else:
+            marks = [m for m in (below, above) if m is not None]
+            return value.clip(below, above).replace(marks, [None] * len(marks))
     out = _pl_out_of_range(f, value)
     return value if out is None else pl.when(out).then(None).otherwise(value)
 
 
 def _pl_date(f: Field, c: pl.Expr) -> pl.Expr:
     """First format of the list that recognises the text (``coalesce``)."""
-    exprs = [_pl_date_one(fmt, c, _pivot(f)) for fmt in formatos_de(f)]
+    exprs = [
+        _pl_in_range(f, _pl_date_one(fmt, c, _pivot(f))) for fmt in formatos_de(f)
+    ]
     return exprs[0] if len(exprs) == 1 else pl.coalesce(exprs)
 
 
@@ -1299,7 +1325,9 @@ def _pl_date_one(fmt: str, c: pl.Expr, pivot: str = _YEAR_PIVOT) -> pl.Expr:
 
 def _pl_timestamp(f: Field, c: pl.Expr) -> pl.Expr:
     """First format of the list that recognises the text (``coalesce``)."""
-    exprs = [_pl_timestamp_one(f, fmt, c) for fmt in formatos_de(f)]
+    exprs = [
+        _pl_in_range(f, _pl_timestamp_one(f, fmt, c)) for fmt in formatos_de(f)
+    ]
     return exprs[0] if len(exprs) == 1 else pl.coalesce(exprs)
 
 
@@ -1488,11 +1516,11 @@ def polars_parse(f: Field, c: pl.Expr, *, exponent: bool = True) -> pl.Expr:
             .otherwise(None)
         )
     if tipo == "date":
-        return _pl_in_range(f, _pl_date(f, c))
+        return _pl_date(f, c)
     if tipo == "time":
         return _pl_time(f, c)
     if tipo in ("timestamp", "timestamp_utc"):
-        return _pl_in_range(f, _pl_timestamp(f, c))
+        return _pl_timestamp(f, c)
     if tipo == "float64" and f.formato is not None:
         return _pl_dms(f, c)
     norm = _pl_norm(f, c)
