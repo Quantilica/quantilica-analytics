@@ -5,6 +5,18 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Adicionado
+
+- **Faixa plausível de data no contrato: `data_minima` e `data_maxima`, só em coluna `date`/`timestamp`/`timestamp_utc`.** Data ISO (`"1900-01-01"`; a data nativa do TOML também vale); a `data_maxima` aceita ainda `"geracao"`, a data de geração do arquivo, que o conversor informa com `DataContract.com_geracao(data)` (sem ela, ou com `com_geracao(None)`, não há limite superior; o `sha256` do contrato com `com_geracao` é o do contrato original). Um valor convertido fora de `[data_minima, data_maxima]` (as duas pontas valem, comparação por dia) vira nulo e conta em `cast_nulls`/`cast_report` como o que não converte, nos dois escritores (`write_duckdb`, `write_polars`), em `conform_polars` e na conversão direta de coluna que já chega tipada; a mensagem de recusa passa a dizer "não convertem ou ficam fora da faixa [min, max]". **As duas chaves entram no `sha256`** (só nas colunas que as declaram: o hash dos contratos que não as usam não muda; conferido em 588 contratos dos fetchers). Validação em português: `data_minima` <= `data_maxima`, data ISO válida, só em coluna temporal.
+- **Chaves de documentação do contrato, fora do `sha256`:** `dominio` (`"<dataset>/<tabela>"`), `dominio_posicao` e `dominio_tamanho` (inteiros >= 1; exigem `dominio`), `dominios_agrupamento` (lista de `"<dataset>/<tabela>"`), `derivada` (bool; `true` exige `derivada_de`) e `derivada_de` (lista de nomes de coluna ou campo da fonte). Lidas, validadas e regravadas por `to_toml`; mudá-las não reconverte o dataset.
+- **Formatos de data:** `aammdd` (seis dígitos, `240131`) e `aamm` (competência de quatro dígitos, `2401`, dia 1), ambos com ano de dois dígitos e **`pivo_ano` obrigatório** (o ano abaixo do pivô é 20aa, a partir dele 19aa; não há pivô padrão para eles: o século é decisão do contrato); `ddmaaaa` (sete dígitos, dia de dois e mês sem o zero, `1092014` é 10/09/2014; o par de `dmmaaaa`, que perde o zero do dia); `mdy` (mês/dia/ano, `9/21/2014`). `dmy` já aceitava dia e mês sem zero (`1/9/2014`) e `dmy2`, o `dd/mm/aa`. Os formatos de ano de dois dígitos também seguem a regra do pivô na coluna que os lista.
+
+### Documentado
+
+- `max_invalid_frac = 1.0` nunca recusa arquivo por valor que não converte (as falhas nunca passam dos valores tentados), nem com a coluna 100% inválida nem com `obrigatoria = true`: `obrigatoria` só exige que a coluna exista na fonte. Fixado em teste.
+
 ## [0.26.0] - 2026-12-25
 
 ### Adicionado
