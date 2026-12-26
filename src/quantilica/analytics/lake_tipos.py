@@ -19,6 +19,18 @@ same rules, so that ``LakeWriter.write_duckdb`` (SQL over a CSV read as text) an
 * :func:`check_failures` applies ``max_invalid_frac``: above it the conversion
   fails with the column, the count and up to five examples; below it the value
   becomes null and is counted (``quantilica.cast_nulls`` in the footer).
+  ``max_invalid_frac = 1.0`` never refuses (the failures cannot exceed the values
+  tried), not even for a column that is 100% invalid or ``obrigatoria``:
+  ``obrigatoria`` only demands that the *column exists* in the source.
+* A ``date``/``timestamp`` column may declare a plausible range
+  (``data_minima``/``data_maxima``): a converted value outside it (both ends
+  inclusive, compared by the day) becomes null and counts as a cast failure, exactly
+  as a value that does not parse (``sql_parse`` and ``polars_parse`` apply it, and so
+  does the direct cast of a source that already arrives typed). ``data_maxima =
+  "geracao"`` has no limit until the converter gives the file's generation date
+  (:meth:`~quantilica.analytics.schema.DataContract.com_geracao`). Two-digit years
+  (``dmy2``, ``aammdd``, ``aamm``) need ``pivo_ano``: the year below it is 20yy, from
+  it 19yy; there is no default for them, the century is a decision of the contract.
 * :func:`conform_polars` does it all for a Polars frame. It is the fast path of
   ``LakeWriter.write_polars(contract=)``: about 0.5 s per million rows for a
   ``decimal(18,2)`` with a declared separator, and the whole contract of
@@ -157,6 +169,7 @@ from typing import Any, cast
 
 import polars as pl
 
+from quantilica.analytics import contrato_dominio
 from quantilica.analytics.lake_nomes import RESERVADOS, normalizar_nome
 from quantilica.analytics.schema import (
     CODE_CLEANINGS,
@@ -599,10 +612,23 @@ _DATE_RX["dmy2"] = (
     r"^([0-9]{1,2})[/.-]([0-9]{1,2})[/.-]([0-9]{2})$",
     (3, 2, 1),
 )
+# ``240131``: AAMMDD, six digits, two-digit year (the pivot is the column's).
+_DATE_RX["aammdd"] = (
+    r"^([0-9]{2})([0-9]{2})([0-9]{2})$",
+    (1, 2, 3),
+)
+# ``2401``: AAMM (competence), four digits, two-digit year, day 1.
+_DATE_RX["aamm"] = (r"^([0-9]{2})([0-9]{2})$", (1, 2, None))
+# Seven digits, two-digit day and the month that lost its zero (``1092014`` is
+# 10/9/2014); the counterpart of ``dmmaaaa``. The same seven digits can be day 1 and
+# month 09 (``dmmaaaa``): the format says which loss the column has, never both.
+_DATE_RX["ddmaaaa"] = (r"^([0-9]{2})([0-9])((?:19|20)[0-9]{2})$", (3, 2, 1))
+# ``9/21/2014``: month first, then day, then the four-digit year.
+_DATE_RX["mdy"] = (rf"^([0-9]{{1,2}})[/.-]([0-9]{{1,2}})[/.-]({_YEAR})$", (3, 1, 2))
 _YEAR_PIVOT = "50"  # default pivot of the formats that never asked for one
 # Formats whose year has two digits (the pivot decides the century), for dates and
 # for instants.
-_YEAR2_DATE = ("dmy_mmm2", "dmy2")
+_YEAR2_DATE = ("dmy_mmm2", "dmy2", "aammdd", "aamm")
 _YEAR2_TS = ("dmy_mmm2_opt", "sas2")
 
 
@@ -851,6 +877,30 @@ def _sql_month_word(word: str) -> str:
     return f"CASE lower(left({word}, 3)) {cases} END"
 
 
+def _sql_in_range(f: Field, value: str) -> str:
+    """``value`` (a date/instant expression), null when outside the plausible range.
+
+    The range is ``data_minima``/``data_maxima`` (both ends inclusive, compared by
+    the day); a column without one gets ``value`` back untouched. The expression is
+    written twice (DuckDB has no portable ``let``; a lambda would need the syntax of
+    a single DuckDB version), so only a column that declares a range pays for it.
+    """
+    low, high = contrato_dominio.faixa(f)
+    if low is None and high is None:
+        return value
+    day = (
+        f"CAST(timezone('UTC', {value}) AS DATE)"
+        if f.tipo == "timestamp_utc"
+        else f"CAST({value} AS DATE)"
+    )
+    tests = []
+    if low is not None:
+        tests.append(f"{day} >= DATE '{low.isoformat()}'")
+    if high is not None:
+        tests.append(f"{day} <= DATE '{high.isoformat()}'")
+    return f"CASE WHEN {' AND '.join(tests)} THEN {value} END"
+
+
 def _sql_date(f: Field, c: str) -> str:
     """First format of the list that recognises the text (``COALESCE``)."""
     exprs = [_sql_date_one(fmt, c, _pivot(f)) for fmt in formatos_de(f)]
@@ -1038,11 +1088,11 @@ def sql_parse(f: Field, c: str) -> str:
             f"WHEN lower({c}) IN ({false}) THEN FALSE END"
         )
     if tipo == "date":
-        return _sql_date(f, c)
+        return _sql_in_range(f, _sql_date(f, c))
     if tipo == "time":
         return _sql_time(f, c)
     if tipo in ("timestamp", "timestamp_utc"):
-        return _sql_timestamp(f, c)
+        return _sql_in_range(f, _sql_timestamp(f, c))
     if tipo == "float64" and f.formato is not None:
         return _sql_dms(f, c)
     norm = _sql_rules(c, _rules_for(f))
@@ -1174,6 +1224,28 @@ def _pl_month_word(word: pl.Expr) -> pl.Expr:
         .str.to_lowercase()
         .replace_strict(_MONTHS, default=None, return_dtype=pl.String)
     )
+
+
+def _pl_out_of_range(f: Field, value: pl.Expr) -> pl.Expr | None:
+    """True where a non-null ``value`` is outside the plausible range, or None."""
+    low, high = contrato_dominio.faixa(f)
+    if low is None and high is None:
+        return None
+    day = value.cast(pl.Date)
+    out: pl.Expr | None = None
+    if low is not None:
+        out = day < pl.lit(low)
+    if high is not None:
+        above = day > pl.lit(high)
+        out = above if out is None else (out | above)
+    assert out is not None
+    return value.is_not_null() & out
+
+
+def _pl_in_range(f: Field, value: pl.Expr) -> pl.Expr:
+    """``value`` (a date/instant expression), null when outside the plausible range."""
+    out = _pl_out_of_range(f, value)
+    return value if out is None else pl.when(out).then(None).otherwise(value)
 
 
 def _pl_date(f: Field, c: pl.Expr) -> pl.Expr:
@@ -1416,11 +1488,11 @@ def polars_parse(f: Field, c: pl.Expr, *, exponent: bool = True) -> pl.Expr:
             .otherwise(None)
         )
     if tipo == "date":
-        return _pl_date(f, c)
+        return _pl_in_range(f, _pl_date(f, c))
     if tipo == "time":
         return _pl_time(f, c)
     if tipo in ("timestamp", "timestamp_utc"):
-        return _pl_timestamp(f, c)
+        return _pl_in_range(f, _pl_timestamp(f, c))
     if tipo == "float64" and f.formato is not None:
         return _pl_dms(f, c)
     norm = _pl_norm(f, c)
@@ -1556,10 +1628,16 @@ def check_failures(
                 )
                 else ""
             )
+            faixa = (
+                f" ou ficam fora da faixa [{f.data_minima or '-'}, "
+                f"{f.data_maxima or '-'}]"
+                if f.data_minima is not None or f.data_maxima is not None
+                else ""
+            )
             over.append(
                 f"{name} ({f.tipo}"
                 + (f", {', '.join(formatos_de(f))}" if f.formato else "")
-                + f"): {failures} de {tried} valores não convertem "
+                + f"): {failures} de {tried} valores não convertem{faixa} "
                 f"({failures / max(tried, 1):.4%} > {limit:.4%}); "
                 f"exemplos: {sample}{hint}"
             )
@@ -2133,6 +2211,20 @@ def _collect(frame: pl.LazyFrame) -> pl.DataFrame:
 
 
 def _direct_cast(f: Field, src: Any, col: pl.Expr) -> tuple[pl.Expr, pl.Expr] | None:
+    """:func:`_direct_cast_raw` plus the plausible range of a date/instant column."""
+    done = _direct_cast_raw(f, src, col)
+    if done is None or f.tipo not in ("date", "timestamp", "timestamp_utc"):
+        return done
+    value, lost = done
+    out = _pl_out_of_range(f, value)
+    if out is None:
+        return done
+    return pl.when(out).then(None).otherwise(value), lost | out
+
+
+def _direct_cast_raw(
+    f: Field, src: Any, col: pl.Expr
+) -> tuple[pl.Expr, pl.Expr] | None:
     """``(typed value, failed flag)`` of a non-text column; ``None``: text path."""
     tipo = f.tipo or ""
     target = parse_type(tipo)
