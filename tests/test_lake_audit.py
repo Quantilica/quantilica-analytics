@@ -6,6 +6,7 @@ import importlib
 import json
 from pathlib import Path
 
+import pyarrow.parquet as pq
 import pytest
 from lake_corpus import (
     FakeConverter,
@@ -260,6 +261,33 @@ def test_origin_without_provenance(tmp_path: Path) -> None:
     writer.write_polars(pl.DataFrame({"a": [1]}), None, file_key_name="derivado")
     report = lake_audit(tmp_path / "lake", converters={})
     assert categories(report) == {"sem_proveniencia": 1}
+
+
+def test_generated_parquet_needs_no_raw_origin(tmp_path: Path) -> None:
+    import polars as pl
+    from quantilica.core.lake import DatasetDescriptor
+
+    from quantilica.analytics import LakeWriter
+
+    writer = LakeWriter(
+        tmp_path / "lake" / "s" / "d",
+        DatasetDescriptor(source_id="s", dataset_id="d", alias="d"),
+    )
+    data = pl.DataFrame({"a": [1]})
+    result = writer.write_polars(
+        data, None, file_key_name="derivado", generated_from="contratos"
+    )
+    footer = pq.ParquetFile(result.outputs[0]).schema_arrow.metadata
+    assert footer[b"quantilica.generated_from"] == b"contratos"
+    report = lake_audit(tmp_path / "lake", converters={})
+    assert report.ok and categories(report) == {}
+
+    raw = tmp_path / "bruto.csv"
+    raw.write_text("a\n1\n")
+    with pytest.raises(ValueError, match="generated_from"):
+        writer.write_polars(data, raw, generated_from="contratos")
+    with pytest.raises(ValueError, match="generated_from"):
+        writer.write_polars(data, None, file_key_name="x", generated_from="")
 
 
 # --- ledger -------------------------------------------------------------------------

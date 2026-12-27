@@ -90,6 +90,11 @@ ENTRY_PERIOD = "period"
 # list is the ``outputs`` field of the member's ``quantilica.members`` entry.
 META_ORIGIN_OUTPUTS = "quantilica.origin_outputs"
 
+# What a Parquet that comes from no raw file was generated from (``"contratos"``,
+# say), declared by ``LakeWriter.write_polars(generated_from=...)``. The audit
+# takes it in place of ``quantilica.origin_file`` and ``quantilica.origin_sha256``.
+META_GENERATED_FROM = "quantilica.generated_from"
+
 # Comparable revision of the converter's output layout (an integer the converter
 # raises when it changes what it writes), recorded only when the converter
 # declares one (``LakeWriter(converter_revision=...)``). Absent means 0. Per

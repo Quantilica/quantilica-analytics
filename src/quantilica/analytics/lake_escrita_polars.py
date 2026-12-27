@@ -34,6 +34,7 @@ from quantilica.analytics.lake_fs import _rewrite_parquet_metadata, sha256_file
 from quantilica.analytics.lake_modelo import (
     META_CAST_NULLS,
     META_CAST_REPORT,
+    META_GENERATED_FROM,
     META_MISSING_COLUMNS,
     META_PARTITION_RENAMED,
     TMP_SUFFIX,
@@ -518,6 +519,7 @@ class _EscritaPolarsMixin(_EstadoDoEscritor):
         contract: DataContract | None = None,
         converter: str = "quantilica-analytics",
         origin_outputs: Collection[str] | None = None,
+        generated_from: str | None = None,
     ) -> LakeWriteResult:
         """Write a DataFrame/LazyFrame that was read from ``src``.
 
@@ -546,6 +548,11 @@ class _EscritaPolarsMixin(_EstadoDoEscritor):
         A file already in the lake without that declaration (or with another) is
         not skipped, so the next write adds it.
 
+        ``generated_from`` says what the data was generated from when it comes from
+        no raw file (``"contratos"``, say). It is recorded in the footer
+        (``quantilica.generated_from``) and is what lets the audit accept a Parquet
+        without a raw origin; it cannot be combined with ``src``.
+
         DuckDB matches column names without regard to case and would read the
         partition value in place of a data column that collides with a partition
         key, so the writer does not keep one under that name. A column that differs
@@ -570,6 +577,8 @@ class _EscritaPolarsMixin(_EstadoDoEscritor):
         partitions = dict(partitions or {})
         if src is None and not file_key_name:
             raise ValueError("file_key_name is required when src is None.")
+        if generated_from is not None and (src is not None or not generated_from):
+            raise ValueError("generated_from must be non-empty and needs src=None.")
         src = Path(src) if src is not None else None
         key = file_key_name or file_key(src)  # type: ignore[arg-type]
         digest = sha256_file(src) if src is not None else None
@@ -597,6 +606,7 @@ class _EscritaPolarsMixin(_EstadoDoEscritor):
                     converter,
                     partitions=partitions,
                     origin_outputs=declared,
+                    generated_from=generated_from,
                 )
             finally:
                 self._cleanup_staging(staging)
@@ -933,6 +943,7 @@ class _EscritaPolarsMixin(_EstadoDoEscritor):
         converter: str,
         partitions: dict[str, Any] | None = None,
         origin_outputs: Collection[str] | None = None,
+        generated_from: str | None = None,
     ) -> LakeWriteResult:
         partition_keys = set(self.descriptor.partition_keys)
         if partitions:
@@ -969,6 +980,8 @@ class _EscritaPolarsMixin(_EstadoDoEscritor):
                 f"keys {partition_keys}"
             )
         meta = self._metadata(key, src, digest, contract, converter, origin_outputs)
+        if generated_from is not None:
+            meta[META_GENERATED_FROM] = generated_from
         if cast_nulls:
             meta[META_CAST_NULLS] = json.dumps(cast_nulls, sort_keys=True)
         if cast_report:
