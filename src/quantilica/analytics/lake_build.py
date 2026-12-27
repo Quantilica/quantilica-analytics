@@ -34,15 +34,15 @@ into the lake, one task per ``(source, dataset)``:
 * **A run started with ``force`` stays a ``force`` run.** Its first line is a
   header ``{"run_id": ..., "event": "run_start", "force": true, "started_at":
   ...}`` (a run without ``force`` has no header; a file without the field counts
-  as not forced). If such a run is interrupted, the next call *resumes* it, with
+  as not forced). If such a run is interrupted, a later call *resumes* it, with
   ``force`` still on: the ``ok`` tasks are skipped and the others are redone
-  reconverting over what the lake already holds. This happens whether the call
-  passes ``force=True`` again, the run's ``run_id``, or neither (a run never
-  changes mode halfway: resuming it without ``force`` would skip files the lake
-  still has from an older build as if they were converted). To start a new
-  ``force`` run instead of resuming the interrupted one, pass a ``run_id`` that
-  does not exist yet. A library can tell that this version resumes ``force`` runs
-  by :data:`RESUMES_FORCED_RUN`.
+  reconverting over what the lake already holds. The call that resumes it passes
+  that run's ``run_id`` (with or without ``force=True``) or passes neither
+  ``run_id`` nor ``force`` (a run never changes mode halfway: resuming it without
+  ``force`` would skip files the lake still has from an older build as if they
+  were converted). A call with ``force=True`` and no ``run_id`` never resumes: it
+  always starts a new run. A library can tell that this version resumes ``force``
+  runs by :data:`RESUMES_FORCED_RUN`.
 * **Resources and safety nets.** DuckDB memory, threads and the scratch
   directory are parameters (they become the ``QUANTILICA_DUCKDB_MEMORY``,
   ``QUANTILICA_DUCKDB_THREADS`` and ``QUANTILICA_LAKE_SCRATCH`` variables in
@@ -937,10 +937,10 @@ def lake_build(
             (put it on a fast disk).
         force: Start a new run and redo every task with ``force``, reconverting
             even what the lake has current. The run records ``force`` in its
-            header. If the most recent run was started with ``force`` and was
-            interrupted, it is resumed instead (its ``ok`` tasks skipped, the
-            others redone with ``force``), see below. To start a new ``force``
-            run anyway, pass a ``run_id`` that does not exist yet.
+            header. Without ``run_id`` it always starts a new run, never
+            resuming one. To resume an interrupted ``force`` run (its ``ok``
+            tasks skipped, the others redone with ``force``), pass its
+            ``run_id`` or call without ``force``; see below.
         if_converter_older: Reconvert only what a converter marks as outdated: a
             converter that declares a revision (``LakeWriter(converter_revision=
             ...)``) redoes the raw files whose output was written with a lower
@@ -994,12 +994,13 @@ def lake_build(
     A run started with ``force`` records it in its header and is resumed *as a
     ``force`` run* (``summary.force`` true): the ``ok`` tasks are skipped, the
     unrecorded ones are redone with ``force``. This holds when the next call
-    passes ``force=True``, passes that run's ``run_id``, or passes neither, since
-    a run that changed mode halfway would skip, as converted, files the lake
-    still holds from an older build. A run without the field in its header
-    (every file written by earlier versions) counts as not forced. Failed tasks
-    follow the usual rule: left alone unless ``retry_errors``. A new ``force``
-    run instead of the resumption needs a ``run_id`` that does not exist yet.
+    passes that run's ``run_id`` (with or without ``force=True``) or passes
+    neither ``run_id`` nor ``force``, since a run that changed mode halfway
+    would skip, as converted, files the lake still holds from an older build.
+    ``force=True`` without ``run_id`` is not a resumption: it starts a new run,
+    as it always did. A run without the field in its header (every file written
+    by earlier versions) counts as not forced. Failed tasks follow the usual
+    rule: left alone unless ``retry_errors``.
 
     Returns:
         BuildSummary: per-source totals; check ``has_errors`` for the exit code.
@@ -1206,29 +1207,27 @@ def _choose_run(
 ) -> tuple[_RunState | None, _RunState | None]:
     """``(run to resume, run whose statuses decide what to skip)``.
 
-    Resume the most recent run if it has no closing line. A ``force`` call
-    resumes it only when that run was itself started with ``force``, and a
-    ``force`` run is resumed even by a call without ``force`` (the caller then
-    runs it with the run's own mode). With ``run_id``: an unfinished run of that
-    name is resumed (unless ``force`` asks for a mode the run does not have), a
-    finished one raises, and a new name starts a new run. A complete most recent
-    run is only consulted, for ``retry_errors``; the build then starts a new run
-    with its failed tasks.
+    * Without ``run_id``, ``force`` never resumes: it always starts a new run.
+    * Without ``run_id`` and without ``force``, the most recent run is resumed if
+      it has no closing line; if it was started with ``force`` it is resumed with
+      its recorded ``force`` (the caller runs it in the run's own mode). A
+      complete most recent run is only consulted, for ``retry_errors``; the build
+      then starts a new run with its failed tasks.
+    * With ``run_id``, an unfinished run of that name is resumed (with its own
+      mode, whether or not the call passes ``force``), except that ``force`` for
+      a run not started with it raises, as does a finished run; a new name
+      starts a new run.
     """
     if run_id is not None:
         same = next((r for r in runs if r.run_id == run_id), None)
         if same is not None and (same.complete or (force and not same.force)):
             raise LakeBuildError(f"run {run_id!r} already exists in the lake state")
         return (same, same) if same is not None else (None, None)
-    if not runs:
+    if force or not runs:
         return None, None
     latest = runs[-1]
     if not latest.complete:
-        if force and not latest.force:
-            return None, None  # force never resumes a run that was not forced
         return latest, latest
-    if force:
-        return None, None
     return None, latest if retry_errors else None
 
 

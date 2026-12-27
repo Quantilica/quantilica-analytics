@@ -707,25 +707,38 @@ def test_force_run_records_force_in_its_header(tmp_path):
     assert lb.RESUMES_FORCED_RUN is True
 
 
-def test_interrupted_force_run_resumes_with_force_when_called_with_force(tmp_path):
+def test_force_without_run_id_never_resumes_and_starts_a_new_run(tmp_path):
     control = tmp_path / "control"
     _raw(tmp_path, "src")
     conv = FakeConverter("src", ["a", "b", "c"], control)
     first, state = _interrupted_forced_run(tmp_path, conv)
 
-    resumed = _build(tmp_path, {"src": conv}, force=True)
+    forced = _build(tmp_path, {"src": conv}, force=True)
 
-    assert resumed.resumed_run and resumed.force
-    assert resumed.run_id == first.run_id and resumed.state_file == state
-    assert "(force)" in resumed.format()
-    assert resumed.sources["src"].tasks_already_done == 2
-    assert resumed.sources["src"].tasks_ok == 1
-    assert _forced_flags(control, "a") == [True]  # not redone
-    assert _forced_flags(control, "c") == [True, True]  # redone, still with force
-    lines = _all_lines(tmp_path / "lake")
-    assert lines[0]["event"] == "run_start"
-    assert lines[-1]["event"] == "run_complete" and lines[-1]["tasks"] == 3
-    assert len(list((tmp_path / "lake" / ".build").glob("*.jsonl"))) == 1
+    assert not forced.resumed_run and forced.force
+    assert forced.run_id != first.run_id and forced.state_file != state
+    assert forced.sources["src"].tasks_ok == 3
+    assert forced.sources["src"].tasks_already_done == 0
+    assert _forced_flags(control, "a") == [True, True]  # redone from scratch
+    # The interrupted run is left as it was: still without a closing line.
+    old = next(
+        r
+        for r in lb._load_runs(tmp_path / "lake" / ".build")
+        if r.run_id == first.run_id
+    )
+    assert not old.complete and set(old.status) == {("src", "a"), ("src", "b")}
+
+
+def test_force_without_run_id_after_unforced_interruption_starts_a_new_run(tmp_path):
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = FakeConverter("src", ["a", "b"], control)
+    first = _build(tmp_path, {"src": conv})
+    _interrupt_last_run(tmp_path / "lake")
+
+    forced = _build(tmp_path, {"src": conv}, force=True)
+
+    assert not forced.resumed_run and forced.run_id != first.run_id
 
 
 def test_interrupted_force_run_resumes_by_run_id_with_force(tmp_path):
