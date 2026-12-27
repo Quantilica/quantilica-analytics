@@ -5,6 +5,17 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Adicionado
+
+- **`lake_build` retoma a reconstrução (`force=True`) interrompida em vez de recomeçar do zero.** A execução iniciada com `force` grava `{"event": "run_start", "force": true, ...}` na primeira linha do seu `.build/<run-id>.jsonl` (uma execução sem `force` continua sem cabeçalho; um arquivo sem o campo vale como sem `force`, então nada é migrado). Se ela for interrompida (sem linha de fecho), a chamada seguinte a **retoma**, com `force` ainda ligado: as tarefas já `ok` são puladas e as demais são refeitas com `force=True`, reconvertendo por cima do que o lake guarda de antes. Isso vale quando a chamada passa `force=True` de novo, quando passa o `run_id` da execução, e também quando não passa nenhum dos dois (uma execução não muda de modo no meio: retomá-la sem `force` pularia, como já convertidos, arquivos que o lake ainda guarda de uma versão antiga). Para começar uma nova execução com `force` apesar da interrompida, passe um `run_id` que ainda não existe. O `run_id` de uma execução completa continua recusado com `LakeBuildError`, e `force=True` com o `run_id` de uma execução interrompida **sem** `force` também (ela não muda de modo). Tarefas que falharam seguem a regra de sempre: só são refeitas com `retry_errors`.
+- `BuildSummary.force` (aparece em `to_dict()`; `format()` mostra `(force)` na linha de retomada) e a constante `RESUMES_FORCED_RUN` em `quantilica.analytics.lake_build`, para quem chama saber, sem comparar versões, que esta versão retoma execuções `force`.
+
+### Alterado
+
+- Antes, `force=True` nunca retomava: iniciava uma execução nova mesmo havendo uma interrompida, e um `run_id` igual ao de uma execução interrompida com `force=True` levantava `run ... already exists`. Agora, havendo uma execução interrompida iniciada com `force`, essas duas chamadas a retomam.
+
 ## [0.28.0] - 2026-12-30
 
 ### Adicionado
