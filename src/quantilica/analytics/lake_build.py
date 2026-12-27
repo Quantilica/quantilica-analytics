@@ -31,6 +31,18 @@ into the lake, one task per ``(source, dataset)``:
   run and redoes everything. A ``.jsonl`` written before the closing line
   existed has none, so the newest legacy file is treated as an interrupted run.
   There are no global phase markers.
+* **A run started with ``force`` stays a ``force`` run.** Its first line is a
+  header ``{"run_id": ..., "event": "run_start", "force": true, "started_at":
+  ...}`` (a run without ``force`` has no header; a file without the field counts
+  as not forced). If such a run is interrupted, the next call *resumes* it, with
+  ``force`` still on: the ``ok`` tasks are skipped and the others are redone
+  reconverting over what the lake already holds. This happens whether the call
+  passes ``force=True`` again, the run's ``run_id``, or neither (a run never
+  changes mode halfway: resuming it without ``force`` would skip files the lake
+  still has from an older build as if they were converted). To start a new
+  ``force`` run instead of resuming the interrupted one, pass a ``run_id`` that
+  does not exist yet. A library can tell that this version resumes ``force`` runs
+  by :data:`RESUMES_FORCED_RUN`.
 * **Resources and safety nets.** DuckDB memory, threads and the scratch
   directory are parameters (they become the ``QUANTILICA_DUCKDB_MEMORY``,
   ``QUANTILICA_DUCKDB_THREADS`` and ``QUANTILICA_LAKE_SCRATCH`` variables in
@@ -83,6 +95,10 @@ BUILD_DIRNAME = ".build"
 DUCKDB_MEMORY_ENV = "QUANTILICA_DUCKDB_MEMORY"
 DUCKDB_THREADS_ENV = "QUANTILICA_DUCKDB_THREADS"
 EVENT_RUN_COMPLETE = "run_complete"
+EVENT_RUN_START = "run_start"
+# Marca de capacidade: esta versão retoma a execução interrompida iniciada com
+# ``force`` (as anteriores recomeçam do zero quando recebem ``force``).
+RESUMES_FORCED_RUN = True
 STATUS_OK = "ok"
 STATUS_ERROR = "erro"
 # Estimativas conservadoras da pré-checagem de disco, como fração do bruto
@@ -165,7 +181,9 @@ class BuildSummary:
     * ``ignored_sources``: folders skipped because they have no converter;
     * ``failed_sources``: sources whose dataset list could not be read;
     * ``resumed_run``: this run continued an interrupted one (same ``run_id``
-      and state file) instead of starting a new run.
+      and state file) instead of starting a new run;
+    * ``force``: the run reconverts with ``force`` (it was started with it, or it
+      is the resumption of a run that was).
 
     :attr:`has_errors` is what a command should turn into its exit code.
     """
@@ -179,6 +197,7 @@ class BuildSummary:
     failed_sources: dict[str, str] = field(default_factory=dict)
     seconds: float = 0.0
     resumed_run: bool = False
+    force: bool = False
 
     @property
     def has_errors(self) -> bool:
@@ -206,7 +225,10 @@ class BuildSummary:
         """Plain-text report, one line per source."""
         lines = [f"lake build {self.run_id} ({self.seconds:.0f}s)"]
         if self.resumed_run:
-            lines.append("  resumed: continued an interrupted run")
+            lines.append(
+                "  resumed: continued an interrupted run"
+                + (" (force)" if self.force else "")
+            )
         for s in self.sources.values():
             lines.append(
                 f"  {s.source}: converted={s.converted} skipped={s.skipped} "
@@ -448,6 +470,7 @@ class _RunState:
     status: dict[tuple[str, str], str] = field(default_factory=dict)
     complete: bool = False
     last_time: str = ""
+    force: bool = False  # the header says the run was started with ``force``
 
 
 def _read_run(path: Path) -> _RunState:
@@ -459,6 +482,10 @@ def _read_run(path: Path) -> _RunState:
                 if rec.get("event") == EVENT_RUN_COMPLETE:
                     run.complete = True
                     run.last_time = max(run.last_time, str(rec.get("finished_at", "")))
+                    continue
+                if rec.get("event") == EVENT_RUN_START:
+                    run.force = rec.get("force") is True
+                    run.last_time = max(run.last_time, str(rec.get("started_at", "")))
                     continue
                 key = (rec["source"], rec["dataset"])
                 run.status[key] = rec["status"]  # a later line overrides
@@ -501,6 +528,19 @@ def _append_line(path: Path, data: dict[str, Any]) -> None:
 
 def _append_record(path: Path, record: TaskRecord) -> None:
     _append_line(path, asdict(record))
+
+
+def _open_run(path: Path, run_id: str, force: bool) -> None:
+    """Header (first line) of a new run started with ``force``."""
+    _append_line(
+        path,
+        {
+            "run_id": run_id,
+            "event": EVENT_RUN_START,
+            "force": force,
+            "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        },
+    )
 
 
 def _close_run(path: Path, run_id: str, tasks: int, failed: int) -> None:
@@ -896,7 +936,11 @@ def lake_build(
         scratch: Directory for archive extraction and DuckDB's temporary files
             (put it on a fast disk).
         force: Start a new run and redo every task with ``force``, reconverting
-            even what the lake has current.
+            even what the lake has current. The run records ``force`` in its
+            header. If the most recent run was started with ``force`` and was
+            interrupted, it is resumed instead (its ``ok`` tasks skipped, the
+            others redone with ``force``), see below. To start a new ``force``
+            run anyway, pass a ``run_id`` that does not exist yet.
         if_converter_older: Reconvert only what a converter marks as outdated: a
             converter that declares a revision (``LakeWriter(converter_revision=
             ...)``) redoes the raw files whose output was written with a lower
@@ -919,7 +963,10 @@ def lake_build(
             string imported in the task process.
         run_id: Name of a new run's state file (defaults to a UTC timestamp), or
             of an interrupted run to resume; an already finished run raises
-            :class:`LakeBuildError`.
+            :class:`LakeBuildError`. With ``force``, it resumes only an
+            interrupted run that was itself started with ``force`` (an
+            interrupted run without it raises :class:`LakeBuildError`: a run
+            does not change mode).
 
     Publication markers (see :mod:`quantilica.analytics.lake_publish`): before
     converting anything of a source, the build writes
@@ -943,6 +990,16 @@ def lake_build(
     is cheap because the converters skip files already in the lake with the
     same ``sha256``. A state file from before the closing line existed is
     treated as an interrupted run.
+
+    A run started with ``force`` records it in its header and is resumed *as a
+    ``force`` run* (``summary.force`` true): the ``ok`` tasks are skipped, the
+    unrecorded ones are redone with ``force``. This holds when the next call
+    passes ``force=True``, passes that run's ``run_id``, or passes neither, since
+    a run that changed mode halfway would skip, as converted, files the lake
+    still holds from an older build. A run without the field in its header
+    (every file written by earlier versions) counts as not forced. Failed tasks
+    follow the usual rule: left alone unless ``retry_errors``. A new ``force``
+    run instead of the resumption needs a ``run_id`` that does not exist yet.
 
     Returns:
         BuildSummary: per-source totals; check ``has_errors`` for the exit code.
@@ -987,11 +1044,12 @@ def lake_build(
     resume, reference = _choose_run(runs, run_id, force, retry_errors)
     if resume is not None:
         run_id = resume.run_id
+        force = resume.force  # a run keeps the mode it was started with
     else:
         run_id = run_id or _new_run_id(build_dir)
     path = resume.path if resume is not None else build_dir / f"{run_id}.jsonl"
     summary = BuildSummary(
-        run_id=run_id, state_file=path, resumed_run=resume is not None
+        run_id=run_id, state_file=path, resumed_run=resume is not None, force=force
     )
 
     tasks = _plan(input_path, sources, datasets, converters, summary)
@@ -1002,7 +1060,7 @@ def lake_build(
         status = (
             reference.status.get((task.source, task.dataset)) if reference else None
         )
-        if force or reference is None:
+        if reference is None:
             pending.append(task)
         elif status == STATUS_OK:
             sums.tasks_already_done += 1
@@ -1049,6 +1107,8 @@ def lake_build(
     build_dir.mkdir(parents=True, exist_ok=True)
     if resume is not None:
         _end_with_newline(path)
+    elif force:
+        _open_run(path, run_id, force)
     fresh: set[str] = set()  # sources with no marker before this run's
     for source in source_bytes:  # before anything of the source is written
         try:
@@ -1146,20 +1206,29 @@ def _choose_run(
 ) -> tuple[_RunState | None, _RunState | None]:
     """``(run to resume, run whose statuses decide what to skip)``.
 
-    Resume the most recent run if it has no closing line (``force`` never
-    resumes). A complete most recent run is only consulted, for
-    ``retry_errors``; the build then starts a new run with its failed tasks.
+    Resume the most recent run if it has no closing line. A ``force`` call
+    resumes it only when that run was itself started with ``force``, and a
+    ``force`` run is resumed even by a call without ``force`` (the caller then
+    runs it with the run's own mode). With ``run_id``: an unfinished run of that
+    name is resumed (unless ``force`` asks for a mode the run does not have), a
+    finished one raises, and a new name starts a new run. A complete most recent
+    run is only consulted, for ``retry_errors``; the build then starts a new run
+    with its failed tasks.
     """
     if run_id is not None:
         same = next((r for r in runs if r.run_id == run_id), None)
-        if same is not None and (same.complete or force):
+        if same is not None and (same.complete or (force and not same.force)):
             raise LakeBuildError(f"run {run_id!r} already exists in the lake state")
         return (same, same) if same is not None else (None, None)
-    if force or not runs:
+    if not runs:
         return None, None
     latest = runs[-1]
     if not latest.complete:
+        if force and not latest.force:
+            return None, None  # force never resumes a run that was not forced
         return latest, latest
+    if force:
+        return None, None
     return None, latest if retry_errors else None
 
 

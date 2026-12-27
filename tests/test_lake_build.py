@@ -674,6 +674,195 @@ def test_force_starts_a_new_run_even_after_interruption(tmp_path):
     assert _all_lines(tmp_path / "lake")[-1]["run_id"] == forced.run_id
 
 
+def _forced_flags(control: Path, dataset: str) -> list[bool]:
+    return sorted(
+        json.loads(p.read_text())["force"]
+        for p in (control / "calls").glob(f"src__{dataset}__*.json")
+    )
+
+
+def _interrupted_forced_run(tmp_path: Path, conv, **kwargs):
+    """A ``force`` run of a, b, c cut after a and b (c has no line, no closing)."""
+    first = _build(tmp_path, {"src": conv}, force=True, **kwargs)
+    state = _interrupt_last_run(tmp_path / "lake")
+    kept = [ln for ln in state.read_text().splitlines() if '"dataset": "c"' not in ln]
+    state.write_text("\n".join(kept) + "\n")
+    return first, state
+
+
+def test_force_run_records_force_in_its_header(tmp_path):
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = FakeConverter("src", ["a"], control)
+
+    forced = _build(tmp_path, {"src": conv}, force=True)
+    plain = _build(tmp_path, {"src": conv})
+
+    assert forced.force and not plain.force
+    first_line = forced.state_file.read_text().splitlines()[0]
+    header = json.loads(first_line)
+    assert header["event"] == "run_start" and header["force"] is True
+    assert header["run_id"] == forced.run_id
+    assert "run_start" not in plain.state_file.read_text()
+    assert lb.RESUMES_FORCED_RUN is True
+
+
+def test_interrupted_force_run_resumes_with_force_when_called_with_force(tmp_path):
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = FakeConverter("src", ["a", "b", "c"], control)
+    first, state = _interrupted_forced_run(tmp_path, conv)
+
+    resumed = _build(tmp_path, {"src": conv}, force=True)
+
+    assert resumed.resumed_run and resumed.force
+    assert resumed.run_id == first.run_id and resumed.state_file == state
+    assert "(force)" in resumed.format()
+    assert resumed.sources["src"].tasks_already_done == 2
+    assert resumed.sources["src"].tasks_ok == 1
+    assert _forced_flags(control, "a") == [True]  # not redone
+    assert _forced_flags(control, "c") == [True, True]  # redone, still with force
+    lines = _all_lines(tmp_path / "lake")
+    assert lines[0]["event"] == "run_start"
+    assert lines[-1]["event"] == "run_complete" and lines[-1]["tasks"] == 3
+    assert len(list((tmp_path / "lake" / ".build").glob("*.jsonl"))) == 1
+
+
+def test_interrupted_force_run_resumes_by_run_id_with_force(tmp_path):
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = FakeConverter("src", ["a", "b", "c"], control)
+    _interrupted_forced_run(tmp_path, conv, run_id="mine")
+
+    resumed = _build(tmp_path, {"src": conv}, force=True, run_id="mine")
+
+    assert resumed.resumed_run and resumed.run_id == "mine" and resumed.force
+    assert _forced_flags(control, "a") == [True]
+    assert _forced_flags(control, "c") == [True, True]
+
+
+@pytest.mark.parametrize("by_run_id", [False, True])
+def test_interrupted_force_run_resumed_without_force_keeps_force(tmp_path, by_run_id):
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = FakeConverter("src", ["a", "b", "c"], control)
+    first, _ = _interrupted_forced_run(tmp_path, conv)
+
+    kwargs = {"run_id": first.run_id} if by_run_id else {}
+    resumed = _build(tmp_path, {"src": conv}, **kwargs)
+
+    assert resumed.resumed_run and resumed.force
+    assert resumed.run_id == first.run_id
+    assert _forced_flags(control, "a") == [True]
+    assert _forced_flags(control, "c") == [True, True]
+
+
+def test_complete_force_run_with_same_run_id_is_still_rejected(tmp_path):
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = FakeConverter("src", ["a"], control)
+    _build(tmp_path, {"src": conv}, force=True, run_id="mine")
+
+    with pytest.raises(LakeBuildError, match="already exists"):
+        _build(tmp_path, {"src": conv}, force=True, run_id="mine")
+    with pytest.raises(LakeBuildError, match="already exists"):
+        _build(tmp_path, {"src": conv}, run_id="mine")
+
+
+def test_force_with_run_id_of_unforced_interrupted_run_is_rejected(tmp_path):
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = FakeConverter("src", ["a"], control)
+    _build(tmp_path, {"src": conv}, run_id="mine")
+    _interrupt_last_run(tmp_path / "lake")
+
+    with pytest.raises(LakeBuildError, match="already exists"):
+        _build(tmp_path, {"src": conv}, force=True, run_id="mine")
+    # Without force it is still resumed, as before.
+    assert _build(tmp_path, {"src": conv}, run_id="mine").resumed_run
+
+
+def test_run_without_the_header_field_counts_as_not_forced(tmp_path):
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = FakeConverter("src", ["a", "b"], control)
+    first = _build(tmp_path, {"src": conv})
+    state = _interrupt_last_run(tmp_path / "lake")
+    # A header from an older or hand-made file, with no ``force`` field.
+    header = {"run_id": first.run_id, "event": "run_start", "started_at": "2026-01-01"}
+    state.write_text(json.dumps(header) + "\n" + state.read_text())
+    assert not lb._load_runs(tmp_path / "lake" / ".build")[-1].force
+
+    forced = _build(tmp_path, {"src": conv}, force=True)  # not resumed: new run
+
+    assert not forced.resumed_run and forced.force and forced.run_id != first.run_id
+    assert _forced_flags(control, "a") == [False, True]
+
+
+def test_interrupted_run_without_force_keeps_resuming_without_force(tmp_path):
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = FakeConverter("src", ["a", "b", "c"], control)
+    first = _build(tmp_path, {"src": conv})
+    state = _interrupt_last_run(tmp_path / "lake")
+    state.write_text(
+        "\n".join(ln for ln in state.read_text().splitlines() if '"c"' not in ln) + "\n"
+    )
+
+    resumed = _build(tmp_path, {"src": conv})
+
+    assert resumed.resumed_run and not resumed.force
+    assert resumed.run_id == first.run_id
+    assert "(force)" not in resumed.format()
+    assert _forced_flags(control, "c") == [False, False]
+
+
+def test_new_run_id_starts_a_new_force_run_despite_interrupted_force_run(tmp_path):
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = FakeConverter("src", ["a", "b", "c"], control)
+    first, _ = _interrupted_forced_run(tmp_path, conv)
+
+    fresh = _build(tmp_path, {"src": conv}, force=True, run_id="recomeco")
+
+    assert not fresh.resumed_run and fresh.force and fresh.run_id == "recomeco"
+    assert fresh.sources["src"].tasks_ok == 3
+    assert _forced_flags(control, "a") == [True, True]
+    assert json.loads(fresh.state_file.read_text().splitlines()[0])["force"] is True
+    # The earlier run was left as it was: still unfinished.
+    old = next(
+        r
+        for r in lb._load_runs(tmp_path / "lake" / ".build")
+        if r.run_id == first.run_id
+    )
+    assert not old.complete
+
+
+def test_header_only_force_run_is_the_latest_and_is_resumed(tmp_path):
+    control = tmp_path / "control"
+    _raw(tmp_path, "src")
+    conv = FakeConverter("src", ["a"], control)
+    _build(tmp_path, {"src": conv})  # an older, complete run
+    lake = tmp_path / "lake"
+    stub = lake / ".build" / "zz-forced.jsonl"
+    stub.write_text(
+        json.dumps(
+            {
+                "run_id": "zz-forced",
+                "event": "run_start",
+                "force": True,
+                "started_at": "2999-01-01T00:00:00+00:00",
+            }
+        )
+        + "\n"
+    )
+
+    resumed = _build(tmp_path, {"src": conv})
+
+    assert resumed.resumed_run and resumed.run_id == "zz-forced" and resumed.force
+    assert _forced_flags(control, "a") == [False, True]
+
+
 def test_legacy_state_without_closing_line_is_resumed(tmp_path):
     control = tmp_path / "control"
     _raw(tmp_path, "src")
