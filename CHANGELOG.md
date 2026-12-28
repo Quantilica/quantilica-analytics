@@ -5,6 +5,21 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Alterado
+
+- **A conversão de um pacote (`.zip`, `.7z`, `.rar`) extrai para o disco de trabalho só os membros que serão lidos.** Antes o `.zip` era extraído inteiro e só então se escolhiam os membros; um pacote com gigabytes de anexos, documentação ou tabelas que a conversão não lê enchia o disco à toa e atrasava a escrita. Agora o pacote é listado primeiro (índice do ZIP, ou `7z l -slt` para `.7z` e `.rar`), a escolha (`members=` ou os membros de dados) é feita sobre os nomes e só os escolhidos são extraídos. O conjunto de membros lidos e a ordem são os mesmos de antes. Um pacote sem membro de dados, ou em que `members` não casa nada, falha antes de extrair qualquer coisa. Nomes de membro repetidos num `.zip` continuam ficando com o último, e um caminho com `..` ou absoluto continua não saindo da pasta de trabalho (no `.zip` o caminho é normalizado, como a extração do Python faz; no `.7z`/`.rar` o membro é recusado).
+
+### Adicionado
+
+- **`.rar` na conversão.** Passa pelo 7-Zip, como o `.7z`. É preciso um 7-Zip com o codec RAR: se a instalação não tiver (algumas distribuições a montam sem), o erro diz isso, em vez de "Unsupported format".
+- **Um `.zip` com membro em método de compressão que o Python não lê (Deflate64) agora é convertido** pelo 7-Zip, só com os membros escolhidos; antes a extração falhava com `NotImplementedError`.
+
+### Corrigido
+
+- **O 7-Zip não espera mais teclado.** Toda chamada fecha a entrada padrão: um pacote protegido por senha falha na hora com `LakeError`, em vez de ficar parado. Não há prazo (`timeout`) nas chamadas: desempacotar um arquivo grande em disco lento pode levar horas. O binário `7z`, `7zz` ou `7za` é procurado nessa ordem.
+
 ## [0.26.0] - 2026-12-25
 
 ### Adicionado
