@@ -7,6 +7,7 @@ import codecs
 import fnmatch
 import gzip
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -97,15 +98,133 @@ def _read_csv_header(
 _C1_BYTES = re.compile(rb"[\x80-\x9f]")
 
 
-def _materialize(src: Path, tmp: Path, members: str | None = None) -> list[Path]:
-    """Text files to read: the file itself, or the members of a ZIP/7z.
+# Compression methods the stdlib ``zipfile`` extracts: stored, deflate, bzip2, lzma.
+_ZIP_NATIVE_METHODS = frozenset({0, 8, 12, 14})
 
-    A 7z is extracted keeping the member paths (``7z x``): same-named members
-    in different folders do not overwrite each other. A ``.gz`` is decompressed
-    to ``tmp``. ``members`` is a case-insensitive glob (``fnmatch``) on the
-    member's path inside the archive; only the matching members are read,
-    whatever their suffix. It is an error for it to match none. Without
-    ``members`` the data members are chosen by :func:`_data_member_names`.
+# What 7-Zip prints when it does not recognise the file as an archive; for a
+# ``.rar`` it usually means the installed build has no RAR codec.
+_NOT_AN_ARCHIVE = re.compile(
+    r"can ?not open the file as|can't open as archive|is not archive|unsupported",
+    re.IGNORECASE,
+)
+
+# Beyond this many characters of member names the command line is not used to
+# pick the members: the whole archive is extracted and the choice applies after.
+_MAX_7Z_NAMES_ARGS = 100_000
+
+
+def _find_7z() -> str | None:
+    """The first 7-Zip binary on the PATH (``7z``, ``7zz`` or ``7za``)."""
+    return shutil.which("7z") or shutil.which("7zz") or shutil.which("7za")
+
+
+def _run_7z(cmd: list[str], src: Path) -> str:
+    """Run 7-Zip on ``src`` and return its stdout.
+
+    The standard input is closed: a password prompt (encrypted archive) fails
+    at once instead of waiting for a keyboard that never answers. No time limit
+    is set: unpacking a large archive on a slow disk can take hours.
+    """
+    proc = subprocess.run(
+        cmd, capture_output=True, stdin=subprocess.DEVNULL, check=False
+    )
+    out = os.fsdecode(proc.stdout or b"")
+    if proc.returncode != 0:
+        err = os.fsdecode(proc.stderr or b"").strip()
+        detail = (err or out.strip())[-300:]
+        if src.suffix.lower() == ".rar" and _NOT_AN_ARCHIVE.search(f"{out}\n{err}"):
+            detail += (
+                " (the installed 7-Zip may have no RAR codec: some distribution "
+                "builds lack it and the official 7-Zip has it)"
+            )
+        raise LakeError(f"7z failed on {src.name}: {detail}")
+    return out
+
+
+def _list_7z_members(tool: str, src: Path) -> list[str]:
+    """Paths of the files (no folders) inside ``src``, as 7-Zip lists them."""
+    out = _run_7z([tool, "l", "-slt", "-bd", "--", str(src)], src)
+    _, _, body = out.partition("\n----------\n")
+    names: list[str] = []
+    for block in body.split("\n\n"):
+        fields = dict(
+            line.split(" = ", 1) for line in block.splitlines() if " = " in line
+        )
+        path = fields.get("Path")
+        if not path or fields.get("Folder") == "+":
+            continue
+        if fields.get("Attributes", "").startswith("D"):
+            continue
+        names.append(path)
+    return names
+
+
+def _zip_member_path(filename: str) -> str:
+    """The path ``zipfile`` writes a member to: no empty, ``.`` or ``..`` parts."""
+    return "/".join(p for p in filename.split("/") if p not in ("", ".", ".."))
+
+
+def _extract_zip(src: Path, tmp: Path, members: str | None) -> list[str] | None:
+    """Extract only the members of a ZIP that are read; their paths under ``tmp``.
+
+    Returns ``None`` when a chosen member uses a compression method that
+    ``zipfile`` cannot read (Deflate64, for one): 7-Zip does that archive.
+    """
+    with zipfile.ZipFile(src) as archive:
+        infos = {}
+        for info in archive.infolist():
+            name = _zip_member_path(info.filename)
+            if name and not info.is_dir():
+                infos[name] = info  # a repeated name keeps the last one
+        chosen = _select_member_names(infos, members, src.name)
+        if any(infos[n].compress_type not in _ZIP_NATIVE_METHODS for n in chosen):
+            return None
+        tmp.mkdir(parents=True, exist_ok=True)
+        for name in chosen:
+            archive.extract(infos[name], tmp)
+    return chosen
+
+
+def _extract_7z(src: Path, tmp: Path, members: str | None) -> list[str]:
+    """Extract only the members of a 7z/RAR (or ZIP) that are read, with 7-Zip.
+
+    The members are listed first (``7z l -slt``) and only the chosen ones are
+    extracted, keeping their paths (``7z x``): same-named members in different
+    folders do not overwrite each other. A RAR needs a 7-Zip build with the RAR
+    codec.
+    """
+    tool = _find_7z()
+    if tool is None:
+        raise LakeError("7z not found in PATH (required for .7z and .rar files)")
+    names = _list_7z_members(tool, src)
+    chosen = _select_member_names(names, members, src.name)
+    for name in chosen:
+        parts = PurePosixPath(name).parts
+        if PurePosixPath(name).is_absolute() or ".." in parts:
+            raise LakeError(f"{src.name} has a member outside the work dir: {name}")
+    tmp.mkdir(parents=True, exist_ok=True)
+    cmd = [tool, "x", "-y", "-bd", f"-o{tmp}"]
+    only = chosen if len(chosen) < len(set(names)) else []
+    if sum(len(n) + 1 for n in only) > _MAX_7Z_NAMES_ARGS:
+        only = []
+    if any(c in n for n in only for c in "*?"):
+        cmd.append("-spd")  # names are not wildcards
+    _run_7z([*cmd, "--", str(src), *only], src)
+    return chosen
+
+
+def _materialize(src: Path, tmp: Path, members: str | None = None) -> list[Path]:
+    """Text files to read: the file itself, or the members of a ZIP/7z/RAR.
+
+    Only the members that are read are extracted to ``tmp``: the archive is
+    listed first and the choice is made on the names, so auxiliary members
+    (documentation, other tables) never reach the disk. A 7z or RAR keeps the
+    member paths (``7z x``), so same-named members in different folders do not
+    overwrite each other. A ``.gz`` is decompressed to ``tmp``. ``members`` is a
+    case-insensitive glob (``fnmatch``) on the member's path inside the
+    archive; only the matching members are read, whatever their suffix. It is
+    an error for it to match none. Without ``members`` the data members are
+    chosen by :func:`_data_member_names`.
     """
     suffix = src.suffix.lower()
     if suffix in TEXT_SUFFIXES:
@@ -119,32 +238,24 @@ def _materialize(src: Path, tmp: Path, members: str | None = None) -> list[Path]
         with gzip.open(src, "rb") as reader, open(out, "wb") as writer:
             shutil.copyfileobj(reader, writer, 1 << 24)
         return [out]
+    chosen: list[str] | None
     if suffix == ".zip":
-        with zipfile.ZipFile(src) as archive:
-            entries = [m for m in archive.infolist() if not m.is_dir()]
-            archive.extractall(tmp, members=entries)
-    elif suffix == ".7z":
-        tool = shutil.which("7z") or shutil.which("7zz") or shutil.which("7za")
-        if tool is None:
-            raise LakeError("7z not found in PATH (required for .7z files)")
-        proc = subprocess.run(
-            [tool, "x", "-y", "-bd", f"-o{tmp}", str(src)],
-            capture_output=True,
-            text=True,
-        )
-        if proc.returncode != 0:
-            raise LakeError(f"7z failed on {src.name}: {proc.stderr.strip()[-300:]}")
+        chosen = _extract_zip(src, tmp, members)
+        if chosen is None:
+            chosen = _extract_7z(src, tmp, members)
+    elif suffix in (".7z", ".rar"):
+        chosen = _extract_7z(src, tmp, members)
     else:
         raise LakeError(f"Unsupported format: {src.name}")
     resolved_tmp = tmp.resolve()
-    extracted = {}
     for p in sorted(tmp.rglob("*")):
         if not p.resolve().is_relative_to(resolved_tmp):
             raise LakeError(f"{src.name} has a member outside the work dir: {p.name}")
-        if p.is_file():
-            extracted[p.relative_to(tmp).as_posix()] = p
-    chosen = _select_member_names(extracted, members, src.name)
-    return [extracted[name] for name in chosen]
+    files = [tmp / name for name in chosen]
+    for name, path in zip(chosen, files, strict=True):
+        if not path.is_file():
+            raise LakeError(f"{src.name}: member {name!r} was not extracted")
+    return files
 
 
 def _select_member_names(
