@@ -130,6 +130,7 @@ def test_glossario_do_adr_esta_completo() -> None:
         "codigo_municipio_ibge",
         "nome_municipio",
         "cnpj",
+        "cnpj_cpf",
         "cnpj_basico",
         "cpf",
         "cep",
@@ -183,7 +184,9 @@ def test_glossario_tipos_e_comprimentos() -> None:
         ("Data_Referencia", "competencia"),
         ("CNPJ_Fundo_Classe", "cnpj"),
         ("CNPJ_FUNDO_CLASSE", "cnpj"),
-        ("cpf_cnpj", "cnpj"),
+        ("cpf_cnpj", "cnpj_cpf"),
+        ("CNPJ/CPF", "cnpj_cpf"),
+        ("CNPJ_CPF", "cnpj_cpf"),
         ("CNPJ da Revenda", "cnpj"),
         ("cnpj_basico", "cnpj_basico"),
         ("nu_cep_ies", "cep"),
@@ -199,6 +202,15 @@ def test_sugerir_casa_sinonimos_reais(fonte: str, esperado: str) -> None:
     assert candidatos, fonte
     assert candidatos[0].nome == esperado
     assert candidatos[0].exata
+
+
+def test_cnpj_cpf_e_cnpj_nao_dividem_sinonimo() -> None:
+    """O documento que mistura CNPJ e CPF tem nome próprio; ``cnpj`` é só CNPJ."""
+    assert GLOSSARIO["cnpj"].chaves.isdisjoint(GLOSSARIO["cnpj_cpf"].chaves)
+    assert chave_de_casamento("cnpj_cpf") not in GLOSSARIO["cnpj"].chaves
+    assert GLOSSARIO["cnpj_cpf"].tipo == "string"
+    assert GLOSSARIO["cnpj_cpf"].comprimento is None
+    assert not GLOSSARIO["cnpj_cpf"].proposto
 
 
 def test_sugerir_devolve_todos_os_conceitos_de_um_sinonimo_ambiguo() -> None:
@@ -258,6 +270,20 @@ def test_nomes_com_erro(nome: str, codigo: str) -> None:
     assert not nome_conforma(nome)
 
 
+def test_cnpj_cpf_conforma_e_cnpj_continua_conformando() -> None:
+    assert verificar_nome("cnpj_cpf") == []
+    assert verificar_nome("cnpj") == []
+    assert verificar_nome("cpf") == []
+
+
+@pytest.mark.parametrize("nome", ["cpf_cnpj", "cnpjcpf"])
+def test_variante_de_cnpj_cpf_e_nome_de_fonte(nome: str) -> None:
+    (p,) = verificar_nome(nome)
+    assert (p.gravidade, p.codigo) == ("erro", "sinonimo_glossario")
+    assert "'cnpj_cpf'" in p.mensagem
+    assert "'cnpj'" not in p.mensagem.replace("'cnpj_cpf'", "")
+
+
 def test_erro_tem_mensagem_e_gravidade() -> None:
     (p,) = verificar_nome("uf")
     assert p.gravidade == "erro"
@@ -297,6 +323,7 @@ def test_prefixo_sozinho_nao_e_criptico() -> None:
 
 def test_tipos_logicos_esperados() -> None:
     assert tipos_logicos_esperados("cnpj") == {"string"}
+    assert tipos_logicos_esperados("cnpj_cpf") == {"string"}
     assert tipos_logicos_esperados("valor") == {"decimal", "float64"}
     assert tipos_logicos_esperados("ano") == {"int32"}
     assert tipos_logicos_esperados("geom_wkb") == {"binary"}

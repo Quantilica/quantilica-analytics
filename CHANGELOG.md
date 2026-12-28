@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Alterado
+
+- **O glossário de nomes de colunas ganha `cnpj_cpf`**, o documento que a fonte publica ora como CNPJ (14 posições), ora como CPF (11), sem separar. Os nomes de fonte `CNPJ/CPF` e `cpf_cnpj` deixam de ser sinônimos de `cnpj` e passam a ser sinônimos de `cnpj_cpf`. Antes, a auditoria de colunas (`lake audit --colunas`) tratava uma coluna já chamada `cnpj_cpf` como nome de fonte e mandava renomeá-la para `cnpj`, o que tornaria o nome falso para os registros de pessoa física. Agora `cnpj_cpf` conforma, `cnpj` segue valendo só para CNPJ, e a regra de tipo por palavra (`cnpj` e `cpf` pedem `string`) vale para o nome novo. A sugestão de nome do glossário para esses cabeçalhos passa de `cnpj` para `cnpj_cpf`.
+
 ## [0.27.0] - 2026-12-28
 
 ### Alterado

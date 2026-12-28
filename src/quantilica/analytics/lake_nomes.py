@@ -344,18 +344,23 @@ GLOSSARIO: dict[str, EspecGlossario] = _glossario(
         comprimento=14,
         sinonimos=(
             "CNPJ",
-            "cpf_cnpj",
             "cnpj_man",
             "ap_cnpjcpf",
             "CNPJ_FUNDO_CLASSE",
             "CNPJ_Fundo_Classe",
             "CNPJ_Companhia",
             "CNPJ_CIA",
-            "CNPJ/CPF",
             "CNPJ da Revenda",
             "nu_cnpj",
             "num_cnpj",
         ),
+    ),
+    EspecGlossario(
+        "cnpj_cpf",
+        "string",
+        "Documento do agente: CNPJ de 14 posições ou CPF de 11, como a fonte "
+        "publica, sem máscara.",
+        sinonimos=("CNPJ/CPF", "cpf_cnpj"),
     ),
     EspecGlossario(
         "cnpj_basico",
