@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
+import warnings
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -63,7 +64,18 @@ def compact_members(
 
     Returns:
         Counts of ``groups`` written and old ``files`` removed.
+
+    .. deprecated::
+        Migration tool for datasets that were partitioned by member and have
+        no caller in the ecosystem; no substitute. It will be removed in a
+        future version.
     """
+    warnings.warn(
+        "compact_members is deprecated and will be removed in a future "
+        "version; there is no substitute",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     dataset_dir = Path(dataset_dir)
     descriptor = DatasetDescriptor.load(dataset_dir)
     old_keys = list(descriptor.partition_keys)

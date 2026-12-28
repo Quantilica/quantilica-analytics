@@ -156,7 +156,8 @@ def test_compact_members_migra_o_layout_por_uf(tmp_path: Path) -> None:
         file_key_name=old.name,
     )
 
-    counts = compact_members(dataset, workers=2)
+    with pytest.warns(DeprecationWarning, match="compact_members"):
+        counts = compact_members(dataset, workers=2)
     assert counts == {"groups": 2, "files": 4}
     assert sorted(
         f.relative_to(dataset).as_posix() for f in dataset.rglob("*.parquet")
@@ -184,7 +185,8 @@ def test_compact_members_migra_o_layout_por_uf(tmp_path: Path) -> None:
     assert grouped.is_current_member(
         src, group_key="sih-rd_202001", partitions={"ano": "2020", "mes": "01"}
     )
-    assert compact_members(dataset) == {"groups": 0, "files": 0}
+    with pytest.warns(DeprecationWarning, match="compact_members"):
+        assert compact_members(dataset) == {"groups": 0, "files": 0}
 
 
 def test_compact_members_preserva_a_revisao_do_conversor(tmp_path: Path) -> None:
@@ -208,7 +210,8 @@ def test_compact_members_preserva_a_revisao_do_conversor(tmp_path: Path) -> None
             partitions={"uf": uf, "ano": "2020", "mes": "01"},
         )
     dataset = lake / "datasus" / "sih-rd"
-    compact_members(dataset)
+    with pytest.warns(DeprecationWarning, match="compact_members"):
+        compact_members(dataset)
 
     path = dataset / "ano=2020" / "mes=01" / "sih-rd_202001.parquet"
     members = _members(path)

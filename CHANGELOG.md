@@ -16,6 +16,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 - **`.rar` na conversão.** Passa pelo 7-Zip, como o `.7z`. É preciso um 7-Zip com o codec RAR: se a instalação não tiver (algumas distribuições a montam sem), o erro diz isso, em vez de "Unsupported format".
 - **Um `.zip` com membro em método de compressão que o Python não lê (Deflate64) agora é convertido** pelo 7-Zip, só com os membros escolhidos; antes a extração falhava com `NotImplementedError`.
 
+### Descontinuado
+
+- **`compact_members` (`quantilica.analytics.lake`, `lake_manutencao`) emite `DeprecationWarning` a cada chamada.** É a ferramenta que migrava um dataset particionado por membro para arquivos agrupados; não tem substituto e será removida numa versão futura.
+
 ### Corrigido
 
 - **O 7-Zip não espera mais teclado.** Toda chamada fecha a entrada padrão: um pacote protegido por senha falha na hora com `LakeError`, em vez de ficar parado. Não há prazo (`timeout`) nas chamadas: desempacotar um arquivo grande em disco lento pode levar horas. O binário `7z`, `7zz` ou `7za` é procurado nessa ordem.
