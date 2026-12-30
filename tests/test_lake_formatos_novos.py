@@ -1179,6 +1179,24 @@ def test_ida_e_volta_milhar_com_espaco() -> None:
             "pivo_ano só vale com formato de ano de dois dígitos",
         ),
         ("date", 'formato = ["dmy_mmm4", "dmy_mmm2"]\npivo_ano = 50', None),
+        # os mesmos dígitos em dois formatos: 290223 sairia como 2694-08-07
+        (
+            "date",
+            'formato = ["ddmmaa", "serial_excel"]\npivo_ano = 50',
+            "ddmmaa e serial_excel não podem ficar na mesma lista",
+        ),
+        (
+            "date",
+            'formato = ["aaaamm", "dmy", "ddmmaa"]\npivo_ano = 50',
+            "ddmmaa e aaaamm não podem ficar na mesma lista",
+        ),
+        (
+            "date",
+            'formato = ["serial_excel", "dmmaa"]\npivo_ano = 50',
+            "dmmaa e serial_excel não podem ficar na mesma lista",
+        ),
+        ("date", 'formato = ["ddmmaaaa", "ddmmaa", "dmmaa"]\npivo_ano = 50', None),
+        ("date", 'formato = ["aaaamm", "serial_excel"]', None),
         (
             "date",
             'formato = "ddmmaa"\npivo_ano = 0',

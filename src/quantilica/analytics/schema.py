@@ -199,6 +199,14 @@ PIVOT_FORMATS = (
 )
 # the others have a default pivot (50)
 PIVOT_REQUIRED = ("dmy2", "ddmmaa", "dmmaa", "sas2")
+# Formats that read the same bare digits: in one list, an impossible date of the first
+# (``290223``) would come out of the second as another date, uncounted. Older pairs that
+# overlap (``aaaamm`` with ``serial_excel``) are left alone: refusing them would break
+# contracts in use.
+EXCLUSIVE_FORMATS = {
+    "ddmmaa": ("serial_excel", "aaaamm"),
+    "dmmaa": ("serial_excel",),
+}
 TIMESTAMP_FORMATS = (
     "iso",
     "dmy_hms",
@@ -896,6 +904,13 @@ def _field_problems(f: Field) -> list[str]:
             dup = sorted({x for x in fmts if fmts.count(x) > 1})
             if dup:
                 problems.append(f"formato repetido na lista: {', '.join(dup)}")
+            problems.extend(
+                f"formatos {a} e {b} não podem ficar na mesma lista: leem os mesmos "
+                "dígitos, e uma data impossível num sairia como outra data no outro"
+                for a in fmts
+                for b in EXCLUSIVE_FORMATS.get(a, ())
+                if b in fmts
+            )
     elif tipo == "float64" and f.formato is not None:
         fmts = formatos_de(f)
         if len(fmts) != 1 or fmts[0] not in COORD_FORMATS:

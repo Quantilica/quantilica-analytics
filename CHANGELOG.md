@@ -22,6 +22,8 @@ Formatos que deixavam colunas como texto, agora lidos pelos dois motores (DuckDB
 ### Alterado
 
 - **A definição do contrato valida os formatos novos na carga (`ContratoInvalido`):** nome de formato desconhecido (a mensagem lista os que existem), `ddmmaa`/`dmmaa` sem `pivo_ano`, `pivo_ano` com formato de ano de quatro dígitos, `dmy_mmm4`/`ddmmaa`/`dmmaa` em coluna que não é `date`, `hora_h` fora de `time`, `dms_*_dp` junto de `separador_decimal`, `remover_prefixo`/`remover_sufixo` ou `separador_milhar`, e `separador_milhar` em coluna não numérica ou com valor que não seja `"espaco"`.
+- **`ddmmaa` não pode ficar na mesma lista que `serial_excel` ou `aaaamm`, nem `dmmaa` com `serial_excel` (`ContratoInvalido`).** Leem os mesmos dígitos: `290223`, que não existe, sairia do `serial_excel` como 2694-08-07, sem contar falha.
+- **Limites do espaço de milhar.** Com `separador_milhar = "espaco"`, `1 234,567` e `1 234.567` são 1234,567 (o espaço já é o milhar, então o outro separador é o decimal). O espaço estreito (U+202F) só vale entre os grupos: nas pontas ou junto do prefixo o valor falha e é contado.
 
 ### Verificado, sem mudança
 
