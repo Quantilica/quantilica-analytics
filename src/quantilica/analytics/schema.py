@@ -26,17 +26,20 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
     tipo = "date"        # string|int32|int64|float64|decimal(p,s)|date|
                          # timestamp|timestamp_utc|bool|time
     formato = "ymd"      # date: dmy|ymd|aaaamm|mmaaaa|mmm-aaaa|serial_excel|
-                         # ymd_zero|dmy_zero|sas_zero|dmy_mmm2|ddmmaaaa|dmmaaaa|
-                         # dmy2 (two-digit year: needs pivo_ano);
+                         # ymd_zero|dmy_zero|sas_zero|dmy_mmm2|dmy_mmm4|ddmmaaaa|
+                         # dmmaaaa|dmy2|ddmmaa|dmmaa (two-digit year: dmy2, ddmmaa
+                         # and dmmaa need pivo_ano);
                          # timestamp: iso|dmy_hms|sas|dmy_opt_hms|ymd_opt_hms|
                          # sas_opt|dmy_mmm2_opt|dmy_hms_hifen|dmy_opt_hms_hifen|
                          # sas2 (15JAN20:13:45:30, two-digit year: needs pivo_ano).
                          # A list ("formato = [...]") is tried in order: the
                          # first that recognises the text wins; formats
                          # should be mutually exclusive;
-                         # time: hms|hm|hms_ou_hm|hhmm (0730)|hh (13);
+                         # time: hms|hm|hms_ou_hm|hhmm (0730)|hh (13)|
+                         # hora_h (15h00, 13h);
                          # float64: dms_lat|dms_lon (23°32'51"S, degrees,
-                         # minutes and seconds -> decimal degrees)
+                         # minutes and seconds -> decimal degrees) or
+                         # dms_lat_dp|dms_lon_dp (-12:29:43,653: colons)
     sentinelas = ["-"]   # become null (empty text always does)
     verdadeiro = ["S"]   # bool only
     falso = ["N"]
@@ -54,9 +57,13 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
                                # ("R$ 1.234,56", "-R$ 5", "80,0%"); optional in
                                # each value, case-sensitive, blanks between the
                                # literal and the number ignored
+    separador_milhar = "espaco"  # numeric only: a space (or a no-break space)
+                               # between groups of three digits is a thousands
+                               # separator too ("2 154,00"); the rest holds
     pivo_ano = 50        # two-digit year formats (dmy2...): yy below it is 20yy,
                          # from it 19yy (50: 49 is 2049, 50 is 1950). Required by
-                         # dmy2; optional (default 50) for dmy_mmm2/dmy_mmm2_opt
+                         # dmy2/ddmmaa/dmmaa/sas2; optional (default 50) for
+                         # dmy_mmm2/dmy_mmm2_opt
     max_invalid_frac = 0.001
     obrigatoria = false  # true: a source without the column is an error
     descricao = "..."
@@ -166,17 +173,32 @@ DATE_FORMATS = (
     "dmy_zero",
     "sas_zero",
     "dmy_mmm2",
+    "dmy_mmm4",
     "ddmmaaaa",
     "dmmaaaa",
     "dmy2",
+    "ddmmaa",
+    "dmmaa",
 )
-TIME_FORMATS = ("hms", "hm", "hms_ou_hm", "hhmm", "hh")
+TIME_FORMATS = ("hms", "hm", "hms_ou_hm", "hhmm", "hh", "hora_h")
 TEXT_CLEANINGS = ("aparar", "digitos", "alfanumerico")
 CODE_CLEANINGS = ("digitos", "alfanumerico")
 MAX_DIGITS_SIZE = 64
-COORD_FORMATS = ("dms_lat", "dms_lon")  # float64: degrees, minutes and seconds
-PIVOT_FORMATS = ("dmy2", "dmy_mmm2", "dmy_mmm2_opt", "sas2")  # two-digit year
-PIVOT_REQUIRED = ("dmy2", "sas2")  # the others have a default pivot (50)
+# float64: degrees, minutes and seconds (``_dp``: colons instead of the marks)
+COORD_FORMATS = ("dms_lat", "dms_lon", "dms_lat_dp", "dms_lon_dp")
+SPACE_THOUSANDS = "espaco"  # the one value of ``separador_milhar``
+THOUSANDS_SEPARATORS = (SPACE_THOUSANDS,)
+# two-digit year
+PIVOT_FORMATS = (
+    "dmy2",
+    "ddmmaa",
+    "dmmaa",
+    "dmy_mmm2",
+    "dmy_mmm2_opt",
+    "sas2",
+)
+# the others have a default pivot (50)
+PIVOT_REQUIRED = ("dmy2", "ddmmaa", "dmmaa", "sas2")
 TIMESTAMP_FORMATS = (
     "iso",
     "dmy_hms",
@@ -302,7 +324,8 @@ class Field:
             ``time`` column: one name or several, tried in order (the first that
             recognises the text wins; see :func:`formatos_de`). A ``float64``
             column may declare ``"dms_lat"`` or ``"dms_lon"`` (one only): degrees,
-            minutes and seconds read as decimal degrees.
+            minutes and seconds read as decimal degrees; ``"dms_lat_dp"`` and
+            ``"dms_lon_dp"`` read them written with colons (``-12:29:43,653``).
         sentinelas (tuple[str, ...]): Texts that mean null (besides empty).
         verdadeiro (tuple[str, ...]): Texts that mean true (``bool``).
         falso (tuple[str, ...]): Texts that mean false (``bool``).
@@ -335,6 +358,15 @@ class Field:
             literal, or whose rest is not a number, is a cast failure.
         remover_sufixo (tuple[str, ...]): The same for literals that follow the
             number (``("%", "KG")``), with the blanks before it.
+        separador_milhar (str | None): ``"espaco"`` (numeric columns only): a
+            space, a no-break space (U+00A0) or a narrow no-break space (U+202F)
+            between groups of exactly three digits is a thousands separator too:
+            ``2 154,00`` is 2154.00. It adds to the other rules of the column and
+            takes nothing from them (``1.234,56`` stays valid with ``","``);
+            the separator before the decimals follows ``separador_decimal``
+            (``","``, ``"."``; automatic and ``"ambos"`` take either). A group that
+            is not three digits (``2 15``, ``2  154``) is a failure. ``None``
+            (the default): a space inside a number is a failure.
         pivo_ano (int | None): Pivot of a two-digit year, 1 to 99: ``yy`` below it is
             ``20yy`` and from it ``19yy`` (``50``: ``49`` is 2049 and ``50`` is
             1950). A two-digit year is ambiguous, so ``dmy2`` (and the other
@@ -369,6 +401,7 @@ class Field:
     remover_sufixo: tuple[str, ...] = ()
     pivo_ano: int | None = None
     anos: tuple[int, int] | None = None
+    separador_milhar: str | None = None
 
     def __post_init__(self) -> None:
         for key in ("remover_prefixo", "remover_sufixo", "anos"):
@@ -583,7 +616,8 @@ class DataContract:
         is ``decimal(18,2)``), ``formato``, ``sentinelas``, ``verdadeiro``,
         ``falso``, ``separador_decimal``, ``max_invalid_frac`` and ``obrigatoria``,
         plus ``limpeza``, ``tamanho``, ``minimo``, ``remover_prefixo``,
-        ``remover_sufixo`` and ``pivo_ano`` only on the columns that declare them
+        ``remover_sufixo``, ``separador_milhar`` and ``pivo_ano`` only on the columns
+        that declare them
         (the hash of a contract without them does not change).
         ``descricao``, ``unidade`` and ``chave_cruzamento`` are documentation: they
         do not enter, so editing them does not reconvert. The TOML key order does
@@ -629,6 +663,11 @@ class DataContract:
                         if f.remover_sufixo
                         else {}
                     ),
+                    **(
+                        {"separador_milhar": f.separador_milhar}
+                        if f.separador_milhar is not None
+                        else {}
+                    ),
                     **({"pivo_ano": f.pivo_ano} if f.pivo_ano is not None else {}),
                     **({"anos": list(f.anos)} if f.anos is not None else {}),
                 }
@@ -666,6 +705,7 @@ class DataContract:
                 ("minimo", f.minimo),
                 ("remover_prefixo", list(f.remover_prefixo) or None),
                 ("remover_sufixo", list(f.remover_sufixo) or None),
+                ("separador_milhar", f.separador_milhar),
                 ("pivo_ano", f.pivo_ano),
                 ("anos", list(f.anos) if f.anos is not None else None),
                 ("max_invalid_frac", f.max_invalid_frac),
@@ -810,6 +850,7 @@ _COLUMN_KEYS = {
     "minimo",
     "remover_prefixo",
     "remover_sufixo",
+    "separador_milhar",
     "pivo_ano",
     "anos",
     "max_invalid_frac",
@@ -872,6 +913,11 @@ def _field_problems(f: Field) -> list[str]:
                 f"formato {fmts[0]} não combina com remover_prefixo/remover_sufixo: "
                 "o hemisfério e as marcas já fazem parte da coordenada"
             )
+        elif f.separador_milhar is not None:
+            problems.append(
+                f"formato {fmts[0]} não combina com separador_milhar: a coordenada "
+                "não tem separador de milhar"
+            )
     elif f.formato is not None:
         problems.append(
             "formato só vale para date, timestamp, time e float64 "
@@ -897,6 +943,18 @@ def _field_problems(f: Field) -> list[str]:
             'separador_decimal = "ambos" só vale para float64 e decimal(p,s), '
             "não para inteiros"
         )
+    if f.separador_milhar is not None:
+        if f.separador_milhar not in THOUSANDS_SEPARATORS:
+            problems.append(
+                "separador_milhar deve ser "
+                f"{' ou '.join(map(repr, THOUSANDS_SEPARATORS))} "
+                f"(veio {f.separador_milhar!r})"
+            )
+        elif not numeric:
+            problems.append(
+                "separador_milhar só vale para tipos numéricos "
+                "(int32, int64, float64, decimal)"
+            )
     if f.limpeza is not None and f.limpeza not in TEXT_CLEANINGS:
         problems.append(f"limpeza deve ser {' ou '.join(map(repr, TEXT_CLEANINGS))}")
     elif f.limpeza is not None and tipo != "string":
@@ -1000,6 +1058,7 @@ def _contract_from_mapping(data: dict[str, Any]) -> DataContract:
                 remover_sufixo=_text_list(
                     col.get("remover_sufixo", []), where, "remover_sufixo"
                 ),
+                separador_milhar=col.get("separador_milhar"),
                 pivo_ano=col.get("pivo_ano"),
                 anos=col.get("anos"),
                 unidade=col.get("unidade"),

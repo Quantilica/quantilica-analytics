@@ -45,20 +45,22 @@ never a guess):
   (``2024-12-31``, ``2024/12/31``, ``20241231``), ``aaaamm`` (``202412``,
   ``2024-12``, ``2024/12``, ``2024.12``, day 1), ``mmaaaa`` (``12/2024``,
   ``12-2024``, ``12.2024``: two-digit month 01-12, four-digit year, day 1;
-  ``12/24`` is a failure), ``ymd_zero`` (``2024-12-31``, ``2024-12-31T00:00:00``,
-  ``2024-12-31 00:00:00.000``) and ``dmy_zero`` (``31/12/2024``, ``31/12/2024
-  00:00:00``): a date that may carry a time only when hour, minute and second are
-  all zero (a fraction of zeros is fine, and so is a bare final point:
-  ``2020-01-01 00:00:00.``, ``01/02/2020 00:00:00.``) and, after the time, ``Z`` or
-  an offset (``2019-01-31T00:00:00Z``, ``2024-05-01T00:00:00-03:00``): the date is
-  the local part as written, never converted; any other time is a failure, never
-  truncated, ``sas_zero`` (SAS ``DATE9`` and ``DATETIME`` with a zero time:
-  ``15JAN2020``, ``15JAN2020:00:00:00``; three-letter month in Portuguese or
+  ``7/2024`` and ``12/24`` are failures), ``ymd_zero`` (``2024-12-31``,
+  ``2024-12-31T00:00:00``, ``2024-12-31 00:00:00.000``) and ``dmy_zero``
+  (``31/12/2024``, ``31/12/2024 00:00:00``): a date that may carry a time only when
+  hour, minute and second are all zero (a fraction of zeros is fine, and so is a bare
+  final point: ``2020-01-01 00:00:00.``, ``01/02/2020 00:00:00.``) and, after the
+  time, ``Z`` or an offset (``2019-01-31T00:00:00Z``, ``2024-05-01T00:00:00-03:00``):
+  the date is the local part as written, never converted; any other time is a
+  failure, never truncated, ``sas_zero`` (SAS ``DATE9`` and ``DATETIME`` with a zero
+  time: ``15JAN2020``, ``15JAN2020:00:00:00``; three-letter month in Portuguese or
   English, any case: ``MAI``/``MAY``, ``SET``/``SEP``...; any other time is a
   failure), ``dmy_mmm2`` (``01/mar/12``, ``01-mar-12``: two-digit year with pivot
   50, so 00-49 is 2000-2049 and 50-99 is 1950-1999, unless the column declares
-  another ``pivo_ano``; a four-digit year is a failure, use ``dmy`` or
-  ``mmm-aaaa``),
+  another ``pivo_ano``; a four-digit year is a failure, use ``dmy_mmm4``, ``dmy`` or
+  ``mmm-aaaa``), ``dmy_mmm4`` (``14-Dez-2007``, ``14/dez/2007``, ``5-jul-2010``: the
+  same month words, any case, in Portuguese or English, but a four-digit year; a
+  column that mixes both says ``formato = ["dmy_mmm4", "dmy_mmm2"]``),
   ``ddmmaaaa`` (``31122021``: exactly eight digits, day, month and four-digit year,
   no separator; the day and the month are validated, ``31022021`` is a failure)
   and ``dmmaaaa`` (``1122021``: exactly seven digits, the same date with the
@@ -66,7 +68,16 @@ never a guess):
   only a year in 19xx or 20xx, so it never overlaps ``ddmmaaaa`` and a ``ddmmaaaa``
   cut short (``3112202``) is a failure, not 03/11/2202: a seven-digit value is a
   failure for ``ddmmaaaa`` alone, say ``formato = ["ddmmaaaa", "dmmaaaa"]`` to
-  repair it),
+  repair it), ``ddmmaa`` (``211226``: exactly six digits, day, month and a two-digit
+  year; the column must declare ``pivo_ano``, below it the year is 20aa and from it
+  19aa, so ``211226`` is 2026-12-21 with a pivot above 26; day and month are
+  validated; the five-digit ``10405`` is a failure, never a guess: the zero that was
+  lost may be the day's (01/04/05) or the month's (10/4/05)) and ``dmmaa``
+  (``10405``: exactly five digits, a one-digit day, a two-digit month and a two-digit
+  year, so it reads ``10405`` as 01/04/05; **opt-in**, with the same ``pivo_ano``: say
+  ``formato = ["ddmmaa", "dmmaa"]`` only for a column in which the zero that was lost
+  is known to be the day's, as a spreadsheet loses it; a month that cannot be read
+  that way (``25705``) is a failure),
   ``dmy2`` (``31/12/21``, ``31-12-21``, ``31.12.21``: two-digit year, so the
   column must declare ``pivo_ano``: the year below it is 20aa and from it 19aa,
   with ``pivo_ano = 50`` ``49`` is 2049 and ``50`` is 1950; a four-digit year is a
@@ -113,14 +124,26 @@ never a guess):
   are numbers, ``1,000`` is 1.0 and ``1.234`` is 1.234, while ``1.234,56``,
   ``1,234.56``, ``1,2,3`` and ``1.2.3`` are failures. A lone
   ``1.234`` is read as 1.234 and a lone ``1,234`` as 1.234: say
-  ``separador_decimal`` in the contract when the column is ambiguous. Integer
+  ``separador_decimal`` in the contract when the column is ambiguous. A point as the
+  decimal separator and the comma as the thousands separator (``2,963.26``) is read
+  in the automatic mode and with ``separador_decimal = "."``; ``1,175,70`` is a
+  failure in both. ``separador_milhar = "espaco"`` adds a space, a no-break space
+  (U+00A0) or a narrow no-break space (U+202F) between groups of exactly three digits
+  as a thousands separator (``2 154,00`` is 2154.00, ``1 234 567`` is 1234567), for
+  every numeric type; the decimals follow ``separador_decimal`` (``","``: a comma,
+  ``"."``: a point, none or ``"ambos"``: either); it takes nothing from the other
+  rules of the column (``1.008,00`` stays valid) and nothing else is thousands in the
+  grouped number (``1 234.567,8``, ``2  154`` and ``2 15`` are failures). Integer
   columns read ``1.234`` as 1234 and accept ``12,0``. ``decimal(p,s)`` refuses
   more fractional digits than ``s`` (nothing is rounded silently).
 * ``time`` (time of day, ``time64[us]`` in the Parquet, DuckDB ``TIME``): ``hms``
   (``13:45:30``, ``9:05:00.5``: fraction up to 6 digits), ``hm`` (``13:45``) and
   ``hms_ou_hm`` (either), ``hhmm`` (``0730``, ``1945``: exactly four digits, no
   separator; ``730`` with the zero lost and ``2400`` are failures) and ``hh``
-  (``13``: exactly two digits, the hour on the dot, ``13:00:00``); hour up to 23
+  (``13``: exactly two digits, the hour on the dot, ``13:00:00``) and ``hora_h``
+  (``15h00``, ``7h30``, ``13h``: one or two digits of hour, an ``h`` in any case and
+  exactly two digits of minute, or no minute at all for the hour on the dot; ``15h5``,
+  ``15h00min`` and ``15 h 00`` are failures); hour up to 23
   (``24:00:00`` is a failure), minute and second up to 59. A list of formats works as
   for dates.
 * ``float64`` with ``formato = "dms_lat"`` or ``"dms_lon"``: a coordinate written in
@@ -139,7 +162,14 @@ never a guess):
   (``dms_lat``) or +-180 (``dms_lon``) degrees (a column that arrives as a number,
   from a spreadsheet, holds decimal degrees and skips the text grammar, but not this
   limit: ``233251.0`` or ``500.0`` is a failure). ``separador_decimal`` and
-  ``remover_prefixo``/``remover_sufixo`` do not combine with it. The value is not
+  ``remover_prefixo``/``remover_sufixo`` do not combine with it. ``dms_lat_dp`` and
+  ``dms_lon_dp`` read the same coordinate written with colons and no marks
+  (``-12:29:43,653``, ``+00:21:46,990``, ``12:29:43S``): colons between the three
+  parts, the seconds with a point or a comma, the hemisphere a sign **or** a letter
+  (exactly one of the two; ``12:29:43`` alone is a failure), minutes and seconds
+  below 60, within +-90 or +-180 degrees; a coordinate with marks or blanks is a
+  failure for the ``_dp`` formats and one with colons is a failure for ``dms_lat`` and
+  ``dms_lon``. The value is not
   rounded: ``(deg * 3600 + min * 60 + sec) / 3600``, one division of an exact sum of
   seconds (``23°32'51"S`` is exactly -23.5475), in this order, in both engines.
 * ``bool``: the values of ``verdadeiro``/``falso`` (case-insensitive).
@@ -160,6 +190,7 @@ import polars as pl
 from quantilica.analytics.lake_nomes import RESERVADOS, normalizar_nome
 from quantilica.analytics.schema import (
     CODE_CLEANINGS,
+    SPACE_THOUSANDS,
     DataContract,
     Field,
     fold_name,
@@ -418,7 +449,7 @@ def match_columns(
 
 # --- shared rules ------------------------------------------------------------------
 
-_Op = tuple[str, str, str]  # ("lit" | "rx", old/pattern, new)
+_Op = tuple[str, str, str]  # ("lit" | "rx" | "rxg", old/pattern, new)
 # (regex, operations applied to the text); ``None`` operations mean "fail".
 _Rules = list[tuple[str, tuple[_Op, ...] | None]]
 
@@ -443,6 +474,11 @@ AMBIGUOUS_HINT = (
     "valores como 1,000 ou 15.000 são ambíguos (milhar ou decimal): declare "
     "separador_decimal na coluna"
 )
+# ``separador_milhar = "espaco"``: a space, a no-break space or a narrow no-break space
+# between groups of three digits (``2 154,00``), dropped wherever it stands (the
+# validity regexes only let it stand between such groups).
+_SP = "[ \u00a0\u202f]"
+_DROP_SPACE = ("rxg", _SP, "")
 _DROP_DOT = ("lit", ".", "")
 _DROP_COMMA = ("lit", ",", "")
 _COMMA_TO_DOT = ("lit", ",", ".")
@@ -453,9 +489,21 @@ _RX_LEAD_COMMA = rf"^{_SIGN},[0-9]+$"
 _RX_COMMA_EXP = rf"^{_SIGN}([0-9]+(,[0-9]+)?|,[0-9]+)[eE][+-]?[0-9]+$"
 
 
-def _number_rules(sep: str | None, *, exponent: bool) -> _Rules:
+def _space_rules(sep: str | None) -> _Rules:
+    """``2 154``, ``2 154,00``: groups of three digits apart by a space.
+
+    The decimals follow the separator of the column (either, if it declares none or
+    ``"ambos"``); nothing else is thousands here, so ``1 234.567,8`` is a failure.
+    """
+    frac = {",": ",[0-9]+", ".": r"\.[0-9]+"}.get(sep or "", r"[.,][0-9]+")
+    rx = rf"^{_SIGN}{_LEAD}({_SP}[0-9]{{3}})+({frac})?$"
+    return [(rx, (_DROP_SPACE, _COMMA_TO_DOT))]
+
+
+def _number_rules(sep: str | None, *, exponent: bool, milhar: bool = False) -> _Rules:
     """Normalisation of a decimal number to ``[+-]digits[.digits]``."""
     plain = _RX_DE if exponent else _RX_D
+    spaced = _space_rules(sep) if milhar else []
     comma: _Rules = [
         (_RX_A, (_DROP_DOT, _COMMA_TO_DOT)),
         (_RX_LEAD_COMMA, (_COMMA_TO_DOT,)),
@@ -467,18 +515,25 @@ def _number_rules(sep: str | None, *, exponent: bool) -> _Rules:
         # Explicit choice of the contract: one separator, comma or point, and never a
         # thousands separator (``1,000`` is 1.0, ``1.234`` is 1.234).
         return [
+            *spaced,
             (rf"^{_SIGN}([0-9]+)?,[0-9]+$", (_COMMA_TO_DOT,)),
             *([(_RX_COMMA_EXP, (_COMMA_TO_DOT,))] if exponent else []),
             (plain, ()),
         ]
     if sep == ",":
         thousands = rf"^{_SIGN}{_LEAD}(\.[0-9]{{3}})+$"
-        return [*comma, (thousands, (_DROP_DOT,)), (rf"^{_SIGN}[0-9]+$", ())]
+        return [
+            *spaced,
+            *comma,
+            (thousands, (_DROP_DOT,)),
+            (rf"^{_SIGN}[0-9]+$", ()),
+        ]
     if sep == ".":
         thousands = rf"^{_SIGN}{_LEAD}(,[0-9]{{3}})+$"
-        return [*dot, (thousands, (_DROP_COMMA,)), (plain, ())]
+        return [*spaced, *dot, (thousands, (_DROP_COMMA,)), (plain, ())]
     return [
         (_RX_AMBIGUOUS, None),
+        *spaced,
         *comma,
         *dot,
         (_RX_C1, (_DROP_DOT,)),
@@ -487,7 +542,7 @@ def _number_rules(sep: str | None, *, exponent: bool) -> _Rules:
     ]
 
 
-def _integer_rules(sep: str | None) -> _Rules:
+def _integer_rules(sep: str | None, *, milhar: bool = False) -> _Rules:
     """Normalisation of an integer to ``[+-]digits``."""
     rules: _Rules = []
     if sep is None:
@@ -502,14 +557,24 @@ def _integer_rules(sep: str | None) -> _Rules:
     if sep in (None, "."):
         rules.append((rf"^{_SIGN}{_LEAD}(,[0-9]{{3}})+$", (_DROP_COMMA,)))
         rules.append((rf"^{_SIGN}[0-9]+\.0{zeros}$", (("rx", r"\.0+$", ""),)))
+    if milhar:
+        grouped = rf"^{_SIGN}{_LEAD}({_SP}[0-9]{{3}})+"
+        rules.append((grouped + "$", (_DROP_SPACE,)))
+        if sep in (None, ","):
+            zero = (("rx", ",0+$", ""),)
+            rules.append((grouped + f",0{zeros}$", (_DROP_SPACE, *zero)))
+        if sep in (None, "."):
+            zero = (("rx", r"\.0+$", ""),)
+            rules.append((grouped + rf"\.0{zeros}$", (_DROP_SPACE, *zero)))
     return rules
 
 
 def _rules_for(f: Field) -> _Rules:
     tipo = f.tipo or ""
+    milhar = f.separador_milhar == SPACE_THOUSANDS
     if tipo in ("int32", "int64"):
-        return _integer_rules(f.separador_decimal)
-    return _number_rules(f.separador_decimal, exponent=tipo == "float64")
+        return _integer_rules(f.separador_decimal, milhar=milhar)
+    return _number_rules(f.separador_decimal, exponent=tipo == "float64", milhar=milhar)
 
 
 _EXP_MAX = 60  # larger exponents never fit a decimal(p<=38,s): failure
@@ -599,10 +664,22 @@ _DATE_RX["dmy2"] = (
     r"^([0-9]{1,2})[/.-]([0-9]{1,2})[/.-]([0-9]{2})$",
     (3, 2, 1),
 )
+# ``14-Dez-2007``, ``14/dez/2007``: the same month words, the year has four digits.
+_DATE_RX["dmy_mmm4"] = (
+    rf"(?i)^([0-9]{{1,2}})[/-]({_SAS_MONTHS})[/-]({_YEAR})$",
+    (3, 2, 1),
+)
+# ``211226``: exactly six digits, day, month and a two-digit year (the pivot is the
+# column's). The five-digit ``10405`` is not this format: the zero that was lost could
+# be the day's (01/04/05) or the month's (10/4/05), so it is a failure.
+_DATE_RX["ddmmaa"] = (r"^([0-9]{2})([0-9]{2})([0-9]{2})$", (3, 2, 1))
+# ``10405``: the ``ddmmaa`` that lost the zero of a one-digit day (01/04/05). Opt-in
+# (``formato = ["ddmmaa", "dmmaa"]``), for a column known to have lost that zero.
+_DATE_RX["dmmaa"] = (r"^([0-9])([0-9]{2})([0-9]{2})$", (3, 2, 1))
 _YEAR_PIVOT = "50"  # default pivot of the formats that never asked for one
 # Formats whose year has two digits (the pivot decides the century), for dates and
 # for instants.
-_YEAR2_DATE = ("dmy_mmm2", "dmy2")
+_YEAR2_DATE = ("dmy_mmm2", "dmy2", "ddmmaa", "dmmaa")
 _YEAR2_TS = ("dmy_mmm2_opt", "sas2")
 
 
@@ -699,6 +776,9 @@ _TIME_RX = {
     # (``13``, the hour on the dot); a lost leading zero (``730``) is a failure
     "hhmm": r"^([01][0-9]|2[0-3])([0-5][0-9])$",
     "hh": r"^([01][0-9]|2[0-3])$",
+    # ``15h00``, ``7h30`` (one or two digits of hour, ``h`` in any case, exactly two
+    # of minute) and ``13h`` (the hour on the dot); ``7h5`` and ``15h`` + ``60`` fail
+    "hora_h": r"(?i)^([01]?[0-9]|2[0-3])h(?:([0-5][0-9]))?$",
 }
 
 
@@ -711,6 +791,11 @@ _SEC_MARK = "(?:\"|″|”|''|′′|’’)"
 _DMS_NEGATIVE = ("S", "W", "O")  # south, west (``O``: oeste)
 _DMS_LETTERS = {"dms_lat": "NS", "dms_lon": "EWLO"}
 _DMS_LIMIT = {"dms_lat": 90.0, "dms_lon": 180.0}
+# ``dms_lat_dp`` / ``dms_lon_dp``: the same coordinate with colons (``-12:29:43,653``)
+_DMS_COLONS = "_dp"
+for _fmt in ("dms_lat", "dms_lon"):
+    _DMS_LETTERS[_fmt + _DMS_COLONS] = _DMS_LETTERS[_fmt]
+    _DMS_LIMIT[_fmt + _DMS_COLONS] = _DMS_LIMIT[_fmt]
 
 
 def _dms_rx(fmt: str) -> str:
@@ -721,15 +806,29 @@ def _dms_rx(fmt: str) -> str:
     fraction with a point or a comma), 6 and 7 hemisphere letter after the seconds
     (6: ``51"S``, 7: ``51S"``). Degrees and minutes need their mark or a blank, so
     the compact ``233251`` is never read; the quote of the seconds is optional and
-    comes before or after the letter, never both.
+    comes before or after the letter, never both. The ``_dp`` formats have colons
+    instead (see :func:`_dms_after_groups`).
     """
     letter = f"([{_DMS_LETTERS[fmt]}])"
+    if fmt.endswith(_DMS_COLONS):
+        # ``-12:29:43,653``: colons between the three parts, no marks, so the letter of
+        # the hemisphere can only come before the degrees or after the seconds
+        # (group 6); there is no group 7. Sign or letter, exactly one of the two.
+        return (
+            rf"(?i)^([+-])?{_BL}*{letter}?{_BL}*([0-9]{{1,3}}):([0-9]{{1,2}}):"
+            rf"([0-9]{{1,2}}(?:[.,][0-9]{{1,9}})?){_BL}*{letter}?{_BL}*$"
+        )
     return (
         rf"(?i)^([+-])?{_BL}*{letter}?{_BL}*([0-9]{{1,3}})(?:{_DEG_MARK}{_BL}*|{_BL}+)"
         rf"([0-9]{{1,2}})(?:{_MIN_MARK}{_BL}*|{_BL}+)([0-9]{{1,2}}(?:[.,][0-9]{{1,9}})?)"
         rf"(?:{_BL}*{_SEC_MARK}{_BL}*{letter}?|{_BL}*{letter}{_BL}*(?:{_SEC_MARK})?)?"
         rf"{_BL}*$"
     )
+
+
+def _dms_after_groups(fmt: str) -> tuple[int, ...]:
+    """The groups of :func:`_dms_rx` that hold the letter after the seconds."""
+    return (6,) if fmt.endswith(_DMS_COLONS) else (6, 7)
 
 
 def _time_formats(fmt: str) -> list[str]:
@@ -742,7 +841,8 @@ def _ts_time_x(fmt: str) -> str:
     return _TS_TIME_X_SAS if fmt in ("sas", "sas2", "sas_opt") else _TS_TIME_X
 
 
-_WORD_MONTH = ("mmm-aaaa", "sas_zero", "dmy_mmm2")  # formats whose month is a word
+# formats whose month is a word
+_WORD_MONTH = ("mmm-aaaa", "sas_zero", "dmy_mmm2", "dmy_mmm4")
 
 
 def _date_formats(fmt: str) -> list[str]:
@@ -839,6 +939,8 @@ def _sql_rules(c: str, rules: _Rules) -> str:
         for kind, old, new in ops:
             if kind == "lit":
                 expr = f"replace({expr}, {_q(old)}, {_q(new)})"
+            elif kind == "rxg":  # every occurrence, not only the first
+                expr = f"regexp_replace({expr}, {_q(old)}, {_q(new)}, 'g')"
             else:
                 expr = f"regexp_replace({expr}, {_q(old)}, {_q(new)})"
         whens.append(f"WHEN regexp_matches({c}, {_q(rx)}) THEN {expr}")
@@ -962,6 +1064,11 @@ def _sql_time(f: Field, c: str) -> str:
                 )
             elif name == "hh":
                 text = f"{g(1)} || ':00:00.000000'"
+            elif name == "hora_h":
+                text = (
+                    f"lpad({g(1)}, 2, '0') || ':' || COALESCE(NULLIF({g(2)}, ''), "
+                    "'00') || ':00.000000'"
+                )
             else:  # hm, hhmm
                 text = f"lpad({g(1)}, 2, '0') || ':' || {g(2)} || ':00.000000'"
             whens.append(
@@ -978,10 +1085,13 @@ def _sql_dms(f: Field, c: str) -> str:
     def g(n: int) -> str:
         return f"regexp_extract({c}, {_q(rx)}, {n})"
 
-    letter = f"upper(COALESCE(NULLIF({g(2)}, ''), NULLIF({g(6)}, ''), {g(7)}))"
+    after = _dms_after_groups(fmt)
+    letters = [f"NULLIF({g(n)}, '')" for n in (2, *after[:-1])] + [g(after[-1])]
+    letter = f"upper(COALESCE({', '.join(letters)}))"
+    after_text = " || ".join(g(n) for n in after)
     marks = (  # exactly one of: sign, letter before, letter after
         f"(CASE WHEN {g(1)} <> '' THEN 1 ELSE 0 END + CASE WHEN {g(2)} <> '' THEN 1 "
-        f"ELSE 0 END + CASE WHEN {g(6)} || {g(7)} <> '' THEN 1 ELSE 0 END)"
+        f"ELSE 0 END + CASE WHEN {after_text} <> '' THEN 1 ELSE 0 END)"
     )
     mins = f"TRY_CAST({g(4)} AS DOUBLE)"
     secs = f"TRY_CAST(replace({g(5)}, ',', '.') AS DOUBLE)"
@@ -1161,6 +1271,8 @@ def _pl_norm(f: Field, c: pl.Expr) -> pl.Expr:
     ops = _UNIFIED_OPS.get(key)
     if ops is None or any(o is None for _, o in rules):
         return _pl_rules(c, rules)
+    if f.separador_milhar == SPACE_THOUSANDS:
+        ops = (*ops, _DROP_SPACE)
     out = c
     for kind, old, new in ops:
         out = out.str.replace_all(old, new, literal=kind == "lit")
@@ -1317,6 +1429,11 @@ def _pl_time(f: Field, c: pl.Expr) -> pl.Expr:
                 )
             elif name == "hh":
                 text = pl.concat_str([g(1), pl.lit(":00:00.000000")])
+            elif name == "hora_h":
+                minutes = pl.when(g(2) == "").then(pl.lit("00")).otherwise(g(2))
+                text = pl.concat_str(
+                    [g(1).str.zfill(2), pl.lit(":"), minutes, pl.lit(":00.000000")]
+                )
             else:  # hm, hhmm
                 text = pl.concat_str(
                     [g(1).str.zfill(2), pl.lit(":"), g(2), pl.lit(":00.000000")]
@@ -1347,11 +1464,12 @@ def _pl_dms(f: Field, c: pl.Expr) -> pl.Expr:
 
     # ``coalesce`` is the first letter that took part (before the degrees, or
     # after the seconds with or without the quote), as the SQL twin.
-    letter = pl.coalesce(g(2), g(6), g(7)).str.to_uppercase()
+    after = [g(n) for n in _dms_after_groups(fmt)]
+    letter = pl.coalesce(g(2), *after).str.to_uppercase()
     marks = (
         g(1).is_not_null().cast(pl.Int8)
         + g(2).is_not_null().cast(pl.Int8)
-        + (g(6).is_not_null() | g(7).is_not_null()).cast(pl.Int8)
+        + pl.any_horizontal(*(a.is_not_null() for a in after)).cast(pl.Int8)
     )
     mins = g(4).cast(pl.Float64, strict=False)
     secs = g(5).str.replace(",", ".", literal=True).cast(pl.Float64, strict=False)

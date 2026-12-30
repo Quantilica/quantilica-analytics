@@ -5,6 +5,29 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Unreleased]
+
+### Adicionado
+
+Formatos que deixavam colunas como texto, agora lidos pelos dois motores (DuckDB e Polars, mesmo resultado). Um contrato que não os declara lê exatamente o que lia antes: o `sha256`, o TOML e o dado de cada formato antigo não mudam (corpus de referência em `tests/lake_dourado_formatos/anteriores.json`). Nada é reinterpretado em silêncio: o valor fora do formato vira nulo, conta em `quantilica.cast_nulls` e entra no limite `max_invalid_frac` da coluna.
+
+- **`dmy_mmm4` (data): `14-Dez-2007`, `14/dez/2007`, `5-jul-2010`.** Dia de um ou dois dígitos, mês de três letras em português ou inglês (qualquer caixa), separador `-` ou `/` e ano de quatro dígitos. É o irmão de ano longo do `dmy_mmm2` (que segue recusando o ano de quatro dígitos): a coluna que mistura `14-Dez-2007` e `14-dez-07` declara `formato = ["dmy_mmm4", "dmy_mmm2"]`.
+- **`ddmmaa` (data): `211226`.** Exatamente seis dígitos, dia, mês e ano de dois dígitos; **exige `pivo_ano`** na coluna (o ano abaixo dele é 20aa, a partir dele 19aa). Dia e mês são validados (`290223` falha). **Cinco dígitos (`10405`) são recusados**: o zero perdido pode ser o do dia (01/04/05) ou o do mês (10/4/05), e adivinhar escolheria uma data errada em silêncio.
+- **`dmmaa` (data), opt-in: `10405` é 01/04/05.** Exatamente cinco dígitos, dia de um dígito, mês e ano de dois; também exige `pivo_ano`. É o par do `dmmaaaa` para a coluna em que se sabe que o zero perdido é o do dia (planilha que gravou o número); declare-o só depois de conferir que nenhum valor da coluna só cabe na outra leitura (`formato = ["ddmmaa", "dmmaa"]`). Um mês que não existe nessa leitura (`25705`) falha.
+- **`separador_milhar = "espaco"` (colunas numéricas): `2 154,00`.** Espaço, espaço não separável (U+00A0) ou espaço não separável estreito (U+202F) entre grupos de exatamente três dígitos também é separador de milhar, em `int32`, `int64`, `float64` e `decimal(p,s)`. As casas decimais seguem o `separador_decimal` da coluna (`","`, `"."`; sem declarar ou `"ambos"`, qualquer um). Soma-se às regras da coluna e não tira nenhuma (`1.008,00` segue valendo); grupo que não tem três dígitos (`2 15`, `2  154`), mistura de ponto e espaço (`1 234.567,8`) e inteiro sem o grupo inicial de 1 a 3 dígitos (`1234 567`) falham. Só entra no `sha256` e no TOML da coluna que o declara.
+- **`dms_lat_dp` e `dms_lon_dp` (`float64`): `-12:29:43,653`.** Graus, minutos e segundos com dois-pontos, sem marcas, lidos como graus decimais (WGS84) pela mesma conta dos `dms_lat`/`dms_lon`. Os segundos aceitam vírgula ou ponto; o hemisfério é o sinal **ou** a letra (`12:29:43S`), exatamente um dos dois, e `12:29:43` sozinho falha; minutos e segundos abaixo de 60 e valor dentro de ±90 (±180). O `dms_lat`/`dms_lon` segue sem aceitar dois-pontos e o `_dp` segue sem aceitar marcas ou espaços: são formatos distintos para que nenhum contrato existente mude de resultado.
+- **`hora_h` (hora do dia): `15h00`, `7h30`, `13h`.** Uma ou duas casas de hora, `h` em qualquer caixa e dois dígitos de minuto, ou só a hora cheia (`13h`). `24h`, `23h60`, `15h5`, `15h00min` e `15 h 00` falham.
+- **`Field.separador_milhar`** (chave `separador_milhar` do TOML), `schema.THOUSANDS_SEPARATORS` e `schema.SPACE_THOUSANDS`.
+
+### Alterado
+
+- **A definição do contrato valida os formatos novos na carga (`ContratoInvalido`):** nome de formato desconhecido (a mensagem lista os que existem), `ddmmaa`/`dmmaa` sem `pivo_ano`, `pivo_ano` com formato de ano de quatro dígitos, `dmy_mmm4`/`ddmmaa`/`dmmaa` em coluna que não é `date`, `hora_h` fora de `time`, `dms_*_dp` junto de `separador_decimal`, `remover_prefixo`/`remover_sufixo` ou `separador_milhar`, e `separador_milhar` em coluna não numérica ou com valor que não seja `"espaco"`.
+
+### Verificado, sem mudança
+
+- **`mmaaaa` já lê `MM/AAAA`** (`07/2021`, também `07-2021` e `07.2021`; mês de dois dígitos e ano de quatro): as 9.252 linhas de `tesouro-direto/estoque-do-tesouro-direto.mes_estoque` do lake convertem. O texto do contrato desse fetcher, que diz que o motor não lê, está desatualizado.
+- **Vírgula como milhar e ponto como decimal (`2,963.26`) já era lido**, no modo automático e com `separador_decimal = "."`; `1,175,70`, `1,17,570` e `2,96.326` falham. Ganhou teste de tabela. A coluna que mistura `2.706,10`, `2,963.26` e `2 154,00` fica no modo automático com `separador_milhar = "espaco"`.
+
 ## [0.27.1] - 2026-12-29
 
 ### Alterado
