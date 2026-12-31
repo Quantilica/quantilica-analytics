@@ -122,8 +122,10 @@ class _Ambiente:
         caminho = self.raw / nome
         with zipfile.ZipFile(caminho, "w") as zf:
             for arc, conteudo in membros.items():
-                # Data fixa: o sha256 do arquivo entra no rodapé e no dourado.
-                zf.writestr(zipfile.ZipInfo(arc, (2020, 1, 1, 0, 0, 0)), conteudo)
+                # Data e sistema fixos: o sha256 entra no rodapé e no dourado.
+                info = zipfile.ZipInfo(arc, (2020, 1, 1, 0, 0, 0))
+                info.create_system = 3  # o do Unix, também no Windows
+                zf.writestr(info, conteudo)
         return caminho
 
     def escritor(

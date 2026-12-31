@@ -1221,6 +1221,9 @@ def test_diretorio_sem_mudanca_nao_e_listado_de_novo(
     monkeypatch.setattr(lake, "_ORIGIN_RACY_NS", 0)
     raw = _raw(tmp_path)
     _write_declared(_writer(tmp_path), raw, (2020, 2021, 2022), _decl(2020, 2021, 2022))
+    # O relógio do Windows anda em passos de ~16 ms: uma pasta mudada no mesmo passo
+    # da consulta é listada de novo, de propósito.
+    time.sleep(0.1)
     writer = _writer(tmp_path)
     listed: list[str] = []
     real = lake._list_origin_dir
