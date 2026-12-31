@@ -151,7 +151,7 @@ def test_contrato_python_continua_valendo() -> None:
         ('nome = "x"\ntipo = "inteiro"', "não permitido"),
         ('nome = "x"\ntipo = "decimal(40,2)"', "precisão"),
         ('nome = "x"\ntipo = "date"', "exige formato"),
-        ('nome = "x"\ntipo = "date"\nformato = "mdy"', "exige formato"),
+        ('nome = "x"\ntipo = "date"\nformato = "mdy_inexistente"', "exige formato"),
         ('nome = "x"\ntipo = "timestamp"', "exige formato"),
         ('nome = "x"\ntipo = "int32"\nformato = "dmy"', "formato só vale"),
         ('nome = "x"\ntipo = "bool"', "exige verdadeiro e falso"),

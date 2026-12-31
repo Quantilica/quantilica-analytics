@@ -40,6 +40,7 @@ NOMES = [
     "META_CONVERTED_AT",
     "META_CONVERTER_REVISION",
     "META_FILE_KEY",
+    "META_GENERATED_FROM",
     "META_LAYOUT",
     "META_MEMBERS",
     "META_MEMBER_COLUMNS",
@@ -316,6 +317,7 @@ TIPOS = {
     "META_CONVERTED_AT": "str",
     "META_CONVERTER_REVISION": "str",
     "META_FILE_KEY": "str",
+    "META_GENERATED_FROM": "str",
     "META_LAYOUT": "str",
     "META_MEMBERS": "str",
     "META_MEMBER_COLUMNS": "str",
@@ -894,6 +896,7 @@ CONSTANTES = {
     "META_CONVERTED_AT": ("str", "'quantilica.converted_at'"),
     "META_CONVERTER_REVISION": ("str", "'quantilica.converter_revision'"),
     "META_FILE_KEY": ("str", "'quantilica.file_key'"),
+    "META_GENERATED_FROM": ("str", "'quantilica.generated_from'"),
     "META_LAYOUT": ("str", "'quantilica.lake.layout_version'"),
     "META_MEMBERS": ("str", "'quantilica.members'"),
     "META_MEMBER_COLUMNS": ("str", "'quantilica.member_columns'"),
@@ -1236,7 +1239,7 @@ METODOS = {
             "'DataContract | None', converter: 'str', "
             "partitions: 'dict[str, Any] | None' = "
             "None, origin_outputs: 'Collection[str] | "
-            "None' = None) -> 'LakeWriteResult'",
+            "None' = None, generated_from: 'str | None' = None) -> 'LakeWriteResult'",
         ),
         "_projected_columns": (
             "staticmethod",
@@ -1469,7 +1472,7 @@ METODOS = {
             "contract: 'DataContract | None' = None, "
             "converter: 'str' = 'quantilica-analytics', "
             "origin_outputs: 'Collection[str] | None' = "
-            "None) -> 'LakeWriteResult'",
+            "None, generated_from: 'str | None' = None) -> 'LakeWriteResult'",
         ),
     },
     "SpecLakeConverter": {

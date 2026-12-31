@@ -206,6 +206,7 @@ from quantilica.analytics.lake_modelo import (
     META_CONVERTER_REVISION as META_CONVERTER_REVISION,
 )
 from quantilica.analytics.lake_modelo import META_FILE_KEY as META_FILE_KEY
+from quantilica.analytics.lake_modelo import META_GENERATED_FROM as META_GENERATED_FROM
 from quantilica.analytics.lake_modelo import META_LAYOUT as META_LAYOUT
 from quantilica.analytics.lake_modelo import META_MEMBER_COLUMNS as META_MEMBER_COLUMNS
 from quantilica.analytics.lake_modelo import META_MEMBER_PERIOD as META_MEMBER_PERIOD
