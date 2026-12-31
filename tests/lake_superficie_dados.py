@@ -1,4 +1,6 @@
 # gerado a partir de quantilica.analytics.lake antes da divisão
+import errno
+
 NOMES = [
     "AbstractContextManager",
     "Any",
@@ -996,7 +998,11 @@ CONSTANTES = {
     "TMP_SUFFIX": ("str", "'.tmp'"),
     "WORK_PREFIX": ("str", "'lake-work-'"),
     "_C1_BYTES": ("pattern", b"[\\x80-\\x9f]", 0),
-    "_CROSS_VOLUME_ERRNOS": ("frozenset", ["1", "18", "22", "95"]),
+    "_CROSS_VOLUME_ERRNOS": (
+        "frozenset",
+        # O número de cada errno muda com a plataforma (no Linux: 1, 18, 22 e 95).
+        sorted(map(repr, {errno.EPERM, errno.EXDEV, errno.EINVAL, errno.ENOTSUP})),
+    ),
     "_DADO_SUFFIX": ("str", "'_dado'"),
     "_DATE_IN_NAME": ("pattern", "@[0-9T]+", 32),
     "_DUCKDB_PART_FILE": ("pattern", "(\\d+)", 32),

@@ -231,7 +231,9 @@ def _bruto_multilinha(tmp_path: Path) -> Path:
     raw = tmp_path / "raw" / "ementas"
     raw.mkdir(parents=True)
     (raw / "ementas_2024@20261025.csv").write_text(
-        'id;texto\n1;"primeira linha\nsegunda linha"\n2;simples\n', encoding="utf-8"
+        'id;texto\n1;"primeira linha\nsegunda linha"\n2;simples\n',
+        encoding="utf-8",
+        newline="\n",
     )
     return tmp_path / "raw"
 

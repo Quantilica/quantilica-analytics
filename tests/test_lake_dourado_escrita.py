@@ -115,7 +115,7 @@ class _Ambiente:
 
     def csv(self, nome: str, linhas: list[str], *, encoding: str = "utf-8") -> Path:
         caminho = self.raw / nome
-        caminho.write_text("\n".join(linhas) + "\n", encoding=encoding)
+        caminho.write_text("\n".join(linhas) + "\n", encoding=encoding, newline="\n")
         return caminho
 
     def zip(self, nome: str, membros: dict[str, bytes]) -> Path:
@@ -203,6 +203,7 @@ def _largo_sem_contrato_utf8_bom_skip_e_aspas(amb: _Ambiente) -> LakeWriteResult
     caminho.write_text(
         'lixo do topo\n﻿A;B;C;D;E\n"x;1";"";3;;"a ""b"""\n1;2;;4;5\n',
         encoding="utf-8",
+        newline="\n",
     )
     return amb.escrever(caminho, separator=";", skip=1, partitions={"ano": 2024})
 
@@ -540,7 +541,7 @@ def _recusa_escape_diferente_da_aspa(amb: _Ambiente) -> LakeWriteResult:
 def _recusa_codificacao_sem_paridade(amb: _Ambiente) -> LakeWriteResult:
     amb.largo(3)
     caminho = amb.raw / "u16.csv"
-    caminho.write_text("A|B|C\n1|2|3\n", encoding="utf-16")
+    caminho.write_text("A|B|C\n1|2|3\n", encoding="utf-16", newline="\n")
     return amb.escrever(caminho, encoding="utf-16")
 
 
@@ -596,7 +597,7 @@ def _duckdb_so_cabecalho(amb: _Ambiente) -> LakeWriteResult:
 
 def _duckdb_sem_cabecalho_com_nomes_skip_e_aspas(amb: _Ambiente) -> LakeWriteResult:
     caminho = amb.raw / "sem_cab.csv"
-    caminho.write_text('lixo\n"a|1"|2\n3|"4"\n', encoding="utf-8")
+    caminho.write_text('lixo\n"a|1"|2\n3|"4"\n', encoding="utf-8", newline="\n")
     return amb.escrever(
         caminho,
         header=False,
@@ -793,8 +794,11 @@ CENARIOS: dict[str, Callable[[_Ambiente], Any]] = {
 
 
 def _normalizar(texto: str, amb: _Ambiente) -> str:
-    for base in {str(amb.tmp_path), str(amb.tmp_path.resolve())}:
-        texto = texto.replace(base, "<tmp>")
+    for base in (amb.tmp_path, amb.tmp_path.resolve()):
+        for forma in {str(base), base.as_posix()}:
+            texto = texto.replace(forma, "<tmp>")
+    if os.sep == "\\":  # Windows: o dourado guarda os caminhos com "/"
+        texto = re.sub(r"<tmp>[^\s\"']*", lambda m: m.group().replace("\\", "/"), texto)
     texto = re.sub(r"/tmp/pytest-of-[^/]+/pytest-\d+/\S*", "<tmp>", texto)
     return re.sub(r"\n\nLINE 1:.*", "", texto, flags=re.DOTALL)
 
@@ -852,7 +856,7 @@ def _arvore(base: Path, amb: _Ambiente) -> list[str]:
     if not base.exists():
         return []
     return sorted(
-        _normalizar(str(p.relative_to(amb.tmp_path)), amb)
+        _normalizar(p.relative_to(amb.tmp_path).as_posix(), amb)
         for p in base.rglob("*")
         if not p.is_dir()
     )
@@ -902,7 +906,7 @@ def test_saida_dourada_de_write_duckdb(
     texto = json.dumps(foto, indent=1, ensure_ascii=False, sort_keys=True) + "\n"
     if REGERAR:
         DOURADO.mkdir(exist_ok=True)
-        arquivo.write_text(texto, encoding="utf-8")
+        arquivo.write_text(texto, encoding="utf-8", newline="\n")
         return
     assert arquivo.read_text(encoding="utf-8") == texto
 

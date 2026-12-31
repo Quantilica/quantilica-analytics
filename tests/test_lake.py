@@ -57,7 +57,7 @@ def footer(path: Path) -> dict[str, str]:
 
 def parquets(dataset_dir: Path) -> list[str]:
     return sorted(
-        str(p.relative_to(dataset_dir)) for p in dataset_dir.rglob("*.parquet")
+        p.relative_to(dataset_dir).as_posix() for p in dataset_dir.rglob("*.parquet")
     )
 
 
@@ -194,7 +194,9 @@ def test_duckdb_latin1_with_c1_bytes(tmp_path, dataset_dir):
 def test_duckdb_quoted_newline_without_parallel(tmp_path, dataset_dir):
     descriptor = DatasetDescriptor("rfb", "estabelecimentos", "estabelecimentos")
     src = tmp_path / "K3241.ESTABELE.csv"
-    src.write_text('"1";"ANDAR 16\nSALA 2";"SP"\n"2";"";"RJ"\n', encoding="latin-1")
+    src.write_text(
+        '"1";"ANDAR 16\nSALA 2";"SP"\n"2";"";"RJ"\n', encoding="latin-1", newline="\n"
+    )
 
     result = LakeWriter(dataset_dir, descriptor).write_duckdb(
         src,
@@ -960,7 +962,7 @@ def test_check_dataset_bad_layout(healthy):
     (healthy / "ano=2025" / "mes=09" / "stray.csv").write_text("x")
     (healthy / "ano=2025" / "mes=09" / "k.parquet.tmp").write_text("x")
     (healthy / "2025").mkdir()
-    (healthy / "Ano=2025").mkdir()
+    (healthy / "Ano=2024").mkdir()
     (healthy / "ano=2025" / "uf=SP").mkdir()
     (healthy / "ano=20 25").mkdir()
     shutil.copy(
@@ -973,7 +975,7 @@ def test_check_dataset_bad_layout(healthy):
     assert "stray.csv: unexpected file" in errors
     assert "k.parquet.tmp: unexpected file" in errors
     assert "2025: not a valid Hive" in errors
-    assert "Ano=2025: not a valid Hive" in errors
+    assert "Ano=2024: not a valid Hive" in errors
     assert "uf=SP: expected mes at level 2" in errors
     assert "ano=20 25: not a valid Hive" in errors
     assert "loose.parquet: expected 2 partition levels" in errors

@@ -331,7 +331,7 @@ def test_lazyframe_so_e_lido_de_novo_para_o_nome_exato(tmp_path) -> None:
     writer, _ = _writer(tmp_path)
     for name, passes in [("x", 1), ("Ano", 1), ("ano", 2)]:
         writer.write_polars(
-            plan(name), None, partitions={"ano": 2021}, file_key_name=name
+            plan(name), None, partitions={"ano": 2021}, file_key_name=f"{name}_{passes}"
         )
         assert sum(calls) == 2 * passes, name  # the sink, plus the check for "ano"
 
