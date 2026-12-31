@@ -572,7 +572,7 @@ def _end_with_newline(path: Path) -> None:
 
 def _task_main(conn: Any, spec: dict[str, Any]) -> None:
     """Entry point of a task process: convert one dataset, report on ``conn``."""
-    if hasattr(os, "setsid"):
+    if sys.platform != "win32":
         # Grupo próprio: o pai encerra o filho e os netos com um killpg, e o
         # Ctrl+C do terminal não chega aqui (quem decide é o pai).
         with contextlib.suppress(OSError):
@@ -636,7 +636,7 @@ def _describe_exit(exitcode: int | None) -> str:
             name = signal.Signals(-exitcode).name
         except ValueError:
             name = f"signal {-exitcode}"
-        hint = " (possibly out of memory)" if -exitcode == signal.SIGKILL else ""
+        hint = " (possibly out of memory)" if name == "SIGKILL" else ""
         return f"process killed by {name}{hint}"
     return f"process exited with code {exitcode} without a result"
 
@@ -764,7 +764,7 @@ def _kill_tree(process: Any, *, hard: bool) -> None:
     pid = process.pid
     if pid is None:
         return
-    if sys.platform.startswith("win"):
+    if sys.platform == "win32":
         if hard or _running(process):
             subprocess.run(
                 ["taskkill", "/PID", str(pid), "/T", "/F"],
