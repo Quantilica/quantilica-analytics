@@ -54,6 +54,7 @@ jobs:
     uses: Quantilica/.github/.github/workflows/python-tests.yml@606e5da6a60b162811ca2ccca4e446b87cc3666c # python-tests.yml do Quantilica/.github
     with:
       python-versions: '["3.12","3.13","3.14"]'
+      windows-python: "3.12"
       coverage: true
       # Extra geo (shapely, geopandas, pyogrio, pyproj): sem ele os testes de
       # geometria (reparo de make_valid, reprojeção, shapefile/GeoPackage) são
