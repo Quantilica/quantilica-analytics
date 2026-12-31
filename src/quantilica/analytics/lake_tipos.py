@@ -1050,9 +1050,7 @@ def _sql_date_one(fmt: str, c: str, pivot: str = _YEAR_PIVOT) -> str:
 
 def _sql_timestamp(f: Field, c: str) -> str:
     """First format of the list that recognises the text (``COALESCE``)."""
-    exprs = [
-        _sql_in_range(f, _sql_timestamp_one(f, fmt, c)) for fmt in formatos_de(f)
-    ]
+    exprs = [_sql_in_range(f, _sql_timestamp_one(f, fmt, c)) for fmt in formatos_de(f)]
     return exprs[0] if len(exprs) == 1 else f"COALESCE({', '.join(exprs)})"
 
 
@@ -1386,9 +1384,7 @@ def _pl_in_range(f: Field, value: pl.Expr) -> pl.Expr:
 
 def _pl_date(f: Field, c: pl.Expr) -> pl.Expr:
     """First format of the list that recognises the text (``coalesce``)."""
-    exprs = [
-        _pl_in_range(f, _pl_date_one(fmt, c, _pivot(f))) for fmt in formatos_de(f)
-    ]
+    exprs = [_pl_in_range(f, _pl_date_one(fmt, c, _pivot(f))) for fmt in formatos_de(f)]
     return exprs[0] if len(exprs) == 1 else pl.coalesce(exprs)
 
 
@@ -1437,9 +1433,7 @@ def _pl_date_one(fmt: str, c: pl.Expr, pivot: str = _YEAR_PIVOT) -> pl.Expr:
 
 def _pl_timestamp(f: Field, c: pl.Expr) -> pl.Expr:
     """First format of the list that recognises the text (``coalesce``)."""
-    exprs = [
-        _pl_in_range(f, _pl_timestamp_one(f, fmt, c)) for fmt in formatos_de(f)
-    ]
+    exprs = [_pl_in_range(f, _pl_timestamp_one(f, fmt, c)) for fmt in formatos_de(f)]
     return exprs[0] if len(exprs) == 1 else pl.coalesce(exprs)
 
 
