@@ -19,7 +19,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ### Corrigido
 
-- **Parquet gerado, sem arquivo bruto de origem, não reprova mais a auditoria quando declara do que foi gerado.** `LakeWriter.write_polars(..., generated_from="contratos")` grava `quantilica.generated_from` no rodapé (só com `src=None`), e o `lake audit` o aceita no lugar de `origin_file` e `origin_sha256`. Sem a declaração, `sem_proveniencia` continua valendo. Sem isso o `dominio-colunas` do `datasus` reprovava a auditoria e barrava a publicação da fonte.
+- **Parquet gerado, sem arquivo bruto de origem, não reprova mais a auditoria quando declara do que foi gerado.** `LakeWriter.write_polars(..., generated_from="contratos")` grava `quantilica.generated_from` no rodapé (só com `src=None`), e o `lake audit` o aceita no lugar de `origin_file` e `origin_sha256`. Sem a declaração, `sem_proveniencia` continua valendo. A declaração só vale num dataset todo gerado; ao lado de Parquets convertidos do bruto, também é `sem_proveniencia`. Sem isso o `dominio-colunas` do `datasus` reprovava a auditoria e barrava a publicação da fonte.
 
 ## [0.26.0] - 2026-12-25
 

@@ -289,6 +289,11 @@ def test_generated_parquet_needs_no_raw_origin(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="generated_from"):
         writer.write_polars(data, None, file_key_name="x", generated_from="")
 
+    # beside a converted Parquet the declaration does not excuse the missing origin
+    writer.write_polars(data, raw)
+    report = lake_audit(tmp_path / "lake", converters={})
+    assert categories(report)["sem_proveniencia"] == 1
+
 
 # --- ledger -------------------------------------------------------------------------
 

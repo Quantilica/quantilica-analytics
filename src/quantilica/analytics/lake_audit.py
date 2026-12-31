@@ -8,7 +8,8 @@ grouped files included) and checks, in this order:
    file with rows but no row groups is a defect; an empty file is not), and a
    grouped file's member rows add up to the file's rows. A Parquet that comes
    from no raw file declares it in the footer (``quantilica.generated_from``) and
-   has no provenance to check.
+   has no provenance to check, as long as the whole dataset is generated: next to
+   converted Parquets the declaration does not excuse the missing origin.
 2. **Provenance** (``sha256_divergente``, ``origem_sem_bruto``,
    ``origem_superada``, ``origem_fora_do_ledger``): the ``sha256`` each footer
    records for its raw origin must match the raw file in ``input_dir`` (the
@@ -1164,6 +1165,18 @@ def lake_audit(
     # provenance, duplicates and coverage
     lap("rodapes")
     traced = [o for o in foot.origins if o.name and o.sha256]
+    converted = {(o.source, o.dataset) for o in foot.origins}
+    findings += [
+        AuditFinding(
+            "sem_proveniencia",
+            "declara-se gerado (generated_from) num dataset convertido do bruto",
+            rel,
+            source,
+            dataset,
+        )
+        for source, dataset, rel in foot.generated
+        if (source, dataset) in converted
+    ]
     findings += [
         AuditFinding(
             "sem_proveniencia",
@@ -1394,6 +1407,7 @@ class _Footprint:
     infos: list[_FileInfo] = field(default_factory=list)
     datasets: dict[str, dict[str, int]] = field(default_factory=dict)
     origins: list[_Origin] = field(default_factory=list)
+    generated: list[tuple[str, str, str]] = field(default_factory=list)
     depths: dict[tuple[str, str], Counter[tuple[str, ...]]] = field(
         default_factory=lambda: defaultdict(Counter)
     )
@@ -1460,6 +1474,7 @@ def _digest(foot: _Footprint, info: _FileInfo) -> None:
     if META_MEMBERS not in kv:
         name = kv.get("quantilica.origin_file", "")
         if kv.get(META_GENERATED_FROM) and not name and not kv.get(META_ORIGIN_SHA):
+            foot.generated.append((source, dataset, rel))
             return  # generated, not converted: there is no raw origin to trace
         foot.origins.append(
             _Origin(
