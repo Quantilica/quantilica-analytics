@@ -142,8 +142,17 @@ def _run_7z(cmd: list[str], src: Path) -> str:
 
 
 def _list_7z_members(tool: str, src: Path) -> list[str]:
-    """Paths of the files (no folders) inside ``src``, as 7-Zip lists them."""
-    out = _run_7z([tool, "l", "-slt", "-bd", "--", str(src)], src)
+    """Paths of the files (no folders) inside ``src``, always with ``/``.
+
+    On Windows 7-Zip prints ``\\r\\n`` lines, ``\\`` in the paths and the console
+    code page; there the listing is asked for in UTF-8 and brought to the same
+    form as on the other systems.
+    """
+    windows = os.name == "nt"
+    charset = ["-sccUTF-8"] if windows else []
+    out = _run_7z([tool, "l", "-slt", "-bd", *charset, "--", str(src)], src)
+    if windows:
+        out = out.replace("\r\n", "\n")
     _, _, body = out.partition("\n----------\n")
     names: list[str] = []
     for block in body.split("\n\n"):
@@ -155,7 +164,7 @@ def _list_7z_members(tool: str, src: Path) -> list[str]:
             continue
         if fields.get("Attributes", "").startswith("D"):
             continue
-        names.append(path)
+        names.append(path.replace("\\", "/") if windows else path)
     return names
 
 

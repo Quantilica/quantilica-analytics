@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -214,6 +215,19 @@ def test_7z_extrai_so_os_membros_escolhidos(tmp_path: Path) -> None:
     assert _arquivos(tmp_path / "t2") == ["b/dados.csv"]
 
 
+@COM_7Z
+def test_7z_membro_com_acento_no_nome(tmp_path: Path) -> None:
+    pacote = _sete_z(tmp_path, {"São Paulo/município.csv": b"x\n1\n", "b.csv": b"x\n"})
+
+    [arquivo] = _materialize(pacote, tmp_path / "tmp", "município.csv")
+
+    assert arquivo.read_text() == "x\n1\n"
+    assert _arquivos(tmp_path / "tmp") == ["São Paulo/município.csv"]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="o Windows não aceita * em nome de arquivo"
+)
 @COM_7Z
 def test_7z_membro_com_curinga_no_nome_nao_casa_outros(tmp_path: Path) -> None:
     pacote = _sete_z(
