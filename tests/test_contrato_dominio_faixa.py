@@ -566,10 +566,11 @@ def test_obrigatoria_recusa_so_coluna_ausente_mesmo_com_frac_um() -> None:
 
 
 def test_contratos_do_datasus_continuam_validos_e_com_ida_e_volta_estavel() -> None:
-    pasta = Path(
-        "/home/dk/Projetos/Quantilica/datasus-fetcher/src/datasus_fetcher/contratos"
-    )
-    arquivos = sorted(pasta.glob("*.toml"))
+    # ao lado deste repositório, também quando ele é um worktree
+    relativo = Path("datasus-fetcher", "src", "datasus_fetcher", "contratos")
+    pastas = (pai / relativo for pai in Path(__file__).resolve().parents)
+    pasta = next((p for p in pastas if p.is_dir()), None)
+    arquivos = sorted(pasta.glob("*.toml")) if pasta else []
     if not arquivos:
         pytest.skip("datasus-fetcher não está ao lado deste repositório")
     for arq in arquivos:
