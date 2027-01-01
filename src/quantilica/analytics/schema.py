@@ -1218,7 +1218,9 @@ class EraSchemaResolver:
     .. deprecated::
         Sem uso no ecossistema. Use o contrato tipado
         (:meth:`DataContract.from_toml`), com os nomes de cada era em
-        ``nome_na_fonte``. Sai na próxima versão MAJOR.
+        ``nome_na_fonte``, e :func:`quantilica.analytics.lake_tipos.conform_polars`,
+        que renomeia e converte (a coluna que a era não traz vem em ``missing``,
+        não como coluna nula). Sai na próxima versão MAJOR.
     """
 
     def __init__(
@@ -1231,7 +1233,7 @@ class EraSchemaResolver:
     ) -> None:
         warnings.warn(
             "EraSchemaResolver está obsoleto e sai na próxima versão MAJOR; "
-            "use DataContract.from_toml com nome_na_fonte",
+            "use DataContract.from_toml com nome_na_fonte e lake_tipos.conform_polars",
             DeprecationWarning,
             stacklevel=2,
         )
