@@ -171,3 +171,12 @@ def test_inteiro_de_origem_inteira(tipo: str, origem: str) -> None:
     valores = [v for v in candidatos if v is None or minimo <= v <= maximo]
     saida = _converter_inteiro(pl.Series("v", valores, dtype=dtype), tipo)
     assert saida == [_inteiro_esperado(v, tipo) for v in valores]
+
+
+@pytest.mark.parametrize("s", [2, 8, 18, 20, 30, 37, 38])
+def test_float_no_limite_exato_e_falha_e_nao_derruba(s: int) -> None:
+    # o float 10**(38-s) é >= 10**(38-s): não cabe em decimal(38,s)
+    limite = float(10 ** (38 - s))
+    assert int(limite) >= 10 ** (38 - s)
+    serie = pl.Series("v", [limite, -limite, 0.0], dtype=pl.Float64)
+    assert _converter(serie, 38, s) == [None, None, Decimal(0)]
