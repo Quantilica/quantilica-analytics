@@ -16,6 +16,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
   Parquet já gravado não muda sozinho. No primeiro caso o nulo ficou contado em `cast_nulls` no rodapé; no segundo, não.
 
+- **Alvo `int32`/`int64` não muda mais o valor de um `Decimal`.** Com dígitos demais para o `float`, a fração sumia sem aviso (`1152921504606846977.5` virava `1152921504606846977`, `2.00000000000000000001` virava `2`); agora vira nulo e conta em `cast_nulls`. Em versões antigas do Polars (1.37), a mesma comparação também anulava inteiros exatos vindos de um `Decimal` com muitas casas; agora convertem. Um Parquet já gravado com o valor truncado não traz essa contagem no rodapé.
+
 ## [0.33.0] - 2027-01-01
 
 ### Alterado

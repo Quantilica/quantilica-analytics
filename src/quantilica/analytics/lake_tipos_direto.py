@@ -94,9 +94,13 @@ def _direct_cast_raw(
         if not numeric:
             return None
         value = col.cast(target, strict=False)
-        lost = not_null & (
-            value.is_null() | (value.cast(pl.Float64) != col.cast(pl.Float64))
-        )
+        if src.is_float():
+            lost = not_null & (
+                value.is_null() | (value.cast(pl.Float64) != col.cast(pl.Float64))
+            )
+        else:  # integer or decimal: exact, never through a float
+            back = value.cast(src, strict=False)  # null or different: rounded
+            lost = not_null & (value.is_null() | back.is_null() | (back != col))
         return pl.when(lost).then(None).otherwise(value), lost
     if tipo == "float64":
         if not numeric:

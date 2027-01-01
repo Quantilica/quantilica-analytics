@@ -117,3 +117,57 @@ def test_limite_exato_de_origem_float(k: int) -> None:
 def test_decimal_de_origem_com_digitos_demais_para_o_float_e_uma_falha() -> None:
     serie = pl.Series("v", [Decimal("12345678901234567.891")], dtype=pl.Decimal(38, 3))
     assert _converter(serie, 18, 0) == [None]
+
+
+def _converter_inteiro(valores: pl.Series, tipo: str) -> list[int | None]:
+    contrato = DataContract.from_toml(
+        "[dataset]\nid = 'd'\ncontract_version = 1\nmax_invalid_frac = 1.0\n"
+        f"[[coluna]]\nnome = 'v'\nnome_na_fonte = ['v']\ntipo = '{tipo}'\n"
+        "descricao = 'x.'\n"
+    )
+    feito = lake_tipos.conform_polars(valores.to_frame(), contrato)
+    saida = feito.data["v"].to_list()
+    falhas = sum(
+        r is None and v is not None
+        for r, v in zip(saida, valores.to_list(), strict=True)
+    )
+    assert feito.cast_nulls.get("v", 0) == falhas
+    return saida
+
+
+def _inteiro_esperado(valor: int | Decimal | None, tipo: str) -> int | None:
+    """O valor como inteiro, se é inteiro e cabe no tipo."""
+    if valor is None or valor != int(valor):
+        return None
+    limite = 2 ** (int(tipo[3:]) - 1)
+    return int(valor) if -limite <= valor < limite else None
+
+
+@pytest.mark.parametrize("tipo", ["int32", "int64"])
+@pytest.mark.parametrize(
+    ("casas", "valores"),
+    [
+        (20, ["2.00000000000000000001", "2", "-2.00000000000000000001", None]),
+        (1, ["1152921504606846977.5", "1152921504606846977", "-2147483648", "0.5"]),
+        (0, ["9223372036854775807", "9223372036854775808", "2147483648"]),
+    ],
+)
+def test_inteiro_de_origem_decimal_nao_muda_o_valor(
+    tipo: str, casas: int, valores: list[str | None]
+) -> None:
+    exatos = [None if v is None else Decimal(v) for v in valores]
+    serie = pl.Series("v", exatos, dtype=pl.Decimal(38, casas))
+    saida = _converter_inteiro(serie, tipo)
+    assert saida == [_inteiro_esperado(v, tipo) for v in exatos]
+
+
+@pytest.mark.parametrize("tipo", ["int32", "int64"])
+@pytest.mark.parametrize("origem", INTEIROS)
+def test_inteiro_de_origem_inteira(tipo: str, origem: str) -> None:
+    dtype, minimo, maximo = INTEIROS[origem]
+    limite = 2 ** (int(tipo[3:]) - 1)
+    candidatos = [0, 1, -1, minimo, maximo, None]
+    candidatos += [limite - 1, limite, -limite, -limite - 1]
+    valores = [v for v in candidatos if v is None or minimo <= v <= maximo]
+    saida = _converter_inteiro(pl.Series("v", valores, dtype=dtype), tipo)
+    assert saida == [_inteiro_esperado(v, tipo) for v in valores]
