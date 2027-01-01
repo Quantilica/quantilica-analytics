@@ -5,6 +5,15 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Adicionado
+
+- Em `quantilica.analytics.lake_comum`, o que os conversores repetiam:
+  - `membros_csv`, `membro_em_utf8` e `transcodificar_para_utf8`: o CSV de um ZIP (ou solto) em UTF-8, em blocos; aceitam uma lista de codificações tentadas na ordem. No cp1252, os bytes indefinidos viram o controle C1 (tratador `C1_ERRORS`, registrado uma vez).
+  - `sanear_nomes_de_colunas` e `corrigir_nome_invalido`: nomes de coluna válidos e únicos, com a regra da fonte como parâmetro; `MAX_COLUMN_NAME`.
+  - `nome_simples`: cabeçalho sem acento, em minúsculas e com `_`, para reconhecer colunas.
+
 ## [0.31.0] - 2027-01-01
 
 ### Adicionado
