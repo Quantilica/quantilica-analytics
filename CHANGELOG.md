@@ -7,6 +7,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+### Alterado
+
+- `SpecLakeConverter` e `convert_with_specs` só leem, para cada dataset, a pasta dele (`<entrada>/<dataset_id>`). Antes, sem a pasta, varriam a entrada inteira e atribuíam ao dataset arquivos de pastas alheias. **Quem passava os arquivos soltos na raiz da entrada precisa movê-los para a pasta do dataset.**
+
 ### Adicionado
 
 - Em `quantilica.analytics.lake_comum`, o que os conversores repetiam:

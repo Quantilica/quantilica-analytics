@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -354,6 +353,10 @@ def convert_with_specs(
 ) -> ConvertResult:
     """Convert raw files for specified datasets into Lake using DatasetSpecs.
 
+    The files of a dataset are the ones under ``input_dir/<dataset_id>`` (or the
+    folder with the ``_`` spelling of the id). A dataset without its folder has
+    nothing to convert: files elsewhere in ``input_dir`` are never read for it.
+
     ``converter_revision`` and ``if_converter_older`` go to :class:`LakeWriter`:
     the revision is recorded in every output, and with the opt-in an output
     recorded with an older one is reconverted.
@@ -414,41 +417,18 @@ def convert_with_specs(
                 target_dir = d
                 break
 
-        if target_dir is not None:
-            raw_files = [
-                p
-                for p in target_dir.rglob("*")
-                if p.is_file()
-                and p.suffix.lower() in supported_suffixes
-                and not p.name.endswith(".manifest.json")
-                and not p.name.endswith(".tmp")
-                and not p.name.startswith(".")
-                and not (spec.reader == "fixed_width" and is_layout_file(p))
-            ]
-        else:
-            # Compare lexically, never through ``resolve()``: the input may be a
-            # view of links into a mount, and resolving a link leaves the view
-            # (the file would then look like it belongs to no other dataset).
-            other_dataset_dirs = {
-                Path(os.path.abspath(input_dir / s.dataset_id))
-                for s in specs.values()
-                if s.dataset_id != spec.dataset_id
-                and (input_dir / s.dataset_id).is_dir()
-            }
-            raw_files = [
-                p
-                for p in input_dir.rglob("*")
-                if p.is_file()
-                and p.suffix.lower() in supported_suffixes
-                and not p.name.endswith(".manifest.json")
-                and not p.name.endswith(".tmp")
-                and not p.name.startswith(".")
-                and not (spec.reader == "fixed_width" and is_layout_file(p))
-                and not any(
-                    Path(os.path.abspath(p)).is_relative_to(d)
-                    for d in other_dataset_dirs
-                )
-            ]
+        if target_dir is None:
+            continue
+        raw_files = [
+            p
+            for p in target_dir.rglob("*")
+            if p.is_file()
+            and p.suffix.lower() in supported_suffixes
+            and not p.name.endswith(".manifest.json")
+            and not p.name.endswith(".tmp")
+            and not p.name.startswith(".")
+            and not (spec.reader == "fixed_width" and is_layout_file(p))
+        ]
 
         if not raw_files:
             continue

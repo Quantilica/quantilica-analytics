@@ -18,6 +18,7 @@ import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
 
+from quantilica.analytics import lake_comum
 from quantilica.analytics.lake_comum import (
     C1_ERRORS,
     MAX_COLUMN_NAME,
@@ -58,6 +59,7 @@ NOMES = [
     "* Total",
     "\x01",
     "a\x00b",
+    "a\x85b\x9f",
     "x" * 128,
     "x" * 129,
     "x" * 200,
@@ -230,6 +232,17 @@ def test_nomes_do_resultado_cabem_no_lake() -> None:
             assert _CONTROLES.search(nome) is None
 
 
+@pytest.mark.parametrize("controle", ["\x7f", "\x80", "\x85", "\x9f"])
+def test_controles_c1_saem_do_nome(controle: str) -> None:
+    df = pl.DataFrame({f"a{controle}b": ["1"]})
+    assert sanear_nomes_de_colunas(df).columns == ["a b"]
+
+
+def test_nome_so_de_controle_sai_vazio() -> None:
+    """Comportamento herdado das cópias, documentado: não há nome a inventar."""
+    assert corrigir_nome_invalido("\x01") == ""
+
+
 # --- nome_simples ---------------------------------------------------------------------
 
 
@@ -295,6 +308,32 @@ def test_caractere_partido_entre_blocos(tmp_path: Path) -> None:
     assert _transcrito(tmp_path, data, "utf-8") == data
 
 
+def test_caractere_cortado_no_fim_do_arquivo_e_erro(tmp_path: Path) -> None:
+    cortado = b"a;b\n" + "ç".encode()[:-1]
+    with pytest.raises(UnicodeDecodeError):
+        _transcrito(tmp_path, cortado, "utf-8")
+    arquivo = tmp_path / "solto.csv"
+    arquivo.write_bytes(cortado)
+    with membro_em_utf8(arquivo, None, ("utf-8-sig", "cp1252")) as csv:
+        assert csv.read_bytes() == "a;b\nÃ".encode()
+
+
+class _Espiao(io.BytesIO):
+    def __init__(self, data: bytes) -> None:
+        super().__init__(data)
+        self.pedidos: list[int | None] = []
+
+    def read(self, size: int | None = -1) -> bytes:
+        self.pedidos.append(size)
+        return super().read(size)
+
+
+def test_a_origem_e_lida_em_blocos(tmp_path: Path) -> None:
+    origem = _Espiao(b"a" * (3 << 20))
+    transcodificar_para_utf8(origem, tmp_path / "destino.csv", "utf-8")
+    assert origem.pedidos == [1 << 20] * 4
+
+
 def test_tratador_c1_nao_vale_para_outro_codec() -> None:
     with pytest.raises(UnicodeDecodeError):
         b"\xff".decode("utf-8", errors=C1_ERRORS)
@@ -352,6 +391,29 @@ def test_membro_em_utf8_sem_codificacao_que_leia(tmp_path: Path) -> None:
         pass
     with pytest.raises(ValueError, match="nenhuma"), membro_em_utf8(arquivo, None, []):
         pass
+
+
+def test_so_erro_de_decodificacao_troca_de_codificacao(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tentadas: list[str] = []
+
+    def falhar(origem: object, destino: Path, encoding: str) -> None:
+        tentadas.append(encoding)
+        raise OSError("disco cheio")
+
+    monkeypatch.setattr(lake_comum, "transcodificar_para_utf8", falhar)
+    arquivo = tmp_path / "solto.csv"
+    arquivo.write_bytes(UTF8)
+    with pytest.raises(OSError, match="disco cheio"):
+        with membro_em_utf8(arquivo, None, ("utf-8", "cp1252")):
+            pass
+    assert tentadas == ["utf-8"]
+
+
+def test_zip_sem_csv_da_lista_vazia_e_nao_none(tmp_path: Path) -> None:
+    arquivo = _zip(tmp_path / "a.zip", {"leia-me.txt": b"x"})
+    assert membros_csv(arquivo) == []
 
 
 def test_erro_de_quem_usa_o_membro_nao_troca_de_codificacao(tmp_path: Path) -> None:

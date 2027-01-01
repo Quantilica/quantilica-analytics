@@ -7,7 +7,7 @@
 * :func:`membros_csv`, :func:`membro_em_utf8` e :func:`transcodificar_para_utf8`:
   o CSV de um ZIP (ou o próprio arquivo) regravado em UTF-8, em blocos;
 * :func:`nome_simples`: um cabeçalho sem acento, em minúsculas e com ``_``;
-* :func:`sanear_nomes_de_colunas`: os nomes de coluna que o lake aceita.
+* :func:`sanear_nomes_de_colunas`: nomes de coluna sem controle, únicos e curtos.
 
 No ``lake.py`` do fetcher::
 
@@ -15,7 +15,9 @@ No ``lake.py`` do fetcher::
     def contrato(dataset_id: str) -> DataContract:
         return load_packaged_contract("exemplo_fetcher", dataset_id)
 
-    for nome in membros_csv(arquivo) or [None]:
+    nomes = membros_csv(arquivo)
+    # ``None``: não é um ZIP; lista vazia: um ZIP sem CSV, e não há o que ler
+    for nome in [None] if nomes is None else nomes:
         with membro_em_utf8(arquivo, nome, ("utf-8-sig", "cp1252")) as csv:
             ...
 
@@ -121,8 +123,8 @@ def transcodificar_para_utf8(origem: IO[bytes], destino: Path, encoding: str) ->
     """Regrava ``origem`` (binário) em ``destino`` em UTF-8 sem BOM, em blocos.
 
     A decodificação é estrita (nunca ``errors="replace"``), com duas regras: em
-    UTF-8 o BOM sai, e em cp1252 os bytes indefinidos viram o controle C1
-    (:data:`C1_ERRORS`). As quebras de linha passam intactas.
+    UTF-8 o BOM sai, e em cp1252 os bytes que ele deixa indefinidos viram o
+    controle C1 de mesmo código. As quebras de linha passam intactas.
 
     Raises:
         UnicodeDecodeError: Byte inválido em ``encoding``; ``destino`` fica pela
@@ -237,6 +239,9 @@ def corrigir_nome_invalido(nome: str) -> str:
     Inválido é o nome vazio, com caractere de controle ou com mais de
     :data:`MAX_COLUMN_NAME` caracteres: cada sequência de controles vira um
     espaço, as pontas são aparadas e o nome é cortado.
+
+    A correção não inventa nome: o que só tem caracteres de controle que não são
+    espaço (``"\\x01"``) sai vazio.
     """
     if (
         nome.strip()
@@ -258,7 +263,7 @@ def sanear_nomes_de_colunas(
     sem_nome: Callable[[str], bool] = _sem_nome,
     ausentes: Collection[str] = (),
 ) -> pl.DataFrame:
-    """Nomes de coluna válidos e únicos, sem perder coluna que tenha dado.
+    """Nomes de coluna saneados e únicos, sem perder coluna que tenha dado.
 
     Coluna a coluna, na ordem do arquivo:
 
