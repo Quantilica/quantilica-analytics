@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Unreleased]
+
+### Corrigido
+
+- **Fonte reconvertida com Parquets do mesmo tamanho ganha `_build.json` novo.** O `lake_build` dava a fonte como inalterada quando os tamanhos eram os do manifesto atual, mesmo depois de converter arquivos de novo; quem publica só o que mudou ficava com Parquets novos sem manifesto. O manifesto só é mantido quando nada foi convertido.
+
 ## [0.30.0] - 2026-12-31
 
 ### Adicionado

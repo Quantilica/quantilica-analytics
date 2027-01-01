@@ -26,6 +26,7 @@ class FakeConverter:
     """Converter whose per-dataset behavior is picked by ``behaviors``.
 
     * ``ok`` (default): writes a marker file in the lake and reports 1 converted;
+    * ``skip``: leaves the lake as it is and reports 1 skipped;
     * ``errors``: reports an error message, like a converter that skips a bad file;
     * ``raise`` / ``memory``: raises ``ValueError`` / ``MemoryError``;
     * ``exit``: ``os._exit(1)``, as a crash would;
@@ -66,6 +67,8 @@ class FakeConverter:
             raise MemoryError
         if behavior == "exit":
             os._exit(1)
+        if behavior == "skip":
+            return Outcome(skipped=1)
         if behavior == "errors":
             return Outcome(converted=1, errors=["bad file a.csv", "bad file b.csv"])
         if behavior == "env":

@@ -476,11 +476,32 @@ def test_unchanged_source_keeps_its_manifest_and_loses_this_runs_marker(tmp_path
     clear_marker(source)  # what the audit did
     before = (source / BUILD_MANIFEST_NAME).read_bytes()
 
-    second = _build(tmp_path, {"src": conv}, force=True)
+    skips = ParquetConverter("src", ["aa"], tmp_path / "control", {"aa": "skip"})
+    second = _build(tmp_path, {"src": skips})
 
     assert second.run_id != first.run_id
     assert (source / BUILD_MANIFEST_NAME).read_bytes() == before  # same build_id
     assert not (source / MARKER_NAME).exists()
+
+
+def test_reconverted_source_of_the_same_size_gets_a_new_manifest(tmp_path):
+    """Same size does not mean same content: a raw file published again may give
+    a Parquet that only differs in the footer, and it has to be published."""
+    from quantilica.analytics.lake_publish import clear_marker
+
+    _raw(tmp_path, "src")
+    conv = ParquetConverter("src", ["aa"], tmp_path / "control")
+    _build(tmp_path, {"src": conv})
+    source = tmp_path / "lake" / "src"
+    clear_marker(source)
+    before = read_build_manifest(source)
+
+    second = _build(tmp_path, {"src": conv}, force=True)
+
+    after = read_build_manifest(source)
+    assert after["parquets"] == before["parquets"]
+    assert after["build_id"] == second.run_id != before["build_id"]
+    assert (source / MARKER_NAME).exists()  # the audit has not seen it yet
 
 
 def test_changed_source_gets_a_new_manifest_and_keeps_the_marker(tmp_path):

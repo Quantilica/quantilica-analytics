@@ -1167,8 +1167,10 @@ def _publish(
     A source with a task that failed in this run, or that failed in the run being
     resumed and was left alone, gets no manifest and keeps its marker.
 
-    A source in ``fresh`` (no marker before this run) whose Parquets, with their
-    sizes, are exactly those of its current ``_build.json`` was not changed: the
+    A source in ``fresh`` (no marker before this run) that converted nothing and
+    whose Parquets, with their sizes, are exactly those of its current
+    ``_build.json`` was not changed (a file converted again may keep its size, so
+    the sizes alone do not tell): the
     manifest stays (same ``build_id``, so a reader's state is still valid and no
     new file version is made) and this run's marker is removed. A marker left by
     an earlier run that failed is never removed here.
@@ -1187,7 +1189,8 @@ def _publish(
             continue
         try:
             sizes = list_source_parquets(lake_dir, source)
-            if source in fresh:
+            totals = summary.sources.get(source)
+            if source in fresh and not (totals and totals.converted):
                 try:
                     previous = read_build_manifest(lake_dir / source)
                 except LakePublishError:
