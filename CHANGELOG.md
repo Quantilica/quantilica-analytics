@@ -11,6 +11,10 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 - **`dominios_por_epoca` no contrato de colunas**, para o código que muda de sentido com o tempo: lista de `{dominio, desde, ate}` no lugar de `dominio`. `desde`/`ate` são `"AAAA"` ou `"AAAA-MM"`, valem as duas pontas e uma delas pode faltar; as entradas vêm em ordem cronológica e sem sobreposição; período fora delas não tem tabela. Não convive com `dominio` nem `dominios_agrupamento`; `dominio_posicao`/`dominio_tamanho` valem com ela. Documentação, **fora do `sha256`**. Classe `contrato_dominio.Epoca`. **Compatibilidade:** contrato antigo continua válido; um `quantilica-analytics` anterior recusa o contrato que usa a chave (`ContratoInvalido`, "chaves desconhecidas"), então quem a declara precisa exigir a versão que a traz.
 
+### Descontinuado
+
+- **`SmartReader` e `EraSchemaResolver` emitem `DeprecationWarning` ao serem instanciados** (importar não avisa) e serão removidos na próxima versão MAJOR. Ninguém no ecossistema os usa. No lugar de `SmartReader`, `read_csv_resilient`/`read_brazilian_csv` para CSV e o Polars para os outros formatos; no de `EraSchemaResolver`, o contrato tipado (`DataContract.from_toml`) com os nomes de cada era em `nome_na_fonte` e `lake_tipos.conform_polars`, que renomeia e converte (a coluna que a era não traz vem em `missing`, não como coluna nula). Os dois saem da documentação pública.
+
 ## [0.30.0] - 2026-12-31
 
 ### Adicionado
