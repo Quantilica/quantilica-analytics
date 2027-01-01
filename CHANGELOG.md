@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [0.33.0] - 2027-01-01
+
 ### Alterado
 
 - **`lake_tipos`, `schema`, `lake_audit`, `lake_build` e `lake_escrita_polars` foram divididos em módulos menores** (`lake_tipos_*`, `schema_*`, `lake_audit_*`, `lake_build_*` e `lake_escrita_polars_largo`), sem mudança de comportamento. Tudo o que era importável dos cinco módulos continua sendo, e é o mesmo objeto; classes e funções mantêm o `__module__` antigo, e os nomes de logger não mudam. Substituir um nome no módulo antigo (`monkeypatch.setattr`, `mock.patch`) é repassado às partes que o usam, como já acontecia em `lake`. **O remendo perde efeito em parte** quando cria um nome que o módulo não tinha (por exemplo, trocar um nome embutido como `open` com `create=True`) ou escreve direto em `vars(módulo)`: nesses casos só o código que ficou no módulo antigo vê a troca.
