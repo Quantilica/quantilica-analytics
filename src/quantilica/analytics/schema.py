@@ -116,6 +116,7 @@ import json
 import logging
 import re
 import tomllib
+import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -1213,6 +1214,13 @@ class EraSchemaResolver:
 
     Renomeia colunas de eras históricas para o nome canônico, assegura casting para
     os dtypes esperados e preenche colunas ausentes em eras antigas com nulos tipados.
+
+    .. deprecated::
+        Sem uso no ecossistema. Use o contrato tipado
+        (:meth:`DataContract.from_toml`), com os nomes de cada era em
+        ``nome_na_fonte``, e :func:`quantilica.analytics.lake_tipos.conform_polars`,
+        que renomeia e converte (a coluna que a era não traz vem em ``missing``,
+        não como coluna nula). Sai na próxima versão MAJOR.
     """
 
     def __init__(
@@ -1223,6 +1231,12 @@ class EraSchemaResolver:
         era_mappings: dict[str, dict[str, str]] | None = None,
         default_values: dict[str, Any] | None = None,
     ) -> None:
+        warnings.warn(
+            "EraSchemaResolver está obsoleto e sai na próxima versão MAJOR; "
+            "use DataContract.from_toml com nome_na_fonte e lake_tipos.conform_polars",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         if isinstance(canonical_schema, DataContract):
             self.schema: dict[str, _DType] = {
                 f.name: f.dtype for f in canonical_schema.fields

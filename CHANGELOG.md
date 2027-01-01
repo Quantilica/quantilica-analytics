@@ -5,6 +5,12 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [Unreleased]
+
+### Depreciado
+
+- **`SmartReader` e `EraSchemaResolver` emitem `DeprecationWarning` ao serem instanciados** (importar não avisa) e serão removidos na próxima versão MAJOR. Ninguém no ecossistema os usa. No lugar de `SmartReader`, `read_csv_resilient`/`read_brazilian_csv` para CSV e o Polars para os outros formatos; no de `EraSchemaResolver`, o contrato tipado (`DataContract.from_toml`) com os nomes de cada era em `nome_na_fonte` e `lake_tipos.conform_polars`, que renomeia e converte (a coluna que a era não traz vem em `missing`, não como coluna nula). Os dois saem da documentação pública.
+
 ## [0.30.0] - 2026-12-31
 
 ### Adicionado
