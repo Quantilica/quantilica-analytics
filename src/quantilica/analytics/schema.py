@@ -81,6 +81,10 @@ TOML layout (keys in Portuguese, as the contracts are written by hand)::
     dominio_posicao = 1          # lookup table "<dataset>/<tabela>" of the codes and,
     dominio_tamanho = 2          # for a composite code, the part (1-based) and its size
     dominios_agrupamento = ["sih-rd/capitulos"]   # tables that group the codes
+    # when the meaning of the code changes over time, instead of dominio
+    # (documentation only; see contrato_dominio):
+    dominios_por_epoca = [{dominio = "d/a", ate = "2007"},    # one line in TOML
+                          {dominio = "d/b", desde = "2008"}]
     derivada = true              # computed from other source columns/fields ...
     derivada_de = ["DT_MOTCOB"]  # ... which derivada_de lists (required by derivada)
 
@@ -118,7 +122,7 @@ import re
 import tomllib
 import warnings
 from collections.abc import Iterable
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -421,6 +425,8 @@ class Field:
         dominio_tamanho (int | None): Documentation only: length of that part.
         dominios_agrupamento (tuple[str, ...]): Documentation only: tables
             (``"<dataset>/<tabela>"``) that group the codes of this column.
+        dominios_por_epoca (tuple[Epoca, ...]): Documentation only: the lookup
+            table by period of the row, instead of ``dominio``.
         derivada (bool): Documentation only: the column is computed from others
             of the source, not read as is (needs ``derivada_de``).
         derivada_de (tuple[str, ...]): Documentation only: the source columns or
@@ -458,6 +464,7 @@ class Field:
     dominios_agrupamento: tuple[str, ...] = ()
     derivada: bool = False
     derivada_de: tuple[str, ...] = ()
+    dominios_por_epoca: tuple[contrato_dominio.Epoca, ...] = ()
 
     def __post_init__(self) -> None:
         for key in (
@@ -466,6 +473,7 @@ class Field:
             "anos",
             "dominios_agrupamento",
             "derivada_de",
+            "dominios_por_epoca",
         ):
             if isinstance(getattr(self, key), list):
                 object.__setattr__(self, key, tuple(getattr(self, key)))
@@ -701,17 +709,17 @@ class DataContract:
         ``falso``, ``separador_decimal``, ``max_invalid_frac`` and ``obrigatoria``,
         plus ``limpeza``, ``tamanho``, ``minimo``, ``remover_prefixo``,
         ``remover_sufixo``, ``separador_milhar``, ``pivo_ano``, ``data_minima`` and
-        ``data_maxima`` only on the columns that declare them (the hash of a contract
-        without them does not change). ``descricao``, ``unidade``,
+        ``data_maxima`` only on the columns that declare them (the hash of a
+        contract without them does not change). ``descricao``, ``unidade``,
         ``chave_cruzamento`` and the domain keys (``dominio``, ``dominio_posicao``,
-        ``dominio_tamanho``, ``dominios_agrupamento``, ``derivada``, ``derivada_de``)
-        are documentation: they do not enter, so editing them does not reconvert. The
-        TOML key order does
-        not matter. Recorded in the footer (``quantilica.contract.sha256``) so that
-        a contract edited without a new ``contract_version`` still reconverts the
-        dataset. A series enters as its template and ``anos`` (``anos`` only on the
-        series); a resolved contract (:meth:`resolve`) hashes its own top-level keys
-        with the columns of its definition, so a new year does not change the hash.
+        ``dominio_tamanho``, ``dominios_agrupamento``, ``dominios_por_epoca``,
+        ``derivada``, ``derivada_de``) are documentation: they do not enter, so
+        editing them does not reconvert. The TOML key order does not matter.
+        Recorded in the footer (``quantilica.contract.sha256``) so that a contract
+        edited without a new ``contract_version`` still reconverts the dataset. A
+        series enters as its template and ``anos`` (``anos`` only on the series); a
+        resolved contract (:meth:`resolve`) hashes its own top-level keys with the
+        columns of its definition, so a new year does not change the hash.
         """
         payload = {
             "id": self.dataset_id,
@@ -817,6 +825,10 @@ class DataContract:
                 ("dominios_agrupamento", list(f.dominios_agrupamento) or None),
                 ("derivada", True if f.derivada else None),
                 ("derivada_de", list(f.derivada_de) or None),
+                (
+                    "dominios_por_epoca",
+                    [asdict(e) for e in f.dominios_por_epoca] or None,
+                ),
             ]
             out += [f"{k} = {_toml(v)}" for k, v in pairs if v is not None]
         return "\n".join(out) + "\n"
@@ -935,6 +947,11 @@ def _toml(value: Any) -> str:
         return "true" if value else "false"
     if isinstance(value, list):
         return "[" + ", ".join(_toml(v) for v in value) + "]"
+    if isinstance(value, dict):
+        pares = ", ".join(
+            f"{k} = {_toml(v)}" for k, v in value.items() if v is not None
+        )
+        return "{" + pares + "}"
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False)
     return repr(value)
@@ -970,6 +987,7 @@ _COLUMN_KEYS = {
     "dominios_agrupamento",
     "derivada",
     "derivada_de",
+    "dominios_por_epoca",
 }
 _DATASET_KEYS = {"id", "contract_version", "colunas_extras", "max_invalid_frac"}
 
@@ -1153,6 +1171,10 @@ def _contract_from_mapping(data: dict[str, Any]) -> DataContract:
             if not isinstance(col.get(key), str):
                 raise ContratoInvalido(f"{where}: falta {key}")
         tipo = col["tipo"].strip()
+        try:
+            epocas = contrato_dominio.ler_epocas(col.get("dominios_por_epoca", []))
+        except ValueError as exc:
+            raise ContratoInvalido(f"{where}: {exc}") from exc
         fields.append(
             Field(
                 name=col["nome"],
@@ -1193,6 +1215,7 @@ def _contract_from_mapping(data: dict[str, Any]) -> DataContract:
                 derivada_de=_text_list(
                     col.get("derivada_de", []), where, "derivada_de"
                 ),
+                dominios_por_epoca=epocas,
                 unidade=col.get("unidade"),
                 chave_cruzamento=bool(col.get("chave_cruzamento", False)),
             )

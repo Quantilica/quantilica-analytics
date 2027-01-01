@@ -5,7 +5,11 @@ Moradia própria para não engordar :mod:`quantilica.analytics.schema`.
 * **Só documentação (fora do ``sha256``):** ``dominio`` (``"<dataset>/<tabela>"``),
   ``dominio_posicao`` e ``dominio_tamanho`` (parte do código composto que o domínio
   descreve), ``dominios_agrupamento`` (lista de ``"<dataset>/<tabela>"``),
-  ``derivada`` e ``derivada_de``.
+  ``derivada`` e ``derivada_de``; e ``dominios_por_epoca``, para o código que muda
+  de sentido com o tempo: uma lista de ``{dominio, desde, ate}``, em ordem
+  cronológica e sem sobreposição, no lugar de ``dominio``. ``desde``/``ate`` são
+  ``"AAAA"`` ou ``"AAAA-MM"`` (competência), valem as duas pontas e uma delas pode
+  faltar (intervalo aberto). Período fora de todas as entradas não tem tabela.
 * **Entram no ``sha256``:** ``data_minima`` e ``data_maxima``, só em coluna
   ``date``/``timestamp``/``timestamp_utc``: data ISO fixa (``"1900-01-01"``); a
   ``data_maxima`` aceita também ``"geracao"`` (a data de geração do arquivo, quando o
@@ -17,6 +21,7 @@ Moradia própria para não engordar :mod:`quantilica.analytics.schema`.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -27,6 +32,90 @@ GERACAO = "geracao"
 TIPOS_TEMPORAIS = ("date", "timestamp", "timestamp_utc")
 DOMINIO_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$")
 _DATA_ISO = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_PERIODO = re.compile(r"^(\d{4})(?:-(0[1-9]|1[0-2]))?$")
+_CHAVES_EPOCA = ("dominio", "desde", "ate")
+
+
+@dataclass(frozen=True)
+class Epoca:
+    """Tabela de domínio que vale num intervalo (``dominios_por_epoca``).
+
+    ``desde``/``ate``: ``"AAAA"`` ou ``"AAAA-MM"``; ``None`` deixa a ponta aberta.
+    """
+
+    dominio: str
+    desde: str | None = None
+    ate: str | None = None
+
+    @property
+    def inicio(self) -> int | None:
+        """Primeira competência (``AAAAMM``); ``None`` sem ``desde``."""
+        return _competencia(self.desde, 1)
+
+    @property
+    def fim(self) -> int | None:
+        """Última competência (``AAAAMM``); ``None`` sem ``ate``."""
+        return _competencia(self.ate, 12)
+
+
+def _competencia(texto: Any, mes: int) -> int | None:
+    achado = _PERIODO.match(texto) if isinstance(texto, str) else None
+    if achado is None:
+        return None
+    return int(achado[1]) * 100 + int(achado[2] or mes)
+
+
+def ler_epocas(valor: Any) -> tuple[Epoca, ...]:
+    """O valor lido do TOML como épocas; ``ValueError`` se a forma estiver errada."""
+    if not isinstance(valor, list) or not all(isinstance(v, dict) for v in valor):
+        raise ValueError("dominios_por_epoca deve ser uma lista de tabelas")
+    out: list[Epoca] = []
+    for item in valor:
+        if ruins := sorted(set(item) - set(_CHAVES_EPOCA)):
+            raise ValueError(f"dominios_por_epoca: chaves desconhecidas {ruins}")
+        out.append(Epoca(item.get("dominio"), item.get("desde"), item.get("ate")))
+    return tuple(out)
+
+
+def _problemas_epocas(f: Field) -> list[str]:
+    epocas = f.dominios_por_epoca
+    if not epocas:
+        return []
+    out: list[str] = []
+    if f.dominio is not None or f.dominios_agrupamento:
+        out.append(
+            "dominios_por_epoca não convive com dominio nem dominios_agrupamento"
+        )
+    for e in epocas:
+        if not isinstance(e.dominio, str) or not DOMINIO_RE.match(e.dominio):
+            out.append(
+                "dominios_por_epoca: dominio deve ser '<dataset>/<tabela>' em "
+                f"minúsculas (veio {e.dominio!r})"
+            )
+        ruins = [
+            v for v in (e.desde, e.ate) if v is not None and _competencia(v, 1) is None
+        ]
+        if ruins:
+            out.append(
+                'dominios_por_epoca: desde e ate são "AAAA" ou "AAAA-MM" '
+                f"(veio {ruins[0]!r})"
+            )
+        elif e.desde is None and e.ate is None:
+            out.append("dominios_por_epoca: cada entrada precisa de desde ou ate")
+        elif e.inicio is not None and e.fim is not None and e.inicio > e.fim:
+            out.append(
+                f"dominios_por_epoca: desde ({e.desde}) é posterior a ate ({e.ate})"
+            )
+    if out:
+        return out
+    for a, b in zip(epocas, epocas[1:], strict=False):
+        if a.fim is not None and b.inicio is not None and a.fim < b.inicio:
+            continue
+        if a.inicio is not None and b.fim is not None and b.fim < a.inicio:
+            out.append("dominios_por_epoca deve vir em ordem cronológica")
+        else:
+            out.append(f"dominios_por_epoca: {a.dominio} e {b.dominio} se sobrepõem")
+    return out
 
 
 def data_texto(valor: Any) -> Any:
@@ -80,8 +169,9 @@ def problemas(f: Field, tipo: str) -> list[str]:
             continue
         if not _inteiro_positivo(valor):
             out.append(f"{chave} deve ser um inteiro >= 1")
-        elif f.dominio is None:
-            out.append(f"{chave} só vale com dominio")
+        elif f.dominio is None and not f.dominios_por_epoca:
+            out.append(f"{chave} só vale com dominio ou dominios_por_epoca")
+    out.extend(_problemas_epocas(f))
     ruins = _lista_dominios(f.dominios_agrupamento)
     if ruins:
         out.append(
