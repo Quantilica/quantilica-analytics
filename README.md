@@ -24,7 +24,6 @@ O pacote utiliza as melhores ferramentas modernas para processamento de dados de
 
 ### 1. `quantilica.analytics.reader`
 Leitura de arquivos brutos, guiada ou não por um manifesto do core.
-- `SmartReader.read()` / `.scan()`: `CSV` (padrão `;` e `latin-1`, com recuo de codificação), `Parquet`, `JSON` e `Excel` (`.xlsx`/`.xls`); aceita o caminho ou um `DownloadManifest`.
 - `read_brazilian_csv()` e `read_csv_resilient()`: CSVs de dados abertos brasileiros (separador `;`, decimal `,`, codificação incerta, linhas quebradas); `normalize_brazilian_numbers()`.
 - `quantilica.analytics.dbf`: `read_dbf()` e `read_dbc()` (dBase e DBC do DATASUS, sem dependências extras).
 - `quantilica.analytics.fixed_width`: layouts de largura fixa (`layout_from_datasus`, `layout_from_sas_input`) e a consulta DuckDB que os lê (`fixed_width_sql`).
@@ -32,7 +31,7 @@ Leitura de arquivos brutos, guiada ou não por um manifesto do core.
 ### 2. `quantilica.analytics.schema`
 Contratos de dados para garantir consistência entre datasets.
 - `DataContract` e `Field`: nomes de colunas, tipos e campos obrigatórios; `validate()` levanta erro se a fonte oficial alterar o layout do arquivo.
-- `EraSchemaResolver`: renomeia colunas de eras históricas para o nome canônico, aplica os tipos esperados e preenche com nulos tipados o que falta nas eras antigas.
+- Contrato tipado (`DataContract.from_toml`): em `nome_na_fonte`, os nomes que cada coluna teve nas eras históricas.
 
 ### 3. `quantilica.analytics.writer`
 Escrita padronizada de Parquet.
@@ -72,15 +71,15 @@ uv add "quantilica-analytics[geo]" --index https://index.quantilica.com/simple/
 ## Uso Rápido
 
 ```python
-from quantilica.analytics.reader import SmartReader
+from quantilica.analytics.reader import read_brazilian_csv
 from quantilica.analytics.writer import to_parquet
 from quantilica.core.manifests import DownloadManifest
 
 # Manifesto de um download feito pelo core (o sidecar fica ao lado do bruto)
 manifest = DownloadManifest.read_json("data/raw/dataset.csv.manifest.json")
 
-# Lê o arquivo apontado pelo manifesto (CSV: ';' e latin-1 por padrão)
-df = SmartReader().read(manifest)
+# Lê o CSV apontado pelo manifesto
+df = read_brazilian_csv(manifest.path)
 
 # Grava o Parquet com rastreabilidade total (proveniência injetada nos metadados)
 to_parquet(df, "data/processed/dataset.parquet", manifest=manifest)
