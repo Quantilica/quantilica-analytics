@@ -88,3 +88,11 @@ def test_remendo_em_lake_chega_ao_caminho_largo(
 
     monkeypatch.setattr(lake, "_WIDE_CSV_COLUMNS", 7)
     assert lake_escrita_polars_largo._WIDE_CSV_COLUMNS == 7
+
+
+@pytest.mark.parametrize("fachada", ["lake", *FACHADAS])
+def test_fachada_vai_por_pickle_como_referencia(fachada: str) -> None:
+    # A ponte troca a classe do módulo: sem ``__reduce__``, o ``cloudpickle``
+    # (e o ``pickle``) não conseguem levar a fachada a outro processo.
+    modulo = importlib.import_module(f"quantilica.analytics.{fachada}")
+    assert pickle.loads(pickle.dumps(modulo)) is modulo

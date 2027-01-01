@@ -23,6 +23,7 @@ of the module.
 
 from __future__ import annotations
 
+import importlib
 import sys
 import types
 from typing import Any
@@ -121,6 +122,14 @@ def _estado(nome: str) -> property:
 
 class _Repasse(types.ModuleType):
     """Module type of a facade: a replaced name is replaced in its owners too."""
+
+    def __reduce__(self) -> tuple[Any, tuple[str]]:
+        """Pickle the facade by reference, as its import.
+
+        ``cloudpickle`` recognises a module by its exact type, so without this a
+        function that names a facade fails with ``cannot pickle 'module' object``.
+        """
+        return (importlib.import_module, (self.__name__,))
 
     def __setattr__(self, nome: str, valor: Any) -> None:
         super().__setattr__(nome, valor)  # a name of ESTADO goes to its descriptor
