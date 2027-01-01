@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import polars as pl
@@ -28,6 +29,45 @@ def _direct_cast(f: Field, src: Any, col: pl.Expr) -> tuple[pl.Expr, pl.Expr] | 
     if out is None:
         return done
     return pl.when(out).then(None).otherwise(value), lost | out
+
+
+def _decimal_room(digits: int) -> float:
+    """The smallest float ``>= 10**digits``: ``abs(x) < room`` means
+    ``abs(x) < 10**digits`` exactly (``1e37`` as a float is below ``10**37``)."""
+    room = float(10**digits)
+    return math.nextafter(room, math.inf) if int(room) < 10**digits else room
+
+
+def _direct_decimal(
+    target: pl.Decimal, src: Any, col: pl.Expr
+) -> tuple[pl.Expr, pl.Expr]:
+    """``(typed value, failed flag)`` of a numeric column into ``decimal(p,s)``."""
+    not_null = col.is_not_null()
+    # Cast at the full precision and only then narrow: a decimal that does not
+    # fit the narrower one is null, while the cast from a float raises when
+    # rounding carries over the precision (99999999.999 in decimal(10,2)), even
+    # with ``strict=False``.
+    wide = pl.Decimal(38, target.scale)
+    if not src.is_float():
+        # integer or decimal: exact, never through a float
+        exact = col
+        if src == pl.Int128:  # Polars 1.37 lets the minimum through the narrowing
+            exact = pl.when(col != pl.lit(-(2**127), pl.Int128)).then(col)
+        value = exact.cast(wide, strict=False).cast(target, strict=False)
+        back = value.cast(src, strict=False)  # null or different: rounded
+        lost = not_null & (value.is_null() | back.is_null() | (back != col))
+    else:
+        as_float = col.cast(pl.Float64, strict=False)
+        room = _decimal_room((target.precision or 38) - (target.scale or 0))
+        fits = as_float.is_finite() & (as_float.abs() < room)
+        # what is out of range is dropped before the cast
+        value = (
+            pl.when(fits).then(col).cast(wide, strict=False).cast(target, strict=False)
+        )
+        lost = not_null & (
+            ~fits | value.is_null() | (value.cast(pl.Float64) != as_float)
+        )
+    return pl.when(lost).then(None).otherwise(value), lost
 
 
 def _direct_cast_raw(
@@ -73,22 +113,7 @@ def _direct_cast_raw(
     if isinstance(target, pl.Decimal):
         if not numeric:
             return None
-        as_float = col.cast(pl.Float64, strict=False)
-        room = 10.0 ** ((target.precision or 38) - (target.scale or 0))
-        fits = as_float.is_finite() & (as_float.abs() < room)
-        # Rounding can carry a value within the range over the precision
-        # (99999999.999 in decimal(10,2)), and the cast from a float raises then,
-        # even with ``strict=False``. So: drop what is out of range, round at the
-        # full precision and only then narrow (a decimal that does not fit the
-        # narrower one is null, which counts as a failure like any other).
-        wide = pl.Decimal(38, target.scale)
-        value = (
-            pl.when(fits).then(col).cast(wide, strict=False).cast(target, strict=False)
-        )
-        lost = not_null & (
-            ~fits | value.is_null() | (value.cast(pl.Float64) != as_float)
-        )
-        return pl.when(lost).then(None).otherwise(value), lost
+        return _direct_decimal(target, src, col)
     if tipo == "time" and src == pl.Time:
         # the Parquet keeps microseconds: a finer fraction is a failure, not a crash
         lost = not_null & (col.cast(pl.Int64) % 1000 != 0)

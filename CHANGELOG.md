@@ -7,6 +7,15 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Corrigido
+
+- **Os limites de `decimal(p,s)` em colunas já numéricas passam a ser exatos.** A faixa era conferida em `float`:
+  - um inteiro ou `Decimal` que cabe, perto do limite, virava nulo (`999999999999999999` em `decimal(18,0)`); agora converte;
+  - um `Decimal` com mais casas do que o tipo, e dígitos demais para o `float`, era arredondado sem aviso; agora vira nulo e conta em `cast_nulls`, como os demais arredondamentos;
+  - um `float` como `1e37`, que é menor que 10^37, era recusado em `decimal(37,0)`; agora converte.
+
+  Parquet já gravado não muda sozinho. No primeiro caso o nulo ficou contado em `cast_nulls` no rodapé; no segundo, não.
+
 ## [0.33.0] - 2027-01-01
 
 ### Alterado
