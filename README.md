@@ -44,7 +44,14 @@ Motor do lake Hive em Parquet.
 - `lake_audit`: auditoria de integridade, proveniência e completude do lake.
 - `lake_publish`: marcador de atualização, manifesto do build e arquivo de estado.
 
-### 5. `quantilica.analytics.geo`
+### 5. `quantilica.analytics.lake_comum`
+Peças para o `lake.py` e o leitor de um fetcher.
+- `load_packaged_contract(pacote, dataset_id)` e `one_line(exc)`.
+- `membros_csv(arquivo)` e `membro_em_utf8(arquivo, membro, ("utf-8-sig", "cp1252"))`: o CSV de um ZIP regravado em UTF-8, em blocos e sem trocar byte por U+FFFD; `transcodificar_para_utf8()` faz o mesmo de um arquivo já aberto.
+- `sanear_nomes_de_colunas(df)`: nomes sem controle, únicos e com até 128 caracteres.
+- `nome_simples("Razão Social")` -> `razao_social`.
+
+### 6. `quantilica.analytics.geo`
 Dimensões geográficas canônicas (`get_dim_geo`, `get_dim_uf`), conversão de código de município IBGE entre 6 e 7 dígitos e utilitários de geometria (WKB e bbox; o extra `geo` traz geopandas, pyogrio, pyproj e shapely).
 `extract_wkb_and_bbox(..., make_valid=True)` sanea polígonos inválidos (auto-interseção, anel aberto, partes sobrepostas) no estilo do `ST_MakeValid`, mantém o WKB original das feições alteradas (`geom_wkb_original`) e registra o resultado em `geom_status`.
 
