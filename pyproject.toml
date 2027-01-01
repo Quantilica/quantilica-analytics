@@ -97,6 +97,9 @@ max-statements = 80
 "src/quantilica/analytics/geo.py" = ["C901"]
 "src/quantilica/analytics/lake_arquivos.py" = ["PLR0913"]
 "src/quantilica/analytics/lake_audit.py" = ["C901", "PLR0915", "PLR0912", "PLR0913"]
+"src/quantilica/analytics/lake_audit_origens.py" = ["C901", "PLR0912"]
+"src/quantilica/analytics/lake_audit_parquet.py" = ["C901"]
+"src/quantilica/analytics/lake_audit_varredura.py" = ["C901", "PLR0912"]
 "src/quantilica/analytics/lake_build.py" = ["C901", "PLR0915", "PLR0912", "PLR0913"]
 "src/quantilica/analytics/lake_escrita_duckdb.py" = ["C901", "PLR0915", "PLR0912", "PLR0913"]
 "src/quantilica/analytics/lake_escrita_polars.py" = ["C901", "PLR0913"]
@@ -107,8 +110,10 @@ max-statements = 80
 "src/quantilica/analytics/lake_rodape.py" = ["PLR0913"]
 "src/quantilica/analytics/lake_spec.py" = ["C901", "PLR0913"]
 "src/quantilica/analytics/lake_tipos.py" = ["C901", "PLR0915", "PLR0912"]
+"src/quantilica/analytics/lake_tipos_colunas.py" = ["C901"]
+"src/quantilica/analytics/lake_tipos_direto.py" = ["C901", "PLR0912"]
 "src/quantilica/analytics/reader.py" = ["C901", "PLR0912", "PLR0913"]
-"src/quantilica/analytics/schema.py" = ["C901", "PLR0912"]
+"src/quantilica/analytics/schema_validacao.py" = ["C901", "PLR0912"]
 # <<< teto de complexidade
 
 [tool.pyright]

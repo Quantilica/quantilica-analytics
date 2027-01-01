@@ -53,6 +53,7 @@ Import it as ``quantilica.analytics.lake_build`` (the package ``__init__`` does
 not re-export the function, so the name does not shadow the module).
 """
 
+# ruff: noqa: F401
 from __future__ import annotations
 
 import contextlib
@@ -79,6 +80,80 @@ from typing import Any
 from quantilica.core.lake import load_lake_converter
 
 from quantilica.analytics.lake import IF_CONVERTER_OLDER_ENV, LAKE_SCRATCH_ENV
+from quantilica.analytics.lake_build_ambiente import (
+    _acquire_wake_lock as _acquire_wake_lock,
+)
+from quantilica.analytics.lake_build_ambiente import _check_disk as _check_disk
+from quantilica.analytics.lake_build_ambiente import _dataset_sizes as _dataset_sizes
+from quantilica.analytics.lake_build_ambiente import _dir_size as _dir_size
+from quantilica.analytics.lake_build_ambiente import (
+    _existing_ancestor as _existing_ancestor,
+)
+from quantilica.analytics.lake_build_ambiente import (
+    _resolve_converter as _resolve_converter,
+)
+from quantilica.analytics.lake_build_ambiente import _volume_of as _volume_of
+from quantilica.analytics.lake_build_ambiente import _VolumeNeed as _VolumeNeed
+from quantilica.analytics.lake_build_ambiente import keep_awake as keep_awake
+from quantilica.analytics.lake_build_base import _MESSAGE_LIMIT as _MESSAGE_LIMIT
+from quantilica.analytics.lake_build_base import BUILD_DIRNAME as BUILD_DIRNAME
+from quantilica.analytics.lake_build_base import (
+    DEFAULT_DISK_FACTOR as DEFAULT_DISK_FACTOR,
+)
+from quantilica.analytics.lake_build_base import (
+    DEFAULT_SCRATCH_FACTOR as DEFAULT_SCRATCH_FACTOR,
+)
+from quantilica.analytics.lake_build_base import DUCKDB_MEMORY_ENV as DUCKDB_MEMORY_ENV
+from quantilica.analytics.lake_build_base import (
+    DUCKDB_THREADS_ENV as DUCKDB_THREADS_ENV,
+)
+from quantilica.analytics.lake_build_base import (
+    EVENT_RUN_COMPLETE as EVENT_RUN_COMPLETE,
+)
+from quantilica.analytics.lake_build_base import EVENT_RUN_START as EVENT_RUN_START
+from quantilica.analytics.lake_build_base import PROFILE_ALIASES as PROFILE_ALIASES
+from quantilica.analytics.lake_build_base import PROFILES as PROFILES
+from quantilica.analytics.lake_build_base import (
+    RESUMES_FORCED_RUN as RESUMES_FORCED_RUN,
+)
+from quantilica.analytics.lake_build_base import STATUS_ERROR as STATUS_ERROR
+from quantilica.analytics.lake_build_base import STATUS_OK as STATUS_OK
+from quantilica.analytics.lake_build_base import (
+    TERMINATE_GRACE_SECONDS as TERMINATE_GRACE_SECONDS,
+)
+from quantilica.analytics.lake_build_base import BuildSummary as BuildSummary
+from quantilica.analytics.lake_build_base import (
+    InsufficientDiskError as InsufficientDiskError,
+)
+from quantilica.analytics.lake_build_base import LakeBuildError as LakeBuildError
+from quantilica.analytics.lake_build_base import SourceSummary as SourceSummary
+from quantilica.analytics.lake_build_base import TaskRecord as TaskRecord
+from quantilica.analytics.lake_build_base import _Task as _Task
+from quantilica.analytics.lake_build_base import logger as logger
+from quantilica.analytics.lake_build_estado import _append_line as _append_line
+from quantilica.analytics.lake_build_estado import _append_record as _append_record
+from quantilica.analytics.lake_build_estado import _close_run as _close_run
+from quantilica.analytics.lake_build_estado import (
+    _end_with_newline as _end_with_newline,
+)
+from quantilica.analytics.lake_build_estado import _load_runs as _load_runs
+from quantilica.analytics.lake_build_estado import _new_run_id as _new_run_id
+from quantilica.analytics.lake_build_estado import _open_run as _open_run
+from quantilica.analytics.lake_build_estado import _read_run as _read_run
+from quantilica.analytics.lake_build_estado import _run_order as _run_order
+from quantilica.analytics.lake_build_estado import _RunState as _RunState
+from quantilica.analytics.lake_build_processos import _describe_exit as _describe_exit
+from quantilica.analytics.lake_build_processos import (
+    _interrupts_as_keyboard_interrupt as _interrupts_as_keyboard_interrupt,
+)
+from quantilica.analytics.lake_build_processos import _join_messages as _join_messages
+from quantilica.analytics.lake_build_processos import _kill_tree as _kill_tree
+from quantilica.analytics.lake_build_processos import _Pool as _Pool
+from quantilica.analytics.lake_build_processos import _Running as _Running
+from quantilica.analytics.lake_build_processos import _running as _running
+from quantilica.analytics.lake_build_processos import _task_main as _task_main
+from quantilica.analytics.lake_build_processos import _WindowsJob as _WindowsJob
+from quantilica.analytics.lake_ponte import instalar as _instalar
 from quantilica.analytics.lake_publish import (
     LakePublishError,
     clear_marker,
@@ -88,803 +163,6 @@ from quantilica.analytics.lake_publish import (
     write_build_manifest,
     write_marker,
 )
-
-logger = logging.getLogger("quantilica.analytics.lake_build")
-
-BUILD_DIRNAME = ".build"
-DUCKDB_MEMORY_ENV = "QUANTILICA_DUCKDB_MEMORY"
-DUCKDB_THREADS_ENV = "QUANTILICA_DUCKDB_THREADS"
-EVENT_RUN_COMPLETE = "run_complete"
-EVENT_RUN_START = "run_start"
-# Marca de capacidade: esta versão retoma a execução interrompida iniciada com
-# ``force`` (as anteriores recomeçam do zero quando recebem ``force``).
-RESUMES_FORCED_RUN = True
-STATUS_OK = "ok"
-STATUS_ERROR = "erro"
-# Estimativas conservadoras da pré-checagem de disco, como fração do bruto
-# pendente: o Parquet do lake fica em ~35% do bruto (380 GB de 1,1 TB); a
-# extração de ZIP/7z e o temporário do DuckDB são transitórios, por arquivo.
-DEFAULT_DISK_FACTOR = 0.6
-DEFAULT_SCRATCH_FACTOR = 0.25
-# Tempo para os filhos saírem após SIGTERM antes do SIGKILL na árvore inteira.
-TERMINATE_GRACE_SECONDS = 5.0
-_MESSAGE_LIMIT = 2000
-
-PROFILES: dict[str, dict[str, Any]] = {
-    "batch": {"workers": 6, "memory": "14GB"},
-    "monolithic": {"workers": 1, "memory": "64GB"},
-}
-# Nomes antigos, aceitos com aviso de depreciação.
-PROFILE_ALIASES: dict[str, str] = {
-    "96gb-batch": "batch",
-    "96gb-monolithic": "monolithic",
-}
-
-
-class LakeBuildError(RuntimeError):
-    """The build cannot start (bad arguments, unknown source, no space)."""
-
-
-class InsufficientDiskError(LakeBuildError):
-    """Free space on a volume is below the estimate for the pending raw data."""
-
-
-@dataclass
-class TaskRecord:
-    """One line of the ``.build/*.jsonl`` state: a finished task.
-
-    ``status`` is ``"ok"`` or ``"erro"``; ``errors`` counts the converter's
-    error messages (``message`` carries the first ones, or the traceback of an
-    exception, or how the process died). Times are ISO 8601 in UTC.
-    """
-
-    run_id: str
-    source: str
-    dataset: str
-    started_at: str
-    finished_at: str
-    seconds: float
-    status: str
-    converted: int = 0
-    skipped: int = 0
-    errors: int = 0
-    message: str | None = None
-
-    @property
-    def ok(self) -> bool:
-        return self.status == STATUS_OK
-
-
-@dataclass
-class SourceSummary:
-    """Totals of one source in a run (files counted by the converters)."""
-
-    source: str
-    converted: int = 0
-    skipped: int = 0
-    errors: int = 0
-    tasks_ok: int = 0
-    tasks_failed: int = 0
-    tasks_already_done: int = 0
-    failed_datasets: list[str] = field(default_factory=list)
-
-
-@dataclass
-class BuildSummary:
-    """What :func:`lake_build` did.
-
-    * ``sources``: per-source totals (only sources that had tasks);
-    * ``failed_tasks``: the tasks that failed in this run;
-    * ``previous_failures``: ``(source, dataset)`` that failed in an earlier run
-      in the run being resumed and were left alone because ``retry_errors`` was
-      off;
-    * ``ignored_sources``: folders skipped because they have no converter;
-    * ``failed_sources``: sources whose dataset list could not be read;
-    * ``resumed_run``: this run continued an interrupted one (same ``run_id``
-      and state file) instead of starting a new run;
-    * ``force``: the run reconverts with ``force`` (it was started with it, or it
-      is the resumption of a run that was).
-
-    :attr:`has_errors` is what a command should turn into its exit code.
-    """
-
-    run_id: str
-    state_file: Path
-    sources: dict[str, SourceSummary] = field(default_factory=dict)
-    failed_tasks: list[TaskRecord] = field(default_factory=list)
-    previous_failures: list[tuple[str, str]] = field(default_factory=list)
-    ignored_sources: dict[str, str] = field(default_factory=dict)
-    failed_sources: dict[str, str] = field(default_factory=dict)
-    seconds: float = 0.0
-    resumed_run: bool = False
-    force: bool = False
-
-    @property
-    def has_errors(self) -> bool:
-        return bool(self.failed_tasks or self.previous_failures or self.failed_sources)
-
-    @property
-    def converted(self) -> int:
-        return sum(s.converted for s in self.sources.values())
-
-    @property
-    def skipped(self) -> int:
-        return sum(s.skipped for s in self.sources.values())
-
-    @property
-    def errors(self) -> int:
-        return sum(s.errors for s in self.sources.values())
-
-    def to_dict(self) -> dict[str, Any]:
-        data = asdict(self)
-        data["state_file"] = str(self.state_file)
-        data["has_errors"] = self.has_errors
-        return data
-
-    def format(self) -> str:
-        """Plain-text report, one line per source."""
-        lines = [f"lake build {self.run_id} ({self.seconds:.0f}s)"]
-        if self.resumed_run:
-            lines.append(
-                "  resumed: continued an interrupted run"
-                + (" (force)" if self.force else "")
-            )
-        for s in self.sources.values():
-            lines.append(
-                f"  {s.source}: converted={s.converted} skipped={s.skipped} "
-                f"errors={s.errors} | tasks ok={s.tasks_ok} failed={s.tasks_failed} "
-                f"already_done={s.tasks_already_done}"
-            )
-            lines.extend(f"    failed: {s.source}/{d}" for d in s.failed_datasets)
-        lines.extend(
-            f"  failed earlier (not retried): {src}/{ds}"
-            for src, ds in self.previous_failures
-        )
-        lines.extend(
-            f"  source failed: {s}: {r}" for s, r in self.failed_sources.items()
-        )
-        lines.extend(f"  ignored: {s}: {r}" for s, r in self.ignored_sources.items())
-        lines.append("  result: " + ("ERRORS" if self.has_errors else "ok"))
-        return "\n".join(lines)
-
-
-@dataclass(frozen=True)
-class _Task:
-    source: str
-    dataset: str
-    input_dir: Path
-    size: int  # raw bytes of this dataset (its folder; see ``_dataset_sizes``)
-    converter: Any  # None: entry point; str "pkg.mod:attr"; or a picklable object
-    source_size: int = 0  # raw bytes of the whole source folder
-
-
-# --- keep awake -----------------------------------------------------------
-
-
-@contextlib.contextmanager
-def keep_awake(reason: str = "building the Quantilica lake") -> Iterator[None]:
-    """Keep the machine from suspending while the block runs.
-
-    Windows: ``SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)``,
-    restored on exit. macOS: ``caffeinate -i -w <pid>``. Linux:
-    ``systemd-inhibit`` when it is in ``PATH``. The helper process is ended on
-    exit and also stops by itself if this process dies. Without any of them it
-    only logs a warning, and the block runs anyway.
-    """
-    release = _acquire_wake_lock(reason)
-    try:
-        yield
-    finally:
-        release()
-
-
-def _acquire_wake_lock(reason: str):
-    def nothing() -> None:
-        pass
-
-    try:
-        if sys.platform.startswith("win"):
-            import ctypes
-
-            es_continuous, es_system_required = 0x80000000, 0x00000001
-            kernel32 = ctypes.windll.kernel32  # pyright: ignore[reportAttributeAccessIssue]  # ctypes.windll só existe no Windows
-            kernel32.SetThreadExecutionState(es_continuous | es_system_required)
-            return lambda: kernel32.SetThreadExecutionState(es_continuous)
-        if sys.platform == "darwin":
-            cmd = ["caffeinate", "-i", "-w", str(os.getpid())]
-        elif shutil.which("systemd-inhibit"):
-            # O auxiliar morre sozinho quando este processo some (kill -0).
-            cmd = [
-                "systemd-inhibit",
-                "--what=idle:sleep",
-                "--who=quantilica",
-                f"--why={reason}",
-                "--mode=block",
-                "sh",
-                "-c",
-                'while kill -0 "$0" 2>/dev/null; do sleep 5; done',
-                str(os.getpid()),
-            ]
-        else:
-            logger.warning("no way to block suspension on this system; continuing")
-            return nothing
-        helper = subprocess.Popen(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        time.sleep(0.2)  # falha imediata (sem sessão logind, binário ausente)
-        if helper.poll() is not None:
-            logger.warning("%s exited at once; the system may suspend", cmd[0])
-            return nothing
-
-        def stop() -> None:
-            helper.terminate()
-            try:
-                helper.wait(5)
-            except subprocess.TimeoutExpired:
-                helper.kill()
-
-        return stop
-    except Exception as exc:  # noqa: BLE001 - nunca impede o build
-        logger.warning("could not block suspension (%s); continuing", exc)
-        return nothing
-
-
-# --- planning -------------------------------------------------------------
-
-
-def _dir_size(path: Path) -> int:
-    total = 0
-    stack = [str(path)]
-    while stack:
-        try:
-            with os.scandir(stack.pop()) as entries:
-                for entry in entries:
-                    try:
-                        if entry.is_dir(follow_symlinks=False):
-                            stack.append(entry.path)
-                        elif entry.is_file():
-                            total += entry.stat().st_size
-                    except OSError:
-                        pass
-        except OSError:
-            pass
-    return total
-
-
-def _dataset_sizes(
-    folder: Path, datasets: list[str], source_size: int
-) -> dict[str, int]:
-    """Raw bytes of each dataset of a source, to dispatch the largest first.
-
-    A dataset that has a folder of its own under the source (``<source>/<dataset>``,
-    the layout of the raw tree) weighs that folder. What is left of the source
-    (``source_size`` minus those folders) is shared equally by the datasets with
-    no folder (several datasets that come from one folder); with no folder at all
-    the source is shared equally and the datasets keep the order of the converter.
-    """
-    own = {ds: _dir_size(folder / ds) for ds in datasets if (folder / ds).is_dir()}
-    rest = [ds for ds in datasets if ds not in own]
-    share = max(source_size - sum(own.values()), 0) // len(rest) if rest else 0
-    return {ds: own[ds] if ds in own else share for ds in datasets}
-
-
-def _resolve_converter(source: str, ref: Any) -> Any | None:
-    """The converter for ``source``: ``ref`` (object or ``"pkg.mod:attr"``) or
-    the ``quantilica.lake`` entry point."""
-    if ref is None:
-        return load_lake_converter(source)
-    if isinstance(ref, str):
-        module_name, _, attr = ref.partition(":")
-        return getattr(importlib.import_module(module_name), attr)
-    return ref
-
-
-def _existing_ancestor(path: Path) -> Path:
-    probe = path.resolve()
-    while not probe.exists() and probe != probe.parent:
-        probe = probe.parent
-    return probe
-
-
-def _volume_of(path: Path) -> object:
-    """Identity of the volume that holds ``path`` (an existing path)."""
-    return os.stat(path).st_dev
-
-
-@dataclass
-class _VolumeNeed:
-    """What one run asks of one volume."""
-
-    probe: Path
-    required: int = 0
-    names: list[str] = field(default_factory=list)
-    sources: list[str] = field(default_factory=list)
-
-    def add(self, amount: int, name: str, source: str | None = None) -> None:
-        self.required += amount
-        if name not in self.names:
-            self.names.append(name)
-        if source is not None and source not in self.sources:
-            self.sources.append(source)
-
-
-def _check_disk(
-    lake_dir: Path,
-    scratch: Path | None,
-    source_bytes: Mapping[str, int],
-    disk_factor: float,
-    scratch_factor: float,
-) -> None:
-    """Raise :class:`InsufficientDiskError` if the volumes cannot hold the run.
-
-    ``source_bytes`` is the pending raw data of each source. Each source needs
-    ``bytes * disk_factor`` on the volume where its folder really is: a source
-    folder that is a link (a symbolic link, a Windows junction) counts on the
-    volume it points to, not on the one of the lake root. Scratch work needs
-    ``bytes * scratch_factor``, on the scratch volume, or on the volume of the
-    source it works for when there is no scratch directory; a volume is counted
-    once, whoever uses it.
-    """
-    needs: dict[object, _VolumeNeed] = {}
-
-    def need_for(path: Path) -> _VolumeNeed:
-        probe = _existing_ancestor(path)  # resolves links
-        return needs.setdefault(_volume_of(probe), _VolumeNeed(probe))
-
-    scratch_total = 0
-    for source, size in source_bytes.items():
-        here = need_for(lake_dir / source)
-        here.add(int(size * disk_factor), "lake", source)
-        scratch_need = int(size * scratch_factor)
-        if scratch is None:
-            here.add(scratch_need, "scratch")
-        else:
-            scratch_total += scratch_need
-    if scratch is not None:
-        need_for(scratch).add(scratch_total, "scratch")
-    pending_bytes = sum(source_bytes.values())
-    for need in needs.values():
-        free = shutil.disk_usage(need.probe).free
-        if free < need.required:
-            where = f" (sources: {', '.join(need.sources)})" if need.sources else ""
-            raise InsufficientDiskError(
-                f"not enough free space for {' + '.join(need.names)} on "
-                f"{need.probe}{where}: {free / 1e9:.1f} GB free, about "
-                f"{need.required / 1e9:.1f} GB needed there for "
-                f"{pending_bytes / 1e9:.1f} GB of pending raw data in all "
-                f"(disk_factor={disk_factor}, scratch_factor={scratch_factor}); "
-                "free space or pass check_disk=False to ignore"
-            )
-
-
-@dataclass
-class _RunState:
-    """What one ``.build/<run-id>.jsonl`` says: last status per task, and
-    whether the closing line is there."""
-
-    run_id: str
-    path: Path
-    status: dict[tuple[str, str], str] = field(default_factory=dict)
-    complete: bool = False
-    last_time: str = ""
-    force: bool = False  # the header says the run was started with ``force``
-
-
-def _read_run(path: Path) -> _RunState:
-    run = _RunState(run_id=path.stem, path=path)
-    with path.open(encoding="utf-8") as fh:
-        for line in fh:
-            try:
-                rec = json.loads(line)
-                if rec.get("event") == EVENT_RUN_COMPLETE:
-                    run.complete = True
-                    run.last_time = max(run.last_time, str(rec.get("finished_at", "")))
-                    continue
-                if rec.get("event") == EVENT_RUN_START:
-                    run.force = rec.get("force") is True
-                    run.last_time = max(run.last_time, str(rec.get("started_at", "")))
-                    continue
-                key = (rec["source"], rec["dataset"])
-                run.status[key] = rec["status"]  # a later line overrides
-                run.last_time = max(run.last_time, str(rec.get("finished_at", "")))
-            except (ValueError, KeyError, TypeError, AttributeError):
-                continue  # linha truncada por queda de energia
-    return run
-
-
-def _run_order(run: _RunState) -> tuple[str, str, int]:
-    # Instante da última linha; empate (execuções no mesmo segundo): "<id>-2"
-    # vem depois de "<id>".
-    base, _, n = run.run_id.rpartition("-")
-    if base and n.isdigit():
-        return run.last_time, base, int(n)
-    return run.last_time, run.run_id, 1
-
-
-def _load_runs(build_dir: Path) -> list[_RunState]:
-    """Every run in ``.build/``, oldest first."""
-    runs = [_read_run(p) for p in build_dir.glob("*.jsonl")]
-    return sorted(runs, key=_run_order)
-
-
-def _new_run_id(build_dir: Path) -> str:
-    base = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    run_id, n = base, 1
-    while (build_dir / f"{run_id}.jsonl").exists():
-        n += 1
-        run_id = f"{base}-{n}"
-    return run_id
-
-
-def _append_line(path: Path, data: dict[str, Any]) -> None:
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(data, ensure_ascii=False) + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-
-
-def _append_record(path: Path, record: TaskRecord) -> None:
-    _append_line(path, asdict(record))
-
-
-def _open_run(path: Path, run_id: str, force: bool) -> None:
-    """Header (first line) of a new run started with ``force``."""
-    _append_line(
-        path,
-        {
-            "run_id": run_id,
-            "event": EVENT_RUN_START,
-            "force": force,
-            "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        },
-    )
-
-
-def _close_run(path: Path, run_id: str, tasks: int, failed: int) -> None:
-    _append_line(
-        path,
-        {
-            "run_id": run_id,
-            "event": EVENT_RUN_COMPLETE,
-            "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "tasks": tasks,
-            "failed": failed,
-        },
-    )
-
-
-def _end_with_newline(path: Path) -> None:
-    """A run cut by a power failure may end in a half line; keep the next one apart."""
-    with path.open("rb+") as fh:
-        fh.seek(0, os.SEEK_END)
-        if fh.tell() == 0:
-            return
-        fh.seek(-1, os.SEEK_END)
-        if fh.read(1) != b"\n":
-            fh.write(b"\n")
-
-
-# --- child process --------------------------------------------------------
-
-
-def _task_main(conn: Any, spec: dict[str, Any]) -> None:
-    """Entry point of a task process: convert one dataset, report on ``conn``."""
-    if sys.platform != "win32":
-        # Grupo próprio: o pai encerra o filho e os netos com um killpg, e o
-        # Ctrl+C do terminal não chega aqui (quem decide é o pai).
-        with contextlib.suppress(OSError):
-            os.setsid()
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    # Definido ou removido a partir do spec: um valor exportado no ambiente do pai
-    # não pode ligar a opção quando o build pediu ``if_converter_older=False``.
-    if spec.get("if_converter_older"):
-        os.environ[IF_CONVERTER_OLDER_ENV] = "1"
-    else:
-        os.environ.pop(IF_CONVERTER_OLDER_ENV, None)
-    for env, value in (
-        (DUCKDB_MEMORY_ENV, spec["memory"]),
-        (DUCKDB_THREADS_ENV, spec["threads"]),
-        (LAKE_SCRATCH_ENV, spec["scratch"]),
-    ):
-        if value is not None:
-            os.environ[env] = str(value)
-    payload: dict[str, Any]
-    try:
-        converter = _resolve_converter(spec["source"], spec["converter"])
-        if converter is None:
-            raise LakeBuildError(f"no converter for source {spec['source']!r}")
-        outcome = converter.convert(
-            Path(spec["input_dir"]),
-            Path(spec["lake_dir"]),
-            datasets=[spec["dataset"]],
-            force=spec["force"],
-        )
-        payload = {
-            "converted": int(outcome.converted),
-            "skipped": int(outcome.skipped),
-            "errors": [str(e) for e in outcome.errors],
-        }
-    except Exception:  # noqa: BLE001 - inclui MemoryError; o pai registra e segue
-        payload = {
-            "converted": 0,
-            "skipped": 0,
-            "errors": [],
-            "exception": traceback.format_exc()[-_MESSAGE_LIMIT:],
-        }
-    conn.send(payload)
-    conn.close()
-
-
-@dataclass
-class _Running:
-    task: _Task
-    process: Any
-    conn: Any
-    started_at: str
-    t0: float
-    group_killed: bool = False
-
-
-def _describe_exit(exitcode: int | None) -> str:
-    if exitcode is None:
-        return "process vanished without a result"
-    if exitcode < 0:
-        try:
-            name = signal.Signals(-exitcode).name
-        except ValueError:
-            name = f"signal {-exitcode}"
-        hint = " (possibly out of memory)" if name == "SIGKILL" else ""
-        return f"process killed by {name}{hint}"
-    return f"process exited with code {exitcode} without a result"
-
-
-def _join_messages(errors: list[str]) -> str | None:
-    if not errors:
-        return None
-    text = "; ".join(errors[:5])
-    if len(errors) > 5:
-        text += f" (+{len(errors) - 5} more)"
-    return text[:_MESSAGE_LIMIT]
-
-
-class _Pool:
-    """Runs task processes, at most ``workers`` at a time, and ends them all.
-
-    Not a ``concurrent.futures`` pool on purpose: stopping one of those leaves
-    its children alive (the cause of the lock-holding orphans), and a worker
-    that dies breaks the whole pool.
-    """
-
-    def __init__(self, workers: int) -> None:
-        self.workers = workers
-        self.ctx = multiprocessing.get_context("spawn")
-        self.running: list[_Running] = []
-        self._job = _WindowsJob.create() if sys.platform.startswith("win") else None
-
-    def start(self, task: _Task, spec: dict[str, Any]) -> None:
-        parent_conn, child_conn = self.ctx.Pipe(duplex=False)
-        process = self.ctx.Process(
-            target=_task_main,
-            args=(child_conn, spec),
-            name=f"lake-build:{task.source}/{task.dataset}",
-        )
-        started_at = datetime.now(UTC).isoformat(timespec="seconds")
-        process.start()
-        child_conn.close()  # sem a ponta do filho aqui, a morte dele vira EOF
-        if self._job is not None and process.pid is not None:
-            self._job.assign(process.pid)
-        self.running.append(
-            _Running(task, process, parent_conn, started_at, time.monotonic())
-        )
-
-    def collect(self, timeout: float = 1.0) -> list[tuple[_Running, dict[str, Any]]]:
-        """Wait for finished tasks; return ``(running, payload)`` for each."""
-        waitables = [r.conn for r in self.running] + [
-            r.process.sentinel for r in self.running
-        ]
-        wait_ready(waitables, timeout)
-        done = []
-        for r in list(self.running):
-            payload = self._payload(r)
-            if payload is None:
-                continue
-            self.running.remove(r)
-            self._reap(r)
-            done.append((r, payload))
-        return done
-
-    def _payload(self, r: _Running) -> dict[str, Any] | None:
-        try:
-            if r.conn.poll():
-                return r.conn.recv()
-        except (EOFError, OSError):
-            pass  # o filho morreu sem enviar o resultado
-        else:
-            if not wait_ready([r.process.sentinel], 0):  # is_alive() colheria
-                return None
-        # Morreu sem resultado (crash, OOM kill): limpa os netos, depois colhe.
-        _kill_tree(r.process, hard=True)
-        r.group_killed = True
-        r.process.join(5)
-        return {
-            "converted": 0,
-            "skipped": 0,
-            "errors": [],
-            "exception": _describe_exit(r.process.exitcode),
-        }
-
-    def _reap(self, r: _Running) -> None:
-        # Espera sem colher o filho: o pid só é liberado no join, depois do kill
-        # do grupo (senão o killpg poderia atingir um pid reaproveitado).
-        if not r.group_killed:
-            wait_ready([r.process.sentinel], TERMINATE_GRACE_SECONDS)
-            # Filho que não sai depois de entregar o resultado, ou netos que ficaram.
-            _kill_tree(r.process, hard=True)
-        r.process.join(TERMINATE_GRACE_SECONDS)
-        r.conn.close()
-        r.process.close()
-
-    def terminate_all(self) -> None:
-        """End every running child and all of its descendants."""
-        running, self.running = self.running, []
-        for r in running:
-            _kill_tree(r.process, hard=False)
-        deadline = time.monotonic() + TERMINATE_GRACE_SECONDS
-        for r in running:
-            wait_ready([r.process.sentinel], max(0.0, deadline - time.monotonic()))
-        for r in running:
-            _kill_tree(r.process, hard=True)
-            r.process.join(TERMINATE_GRACE_SECONDS)
-            with contextlib.suppress(Exception):
-                r.conn.close()
-            with contextlib.suppress(Exception):
-                r.process.close()
-        if self._job is not None:
-            self._job.close()
-            self._job = None
-
-
-def _running(process: Any) -> bool:
-    """Whether ``process`` has not exited (without reaping it, unlike is_alive)."""
-    return not wait_ready([process.sentinel], 0)
-
-
-def _kill_tree(process: Any, *, hard: bool) -> None:
-    """Terminate ``process`` and its descendants (SIGTERM, or SIGKILL if ``hard``).
-
-    POSIX: the child leads its own process group (``setsid``), so ``killpg``
-    reaches the grandchildren even when the child itself has exited (call it
-    before reaping the child, so its pid is not reused). Windows:
-    ``taskkill /T /F`` walks the process tree (the job object, when available,
-    is the safety net for the detached ones).
-    """
-    pid = process.pid
-    if pid is None:
-        return
-    if sys.platform == "win32":
-        if hard or _running(process):
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
-                capture_output=True,
-                check=False,
-            )
-        return
-    sig = signal.SIGKILL if hard else signal.SIGTERM
-    try:
-        os.killpg(pid, sig)
-    except (ProcessLookupError, PermissionError):
-        # Ainda sem grupo próprio (corrida com o setsid) ou já sem membros.
-        if _running(process):
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(pid, sig)
-
-
-class _WindowsJob:
-    """Job object that kills its processes when the handle closes (parent death
-    included). Best effort: ``create`` returns ``None`` if anything fails."""
-
-    def __init__(self, kernel32: Any, handle: Any) -> None:
-        self._k32 = kernel32
-        self._handle = handle
-
-    @classmethod
-    def create(cls) -> _WindowsJob | None:
-        try:
-            import ctypes
-            from ctypes import wintypes
-
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue]  # ctypes.WinDLL só existe no Windows
-            k32.CreateJobObjectW.restype = wintypes.HANDLE
-            k32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
-            k32.SetInformationJobObject.argtypes = [
-                wintypes.HANDLE,
-                ctypes.c_int,
-                wintypes.LPVOID,
-                wintypes.DWORD,
-            ]
-            k32.OpenProcess.restype = wintypes.HANDLE
-            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-            k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-            k32.CloseHandle.argtypes = [wintypes.HANDLE]
-
-            class BasicLimits(ctypes.Structure):
-                _fields_ = [
-                    ("PerProcessUserTimeLimit", ctypes.c_int64),
-                    ("PerJobUserTimeLimit", ctypes.c_int64),
-                    ("LimitFlags", wintypes.DWORD),
-                    ("MinimumWorkingSetSize", ctypes.c_size_t),
-                    ("MaximumWorkingSetSize", ctypes.c_size_t),
-                    ("ActiveProcessLimit", wintypes.DWORD),
-                    ("Affinity", ctypes.c_size_t),
-                    ("PriorityClass", wintypes.DWORD),
-                    ("SchedulingClass", wintypes.DWORD),
-                ]
-
-            class IoCounters(ctypes.Structure):
-                _fields_ = [(n, ctypes.c_uint64) for n in "abcdef"]
-
-            class ExtendedLimits(ctypes.Structure):
-                _fields_ = [
-                    ("BasicLimitInformation", BasicLimits),
-                    ("IoInfo", IoCounters),
-                    ("ProcessMemoryLimit", ctypes.c_size_t),
-                    ("JobMemoryLimit", ctypes.c_size_t),
-                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                    ("PeakJobMemoryUsed", ctypes.c_size_t),
-                ]
-
-            handle = k32.CreateJobObjectW(None, None)
-            if not handle:
-                return None
-            info = ExtendedLimits()
-            info.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
-            ok = k32.SetInformationJobObject(
-                handle, 9, ctypes.byref(info), ctypes.sizeof(info)
-            )
-            if not ok:
-                k32.CloseHandle(handle)
-                return None
-            return cls(k32, handle)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("job object unavailable: %s", exc)
-            return None
-
-    def assign(self, pid: int) -> None:
-        # PROCESS_SET_QUOTA | PROCESS_TERMINATE
-        proc = self._k32.OpenProcess(0x0100 | 0x0001, False, pid)
-        if proc:
-            self._k32.AssignProcessToJobObject(self._handle, proc)
-            self._k32.CloseHandle(proc)
-
-    def close(self) -> None:
-        self._k32.CloseHandle(self._handle)
-
-
-@contextlib.contextmanager
-def _interrupts_as_keyboard_interrupt() -> Iterator[None]:
-    """Turn SIGTERM/SIGHUP/Ctrl+Break into ``KeyboardInterrupt`` in the main
-    thread, so one ``except`` path ends the children for every kind of stop."""
-    if threading.current_thread() is not threading.main_thread():
-        yield
-        return
-
-    def handler(signum: int, frame: Any) -> None:
-        raise KeyboardInterrupt(f"interrupted by signal {signum}")
-
-    previous: dict[int, Any] = {}
-    for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
-        signum = getattr(signal, name, None)
-        if signum is not None:
-            previous[signum] = signal.signal(signum, handler)
-    try:
-        yield
-    finally:
-        for signum, old in previous.items():
-            signal.signal(signum, old)
-
 
 # --- public API -----------------------------------------------------------
 
@@ -1424,3 +702,15 @@ def _account(summary: BuildSummary, record: TaskRecord) -> None:
         sums.tasks_failed += 1
         sums.failed_datasets.append(record.dataset)
         summary.failed_tasks.append(record)
+
+
+_instalar(
+    __name__,
+    (
+        "quantilica.analytics.lake_build_base",
+        "quantilica.analytics.lake_build_ambiente",
+        "quantilica.analytics.lake_build_estado",
+        "quantilica.analytics.lake_build_processos",
+    ),
+)
+del _instalar

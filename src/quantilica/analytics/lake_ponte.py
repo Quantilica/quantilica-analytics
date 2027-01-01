@@ -1,4 +1,9 @@
-"""Bridge between :mod:`quantilica.analytics.lake` and the modules behind it.
+"""Bridge between a module that only re-exports and the modules that hold its code.
+
+Used by :mod:`quantilica.analytics.lake` and by the other modules whose code was
+moved to smaller ones (``lake_tipos``, ``lake_audit``, ``lake_build``, ``schema``,
+``lake_escrita_polars``): each calls :func:`instalar` with its own list of modules.
+What follows describes the first case.
 
 ``quantilica.analytics.lake`` used to hold all the code of the lake writers, so
 that replacing one of its names (``lake.sha256_file = cached``, a test's
@@ -18,6 +23,7 @@ of the module.
 
 from __future__ import annotations
 
+import importlib
 import sys
 import types
 from typing import Any
@@ -53,19 +59,22 @@ FAMILIA = tuple(
 ESTADO = frozenset({"_scratch_configured"})
 
 
-#: ``name -> modules of the family that own it``, fixed by :func:`instalar`.
-_DONOS: dict[str, tuple[types.ModuleType, ...]] = {}
+#: ``facade -> name -> modules behind it that own the name``, fixed by
+#: :func:`instalar`.
+_DONOS: dict[str, dict[str, tuple[types.ModuleType, ...]]] = {}
 
 
-def _modulos() -> list[types.ModuleType]:
-    return [sys.modules[nome] for nome in FAMILIA if nome in sys.modules]
+def _donos(fachada: types.ModuleType, nome: str) -> tuple[types.ModuleType, ...]:
+    return _DONOS.get(fachada.__name__, {}).get(nome, ())
 
 
 def _dunder(nome: str) -> bool:
     return nome.startswith("__") and nome.endswith("__")
 
 
-def _mapear(fachada: types.ModuleType) -> dict[str, tuple[types.ModuleType, ...]]:
+def _mapear(
+    fachada: types.ModuleType, familia: tuple[str, ...]
+) -> dict[str, tuple[types.ModuleType, ...]]:
     """Owners of each name: the modules that hold the very object ``lake`` holds.
 
     Names of :data:`ESTADO` belong to every module that has them. Dunder names
@@ -73,7 +82,7 @@ def _mapear(fachada: types.ModuleType) -> dict[str, tuple[types.ModuleType, ...]
     rewrites them on ``lake`` and they must never reach the other modules.
     """
     donos: dict[str, list[types.ModuleType]] = {}
-    for modulo in _modulos():
+    for modulo in (sys.modules[m] for m in familia if m in sys.modules):
         for nome, objeto in vars(modulo).items():
             if _dunder(nome):
                 continue
@@ -94,30 +103,38 @@ def _estado(nome: str) -> property:
     """
 
     def ler(fachada: types.ModuleType) -> Any:
-        for modulo in _DONOS.get(nome, ()):
+        for modulo in _donos(fachada, nome):
             if nome in vars(modulo):
                 return vars(modulo)[nome]
         raise AttributeError(f"module {fachada.__name__!r} has no attribute {nome!r}")
 
-    def gravar(_fachada: types.ModuleType, valor: Any) -> None:
-        for modulo in _DONOS.get(nome, ()):
+    def gravar(fachada: types.ModuleType, valor: Any) -> None:
+        for modulo in _donos(fachada, nome):
             setattr(modulo, nome, valor)
 
-    def apagar(_fachada: types.ModuleType) -> None:
-        for modulo in _DONOS.get(nome, ()):
+    def apagar(fachada: types.ModuleType) -> None:
+        for modulo in _donos(fachada, nome):
             if nome in vars(modulo):
                 delattr(modulo, nome)
 
     return property(ler, gravar, apagar)
 
 
-class _Fachada(types.ModuleType):
-    """Module type of ``quantilica.analytics.lake``."""
+class _Repasse(types.ModuleType):
+    """Module type of a facade: a replaced name is replaced in its owners too."""
+
+    def __reduce__(self) -> tuple[Any, tuple[str]]:
+        """Pickle the facade by reference, as its import.
+
+        ``cloudpickle`` recognises a module by its exact type, so without this a
+        function that names a facade fails with ``cannot pickle 'module' object``.
+        """
+        return (importlib.import_module, (self.__name__,))
 
     def __setattr__(self, nome: str, valor: Any) -> None:
         super().__setattr__(nome, valor)  # a name of ESTADO goes to its descriptor
         if nome not in ESTADO:
-            for modulo in _DONOS.get(nome, ()):
+            for modulo in _donos(self, nome):
                 setattr(modulo, nome, valor)
 
     def __delattr__(self, nome: str) -> None:
@@ -132,9 +149,18 @@ class _Fachada(types.ModuleType):
         """
         super().__delattr__(nome)  # a name of ESTADO goes to its descriptor
         if nome not in ESTADO:
-            for modulo in _DONOS.get(nome, ()):
+            for modulo in _donos(self, nome):
                 if nome in vars(modulo):
                     delattr(modulo, nome)
+
+
+# ``type(m).__name__`` das fachadas continua "module": é o que ``lake`` mostra para
+# ``lake.lake_tipos``, e quem olha o tipo de um módulo não vê diferença.
+_Repasse.__name__ = "module"
+
+
+class _Fachada(_Repasse):
+    """Module type of ``quantilica.analytics.lake`` (it also serves ``ESTADO``)."""
 
     def __dir__(self) -> list[str]:
         return sorted(set(super().__dir__()) | ESTADO)
@@ -145,17 +171,20 @@ for _nome in ESTADO:
 del _nome
 
 
-def instalar(nome_da_fachada: str) -> None:
+def instalar(nome_da_fachada: str, familia: tuple[str, ...] = FAMILIA) -> None:
     """Install the bridge on the module ``nome_da_fachada`` (call it at its end).
 
-    Also gives the classes the facade re-exports back their old ``__module__``
-    (``quantilica.analytics.lake``), so that ``repr``, tracebacks and pickles
-    of ``LakeError``, ``LakeWriter`` and the result types read as before.
+    ``familia`` are the modules that hold the code re-exported by the facade (the
+    default is the family of ``lake``). Also gives what the facade re-exports back
+    its old ``__module__``, so that ``repr``, tracebacks and pickles read as
+    before: the classes of ``lake`` and, for the other facades, classes and
+    functions.
     """
     fachada = sys.modules[nome_da_fachada]
-    _DONOS.clear()
-    _DONOS.update(_mapear(fachada))
+    _DONOS[nome_da_fachada] = _mapear(fachada, familia)
+    e_lake = familia is FAMILIA
+    tipos = type if e_lake else (type, types.FunctionType)
     for objeto in list(vars(fachada).values()):
-        if isinstance(objeto, type) and objeto.__module__ in FAMILIA:
+        if isinstance(objeto, tipos) and objeto.__module__ in familia:
             objeto.__module__ = nome_da_fachada
-    fachada.__class__ = _Fachada
+    fachada.__class__ = _Fachada if e_lake else _Repasse

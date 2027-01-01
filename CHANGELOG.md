@@ -7,8 +7,13 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Alterado
+
+- **`lake_tipos`, `schema`, `lake_audit`, `lake_build` e `lake_escrita_polars` foram divididos em módulos menores** (`lake_tipos_*`, `schema_*`, `lake_audit_*`, `lake_build_*` e `lake_escrita_polars_largo`), sem mudança de comportamento. Tudo o que era importável dos cinco módulos continua sendo, e é o mesmo objeto; classes e funções mantêm o `__module__` antigo, e os nomes de logger não mudam. Substituir um nome no módulo antigo (`monkeypatch.setattr`, `mock.patch`) é repassado às partes que o usam, como já acontecia em `lake`. **O remendo perde efeito em parte** quando cria um nome que o módulo não tinha (por exemplo, trocar um nome embutido como `open` com `create=True`) ou escreve direto em `vars(módulo)`: nesses casos só o código que ficou no módulo antigo vê a troca.
+
 ### Corrigido
 
+- **Função que cita `lake` volta a ir por `cloudpickle`.** `cloudpickle.dumps` de uma função do `__main__` que usasse o módulo `lake` falhava com `cannot pickle 'module' object`; o módulo agora vai por referência, como qualquer outro.
 - **Fonte reconvertida com Parquets do mesmo tamanho ganha `_build.json` novo.** O `lake_build` dava a fonte como inalterada quando os tamanhos eram os do manifesto atual, mesmo depois de converter arquivos de novo; quem publica só o que mudou ficava com Parquets novos sem manifesto. O manifesto só é mantido quando nada foi convertido.
 
 ## [0.32.0] - 2027-01-01
