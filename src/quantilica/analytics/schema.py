@@ -708,16 +708,17 @@ class DataContract:
         ``falso``, ``separador_decimal``, ``max_invalid_frac`` and ``obrigatoria``,
         plus ``limpeza``, ``tamanho``, ``minimo``, ``remover_prefixo``,
         ``remover_sufixo``, ``separador_milhar``, ``pivo_ano``, ``data_minima`` and
-        ``data_maxima`` only on the columns that declare them (the hash of a contract
-        without them does not change). ``descricao``, ``unidade``,
+        ``data_maxima`` only on the columns that declare them (the hash of a
+        contract without them does not change). ``descricao``, ``unidade``,
         ``chave_cruzamento`` and the domain keys (``dominio``, ``dominio_posicao``,
         ``dominio_tamanho``, ``dominios_agrupamento``, ``dominios_por_epoca``,
         ``derivada``, ``derivada_de``) are documentation: they do not enter, so
-        editing them does not reconvert. The TOML key order does not matter. Recorded in the footer (``quantilica.contract.sha256``) so that
-        a contract edited without a new ``contract_version`` still reconverts the
-        dataset. A series enters as its template and ``anos`` (``anos`` only on the
-        series); a resolved contract (:meth:`resolve`) hashes its own top-level keys
-        with the columns of its definition, so a new year does not change the hash.
+        editing them does not reconvert. The TOML key order does not matter.
+        Recorded in the footer (``quantilica.contract.sha256``) so that a contract
+        edited without a new ``contract_version`` still reconverts the dataset. A
+        series enters as its template and ``anos`` (``anos`` only on the series); a
+        resolved contract (:meth:`resolve`) hashes its own top-level keys with the
+        columns of its definition, so a new year does not change the hash.
         """
         payload = {
             "id": self.dataset_id,
