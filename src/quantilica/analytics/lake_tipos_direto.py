@@ -76,7 +76,15 @@ def _direct_cast_raw(
         as_float = col.cast(pl.Float64, strict=False)
         room = 10.0 ** ((target.precision or 38) - (target.scale or 0))
         fits = as_float.is_finite() & (as_float.abs() < room)
-        value = pl.when(fits).then(col.cast(target, strict=False)).otherwise(None)
+        # Rounding can carry a value within the range over the precision
+        # (99999999.999 in decimal(10,2)), and the cast from a float raises then,
+        # even with ``strict=False``. So: drop what is out of range, round at the
+        # full precision and only then narrow (a decimal that does not fit the
+        # narrower one is null, which counts as a failure like any other).
+        wide = pl.Decimal(38, target.scale)
+        value = (
+            pl.when(fits).then(col).cast(wide, strict=False).cast(target, strict=False)
+        )
         lost = not_null & (
             ~fits | value.is_null() | (value.cast(pl.Float64) != as_float)
         )
