@@ -113,6 +113,7 @@ Nothing is lost and nothing is silent; declare the column under another name
 (``nome = "ano_indicador"``, ``nome_na_fonte = ["ano"]``) to choose the name.
 """
 
+# ruff: noqa: F401
 from __future__ import annotations
 
 import hashlib
@@ -133,380 +134,52 @@ import pyarrow as pa
 from quantilica.analytics import contrato_dominio, contrato_serie
 from quantilica.analytics.contrato_decoracao import decoration_problems
 from quantilica.analytics.lake_nomes import RESERVADOS, chave_de_casamento
+from quantilica.analytics.lake_ponte import instalar as _instalar
+from quantilica.analytics.schema_campo import Field as Field
+from quantilica.analytics.schema_tipos import _DECIMAL_TYPE as _DECIMAL_TYPE
+from quantilica.analytics.schema_tipos import BASIC_TYPES as BASIC_TYPES
+from quantilica.analytics.schema_tipos import CODE_CLEANINGS as CODE_CLEANINGS
+from quantilica.analytics.schema_tipos import COLUMN_NAME_MAX as COLUMN_NAME_MAX
+from quantilica.analytics.schema_tipos import COLUMN_NAME_RE as COLUMN_NAME_RE
+from quantilica.analytics.schema_tipos import COORD_FORMATS as COORD_FORMATS
+from quantilica.analytics.schema_tipos import DATE_FORMATS as DATE_FORMATS
+from quantilica.analytics.schema_tipos import (
+    DEFAULT_MAX_INVALID_FRAC as DEFAULT_MAX_INVALID_FRAC,
+)
+from quantilica.analytics.schema_tipos import (
+    DEFAULT_NULL_SENTINELS as DEFAULT_NULL_SENTINELS,
+)
+from quantilica.analytics.schema_tipos import EXCLUSIVE_FORMATS as EXCLUSIVE_FORMATS
+from quantilica.analytics.schema_tipos import (
+    EXTRA_COLUMN_POLICIES as EXTRA_COLUMN_POLICIES,
+)
+from quantilica.analytics.schema_tipos import MAX_DIGITS_SIZE as MAX_DIGITS_SIZE
+from quantilica.analytics.schema_tipos import PIVOT_FORMATS as PIVOT_FORMATS
+from quantilica.analytics.schema_tipos import PIVOT_REQUIRED as PIVOT_REQUIRED
+from quantilica.analytics.schema_tipos import SPACE_THOUSANDS as SPACE_THOUSANDS
+from quantilica.analytics.schema_tipos import TEXT_CLEANINGS as TEXT_CLEANINGS
+from quantilica.analytics.schema_tipos import (
+    THOUSANDS_SEPARATORS as THOUSANDS_SEPARATORS,
+)
+from quantilica.analytics.schema_tipos import TIME_FORMATS as TIME_FORMATS
+from quantilica.analytics.schema_tipos import TIMESTAMP_FORMATS as TIMESTAMP_FORMATS
+from quantilica.analytics.schema_tipos import ContratoInvalido as ContratoInvalido
+from quantilica.analytics.schema_tipos import (
+    _arrow_types_compatible as _arrow_types_compatible,
+)
+from quantilica.analytics.schema_tipos import _DType as _DType
+from quantilica.analytics.schema_tipos import fold_name as fold_name
+from quantilica.analytics.schema_tipos import formatos_de as formatos_de
+from quantilica.analytics.schema_tipos import parse_type as parse_type
+from quantilica.analytics.schema_tipos import type_name as type_name
+from quantilica.analytics.schema_validacao import _COLUMN_KEYS as _COLUMN_KEYS
+from quantilica.analytics.schema_validacao import _DATASET_KEYS as _DATASET_KEYS
+from quantilica.analytics.schema_validacao import _field_problems as _field_problems
+from quantilica.analytics.schema_validacao import _pivot_problems as _pivot_problems
+from quantilica.analytics.schema_validacao import _text_list as _text_list
+from quantilica.analytics.schema_validacao import _toml as _toml
 
 logger = logging.getLogger("quantilica.analytics.schema")
-
-DEFAULT_NULL_SENTINELS = ["-9999", "N/D", "NA", "n.a.", "n.d.", "-", "não disp", ""]
-"""Canonical sentinel strings treated as null in Brazilian public data.
-
-Tokens such as ``-9999`` (numeric hole), ``N/D`` (não disponível), ``n.a.``
-(não aplicável), ``n.d.`` (não disponível) and ``não disp`` appear across
-IBGE, Banco Central and ministry CSV/Excel extracts. Reader and writer
-modules import this constant so every entry point shares one definition.
-"""
-
-
-def _arrow_types_compatible(actual: pa.DataType, expected: pa.DataType) -> bool:
-    """Check Arrow type compatibility across Polars' large/non-large variants.
-
-    Polars maps ``pl.String`` to ``large_string`` while PyArrow inference uses
-    plain ``string`` (and likewise for binary); both are semantically valid
-    representations of the same logical type.
-    """
-    if actual.equals(expected):
-        return True
-    large_pair = {
-        (pa.string(), pa.large_string()),
-        (pa.large_string(), pa.string()),
-        (pa.binary(), pa.large_binary()),
-        (pa.large_binary(), pa.binary()),
-    }
-    return (actual, expected) in large_pair
-
-
-_DType = pl.DataType | type[pl.DataType]
-"""A Polars dtype given as an instance (``pl.Int64()``) or a class (``pl.Int64``)."""
-
-COLUMN_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
-COLUMN_NAME_MAX = 63
-DEFAULT_MAX_INVALID_FRAC = 0.001
-EXTRA_COLUMN_POLICIES = ("erro", "manter_normalizada")
-BASIC_TYPES = (
-    "string",
-    "int32",
-    "int64",
-    "float64",
-    "date",
-    "timestamp",
-    "timestamp_utc",
-    "bool",
-    "time",
-)
-DATE_FORMATS = (
-    "dmy",
-    "ymd",
-    "aaaamm",
-    "mmaaaa",
-    "mmm-aaaa",
-    "serial_excel",
-    "ymd_zero",
-    "dmy_zero",
-    "sas_zero",
-    "dmy_mmm2",
-    "dmy_mmm4",
-    "ddmmaaaa",
-    "dmmaaaa",
-    "dmy2",
-    "ddmmaa",
-    "dmmaa",
-    "ddmaaaa",
-    "mdy",
-    "aammdd",
-    "aamm",
-)
-TIME_FORMATS = ("hms", "hm", "hms_ou_hm", "hhmm", "hh", "hora_h")
-TEXT_CLEANINGS = ("aparar", "digitos", "alfanumerico")
-CODE_CLEANINGS = ("digitos", "alfanumerico")
-MAX_DIGITS_SIZE = 64
-# float64: degrees, minutes and seconds (``_dp``: colons instead of the marks)
-COORD_FORMATS = ("dms_lat", "dms_lon", "dms_lat_dp", "dms_lon_dp")
-SPACE_THOUSANDS = "espaco"  # the one value of ``separador_milhar``
-THOUSANDS_SEPARATORS = (SPACE_THOUSANDS,)
-# two-digit year
-PIVOT_FORMATS = (
-    "dmy2",
-    "ddmmaa",
-    "dmmaa",
-    "aammdd",
-    "aamm",
-    "dmy_mmm2",
-    "dmy_mmm2_opt",
-    "sas2",
-)
-# the others have a default pivot (50)
-PIVOT_REQUIRED = ("dmy2", "ddmmaa", "dmmaa", "aammdd", "aamm", "sas2")
-# Formats that read the same bare digits: in one list, an impossible date of the first
-# (``290223``) would come out of the second as another date, uncounted. Older pairs that
-# overlap (``aaaamm`` with ``serial_excel``) are left alone: refusing them would break
-# contracts in use.
-EXCLUSIVE_FORMATS = {
-    "ddmmaa": ("serial_excel", "aaaamm", "aammdd"),
-    "dmmaa": ("serial_excel",),
-}
-TIMESTAMP_FORMATS = (
-    "iso",
-    "dmy_hms",
-    "sas",
-    "dmy_opt_hms",
-    "ymd_opt_hms",
-    "sas_opt",
-    "dmy_mmm2_opt",
-    "dmy_hms_hifen",
-    "dmy_opt_hms_hifen",
-    "sas2",
-)
-_DECIMAL_TYPE = re.compile(r"^decimal\(\s*(\d{1,2})\s*,\s*(\d{1,2})\s*\)$")
-
-
-def formatos_de(f: Field) -> tuple[str, ...]:
-    """The formats of a date/timestamp column, in the order they are tried.
-
-    ``formato = "ymd"`` and ``formato = ["ymd"]`` are the same column. With
-    several, the first that recognises the text decides and a value is a failure
-    only when none does. Formats should be mutually exclusive: the order matters
-    only when two of them match the same text.
-    """
-    if f.formato is None:
-        return ()
-    if isinstance(f.formato, (tuple, list)):
-        return tuple(f.formato)
-    return (f.formato,)  # type: ignore[return-value]
-
-
-class ContratoInvalido(ValueError):
-    """The column contract is malformed (every problem found is listed)."""
-
-
-def fold_name(text: str) -> str:
-    """Name without case, accents, spaces or punctuation (``"Dt. X"`` -> ``dtx``).
-
-    Source headers are matched to contract columns through this key. ``%``, ``$``
-    and the ordinal signs are spelled out first (``"Valor (%)"`` -> ``valorpct``,
-    ``"R$"`` -> ``rcifrao``), so a ``Valor (%)`` column does not match ``Valor``.
-    The same function as :func:`quantilica.analytics.lake_nomes.chave_de_casamento`.
-    """
-    return chave_de_casamento(text)
-
-
-def parse_type(tipo: str) -> pl.DataType:
-    """Polars dtype of a contract ``tipo`` (``"decimal(18,2)"``, ``"date"``...)."""
-    if (m := _DECIMAL_TYPE.match(tipo)) is not None:
-        precision, scale = int(m.group(1)), int(m.group(2))
-        if not (1 <= precision <= 38 and 0 <= scale <= precision):
-            raise ContratoInvalido(
-                f"tipo {tipo!r}: precisão deve ficar entre 1 e 38 e a escala "
-                "entre 0 e a precisão"
-            )
-        return pl.Decimal(precision, scale)
-    simple: dict[str, pl.DataType] = {
-        "string": pl.String(),
-        "int32": pl.Int32(),
-        "int64": pl.Int64(),
-        "float64": pl.Float64(),
-        "date": pl.Date(),
-        "timestamp": pl.Datetime("us"),
-        "timestamp_utc": pl.Datetime("us", "UTC"),
-        "bool": pl.Boolean(),
-        "time": pl.Time(),
-    }
-    if tipo not in simple:
-        raise ContratoInvalido(
-            f"tipo {tipo!r} não permitido (use {', '.join(BASIC_TYPES)} ou "
-            "decimal(p,s))"
-        )
-    return simple[tipo]
-
-
-def type_name(dtype: _DType) -> str:
-    """Contract ``tipo`` of a Polars dtype (the inverse of :func:`parse_type`)."""
-    if isinstance(dtype, pl.Decimal):
-        return f"decimal({dtype.precision or 38},{dtype.scale or 0})"
-    if dtype == pl.Datetime:
-        zone = getattr(dtype, "time_zone", None)
-        return "timestamp_utc" if zone else "timestamp"
-    for name, simple in (
-        ("string", pl.String),
-        ("int32", pl.Int32),
-        ("int64", pl.Int64),
-        ("float64", pl.Float64),
-        ("date", pl.Date),
-        ("bool", pl.Boolean),
-        ("time", pl.Time),
-    ):
-        if dtype == simple:
-            return name
-    raise ContratoInvalido(f"o tipo {dtype} não tem equivalente no contrato TOML")
-
-
-@dataclass(frozen=True)
-class Field:
-    """A field in a data contract.
-
-    Attributes:
-        name (str): The name of the field.
-        dtype (pl.DataType | type[pl.DataType]): The expected Polars data type
-            (instance or class, e.g. ``pl.Int64``).
-        required (bool, optional): Whether the field must be present. Defaults to
-            True.
-        description (str | None, optional): An optional description of the field.
-            Defaults to None.
-        nullable (bool, optional): Whether the field may contain null values.
-            Defaults to True.
-
-    The attributes below belong to the *typed* contract (see the module
-    docstring) and are ignored by a Python contract:
-
-    Attributes:
-        nome_na_fonte (tuple[str, ...]): Synonyms of the column in the source,
-            one per era; matched ignoring case, accents, spaces and punctuation.
-            Two columns may declare synonyms that differ only in punctuation or
-            accents (``Q67`` and ``Q6_7``): a header that is exactly one of them
-            (then, differing only in case) goes to its column; one that matches
-            only ignoring punctuation (``Q-6-7``) is an error.
-        tipo (str | None): The TOML type (``"date"``, ``"decimal(18,2)"``...).
-        formato (str | tuple[str, ...] | None): Parser of a ``date``/``timestamp``/
-            ``time`` column: one name or several, tried in order (the first that
-            recognises the text wins; see :func:`formatos_de`). A ``float64``
-            column may declare ``"dms_lat"`` or ``"dms_lon"`` (one only): degrees,
-            minutes and seconds read as decimal degrees; ``"dms_lat_dp"`` and
-            ``"dms_lon_dp"`` read them written with colons (``-12:29:43,653``).
-        sentinelas (tuple[str, ...]): Texts that mean null (besides empty).
-        verdadeiro (tuple[str, ...]): Texts that mean true (``bool``).
-        falso (tuple[str, ...]): Texts that mean false (``bool``).
-        separador_decimal (str | None): ``","``, ``"."``, ``"ambos"`` (a
-            ``float64``/``decimal`` column that uses either, never thousands) or
-            ``None`` (automatic).
-        max_invalid_frac (float | None): Tolerated share of values that fail
-            the cast; ``None`` uses the contract's value.
-        limpeza (str | None): Cleaning of a ``string`` column: ``"aparar"``
-            strips spaces at both ends (before the sentinels are looked up);
-            ``"digitos"`` removes every character that is not a digit (a letter
-            in the value is a cast failure, never dropped); ``"alfanumerico"``
-            removes the mask (everything that is not ``0-9A-Za-z``) and turns the
-            letters to upper case (a CNPJ with letters). A value with nothing
-            left, or longer than ``tamanho``, is a cast failure.
-        tamanho (int | None): With ``digitos`` or ``alfanumerico``, the length of
-            the result: an all-digit value is padded with zeros on the left to
-            it, and one with letters must have exactly ``tamanho`` characters.
-        minimo (int | None): With ``tamanho``, the shortest value accepted
-            (1 to ``tamanho``): a value with fewer characters is a cast failure
-            instead of being padded (``minimo = 7`` on a CEP of 8: only a lost
-            leading zero is repaired).
-        remover_prefixo (tuple[str, ...]): Numeric columns only: literals that may
-            precede the number (``("R$",)``). At most one is removed from the start
-            of the text (after the sentinels are looked up and the ends trimmed,
-            before the number is read), together with the blanks after it; a sign
-            before the literal is kept (``-R$ 5`` is ``-5``). The literal is
-            optional in each value (``1.234,56`` stays valid), compared exactly (a
-            ``kg`` does not remove ``KG``; declare both). A value that is only the
-            literal, or whose rest is not a number, is a cast failure.
-        remover_sufixo (tuple[str, ...]): The same for literals that follow the
-            number (``("%", "KG")``), with the blanks before it.
-        separador_milhar (str | None): ``"espaco"`` (numeric columns only): a
-            space, a no-break space (U+00A0) or a narrow no-break space (U+202F)
-            between groups of exactly three digits is a thousands separator too:
-            ``2 154,00`` is 2154.00. It adds to the other rules of the column and
-            takes nothing from them (``1.234,56`` stays valid with ``","``);
-            the separator before the decimals follows ``separador_decimal``
-            (``","``, ``"."``; automatic and ``"ambos"`` take either). A group that
-            is not three digits (``2 15``, ``2  154``) is a failure. ``None``
-            (the default): a space inside a number is a failure.
-        pivo_ano (int | None): Pivot of a two-digit year, 1 to 99: ``yy`` below it is
-            ``20yy`` and from it ``19yy`` (``50``: ``49`` is 2049 and ``50`` is
-            1950). A two-digit year is ambiguous, so ``dmy2`` (and the other
-            formats of that kind that have no default) cannot be declared without
-            it; ``dmy_mmm2`` and ``dmy_mmm2_opt`` use 50 when it is absent. One
-            pivot serves every two-digit-year format of the column's list.
-        unidade (str | None): Unit of the measure.
-        chave_cruzamento (bool): Whether the column is a join key.
-        anos (tuple[int, int] | None): ``(first, last)`` year of an annual series
-            (a *template* with ``{ano}`` in its names; see the module docstring).
-        data_minima (str | None): ``date``/``timestamp`` columns: earliest plausible
-            date, ISO (``"1900-01-01"``). A converted value before it becomes null
-            and counts as a cast failure. Enters the contract hash.
-        data_maxima (str | None): The latest plausible date, ISO, or ``"geracao"``
-            (the file's generation date, when the converter reports it through
-            :meth:`DataContract.com_geracao`; without it there is no upper limit).
-            Enters the contract hash.
-        dominio (str | None): Documentation only (outside the hash): the lookup
-            table that gives the meaning of the codes, ``"<dataset>/<tabela>"``.
-        dominio_posicao (int | None): Documentation only: 1-based position of the
-            column's code inside a composite code of ``dominio`` (needs ``dominio``).
-        dominio_tamanho (int | None): Documentation only: length of that part.
-        dominios_agrupamento (tuple[str, ...]): Documentation only: tables
-            (``"<dataset>/<tabela>"``) that group the codes of this column.
-        dominios_por_epoca (tuple[Epoca, ...]): Documentation only: the lookup
-            table by period of the row, instead of ``dominio``.
-        derivada (bool): Documentation only: the column is computed from others
-            of the source, not read as is (needs ``derivada_de``).
-        derivada_de (tuple[str, ...]): Documentation only: the source columns or
-            fields it is computed from.
-    """
-
-    name: str
-    dtype: _DType
-    required: bool = True
-    description: str | None = None
-    nullable: bool = True
-    nome_na_fonte: tuple[str, ...] = ()
-    tipo: str | None = None
-    formato: str | tuple[str, ...] | None = None
-    sentinelas: tuple[str, ...] = ()
-    verdadeiro: tuple[str, ...] = ()
-    falso: tuple[str, ...] = ()
-    separador_decimal: str | None = None
-    max_invalid_frac: float | None = None
-    unidade: str | None = None
-    chave_cruzamento: bool = False
-    limpeza: str | None = None
-    tamanho: int | None = None
-    minimo: int | None = None
-    remover_prefixo: tuple[str, ...] = ()
-    remover_sufixo: tuple[str, ...] = ()
-    pivo_ano: int | None = None
-    anos: tuple[int, int] | None = None
-    separador_milhar: str | None = None
-    data_minima: str | None = None
-    data_maxima: str | None = None
-    dominio: str | None = None
-    dominio_posicao: int | None = None
-    dominio_tamanho: int | None = None
-    dominios_agrupamento: tuple[str, ...] = ()
-    derivada: bool = False
-    derivada_de: tuple[str, ...] = ()
-    dominios_por_epoca: tuple[contrato_dominio.Epoca, ...] = ()
-
-    def __post_init__(self) -> None:
-        for key in (
-            "remover_prefixo",
-            "remover_sufixo",
-            "anos",
-            "dominios_agrupamento",
-            "derivada_de",
-            "dominios_por_epoca",
-        ):
-            if isinstance(getattr(self, key), list):
-                object.__setattr__(self, key, tuple(getattr(self, key)))
-        # A list of one name is that name; a list is a tuple (hashable, canonical).
-        fmt = self.formato
-        if isinstance(fmt, (list, tuple)):
-            fmt = tuple(fmt)
-            object.__setattr__(self, "formato", fmt[0] if len(fmt) == 1 else fmt)
-
-    @property
-    def source_names(self) -> tuple[str, ...]:
-        """Every name the source may use for this column (its own included).
-
-        The own name is a synonym of this column only: when another column
-        declares the same name in ``nome_na_fonte``, that column gets it (see
-        :func:`~quantilica.analytics.lake_tipos.match_columns`).
-        """
-        return (self.name, *self.nome_na_fonte)
-
-    def to_arrow(self) -> pa.Field:
-        """Convert the field to a PyArrow field.
-
-        Returns:
-            pa.Field: The equivalent PyArrow field, with nullability derived
-            from :attr:`nullable`.
-        """
-        arrow_type = (
-            pl.DataFrame(schema={self.name: self.dtype})
-            .to_arrow()
-            .schema.field(self.name)
-            .type
-        )
-        return pa.field(self.name, arrow_type, nullable=self.nullable)
 
 
 @dataclass(frozen=True)
@@ -941,215 +614,6 @@ class DataContract:
         return df.with_columns(expressions)
 
 
-def _toml(value: Any) -> str:
-    """A TOML literal for a string, number, bool or list of those."""
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, list):
-        return "[" + ", ".join(_toml(v) for v in value) + "]"
-    if isinstance(value, dict):
-        pares = ", ".join(
-            f"{k} = {_toml(v)}" for k, v in value.items() if v is not None
-        )
-        return "{" + pares + "}"
-    if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
-    return repr(value)
-
-
-_COLUMN_KEYS = {
-    "nome",
-    "nome_na_fonte",
-    "tipo",
-    "formato",
-    "sentinelas",
-    "verdadeiro",
-    "falso",
-    "separador_decimal",
-    "limpeza",
-    "tamanho",
-    "minimo",
-    "remover_prefixo",
-    "remover_sufixo",
-    "separador_milhar",
-    "pivo_ano",
-    "anos",
-    "max_invalid_frac",
-    "obrigatoria",
-    "descricao",
-    "unidade",
-    "chave_cruzamento",
-    "data_minima",
-    "data_maxima",
-    "dominio",
-    "dominio_posicao",
-    "dominio_tamanho",
-    "dominios_agrupamento",
-    "derivada",
-    "derivada_de",
-    "dominios_por_epoca",
-}
-_DATASET_KEYS = {"id", "contract_version", "colunas_extras", "max_invalid_frac"}
-
-
-def _text_list(value: Any, where: str, key: str) -> tuple[str, ...]:
-    if isinstance(value, str):
-        value = [value]
-    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise ContratoInvalido(f"{where}: {key} deve ser uma lista de textos")
-    return tuple(value)
-
-
-def _field_problems(f: Field) -> list[str]:
-    """Rules of a column that depend only on the column."""
-    problems: list[str] = []
-    tipo = f.tipo or type_name(f.dtype)
-    try:
-        parse_type(tipo)
-    except ContratoInvalido as exc:
-        return [str(exc)]
-    if tipo in ("date", "timestamp", "timestamp_utc", "time"):
-        known = {"date": DATE_FORMATS, "time": TIME_FORMATS}.get(
-            tipo, TIMESTAMP_FORMATS
-        )
-        fmts = formatos_de(f)
-        if f.formato is None or (isinstance(f.formato, tuple) and not fmts):
-            problems.append(f"{tipo} exige formato entre {', '.join(known)}")
-        elif not all(isinstance(x, str) for x in fmts):
-            problems.append("formato deve ser um texto ou uma lista de textos")
-        else:
-            bad = [x for x in fmts if x not in known]
-            if bad:
-                problems.append(
-                    f"{tipo} exige formato entre {', '.join(known)} (veio {bad[0]!r})"
-                )
-            dup = sorted({x for x in fmts if fmts.count(x) > 1})
-            if dup:
-                problems.append(f"formato repetido na lista: {', '.join(dup)}")
-            problems.extend(
-                f"formatos {a} e {b} não podem ficar na mesma lista: leem os mesmos "
-                "dígitos, e uma data impossível num sairia como outra data no outro"
-                for a in fmts
-                for b in EXCLUSIVE_FORMATS.get(a, ())
-                if b in fmts
-            )
-    elif tipo == "float64" and f.formato is not None:
-        fmts = formatos_de(f)
-        if len(fmts) != 1 or fmts[0] not in COORD_FORMATS:
-            problems.append(
-                f"float64 só aceita formato {' ou '.join(COORD_FORMATS)} (coordenada "
-                f"em graus, minutos e segundos), com um único formato (veio {fmts!r})"
-            )
-        elif f.separador_decimal is not None:
-            problems.append(
-                f"formato {fmts[0]} não combina com separador_decimal: os segundos "
-                "aceitam ponto ou vírgula"
-            )
-        elif f.remover_prefixo or f.remover_sufixo:
-            problems.append(
-                f"formato {fmts[0]} não combina com remover_prefixo/remover_sufixo: "
-                "o hemisfério e as marcas já fazem parte da coordenada"
-            )
-        elif f.separador_milhar is not None:
-            problems.append(
-                f"formato {fmts[0]} não combina com separador_milhar: a coordenada "
-                "não tem separador de milhar"
-            )
-    elif f.formato is not None:
-        problems.append(
-            "formato só vale para date, timestamp, time e float64 "
-            f"({', '.join(COORD_FORMATS)})"
-        )
-    problems.extend(_pivot_problems(f, tipo))
-    if tipo == "bool":
-        if not f.verdadeiro or not f.falso:
-            problems.append("bool exige verdadeiro e falso")
-        elif {v.lower() for v in f.verdadeiro} & {v.lower() for v in f.falso}:
-            problems.append("verdadeiro e falso têm valores em comum")
-    elif f.verdadeiro or f.falso:
-        problems.append("verdadeiro/falso só valem para bool")
-    numeric = tipo in ("int32", "int64", "float64") or tipo.startswith("decimal")
-    if f.separador_decimal is not None and (
-        not numeric or f.separador_decimal not in (",", ".", "ambos")
-    ):
-        problems.append(
-            'separador_decimal só vale para tipos numéricos: "," , "." ou "ambos"'
-        )
-    elif f.separador_decimal == "ambos" and tipo in ("int32", "int64"):
-        problems.append(
-            'separador_decimal = "ambos" só vale para float64 e decimal(p,s), '
-            "não para inteiros"
-        )
-    if f.separador_milhar is not None:
-        if f.separador_milhar not in THOUSANDS_SEPARATORS:
-            problems.append(
-                "separador_milhar deve ser "
-                f"{' ou '.join(map(repr, THOUSANDS_SEPARATORS))} "
-                f"(veio {f.separador_milhar!r})"
-            )
-        elif not numeric:
-            problems.append(
-                "separador_milhar só vale para tipos numéricos "
-                "(int32, int64, float64, decimal)"
-            )
-    if f.limpeza is not None and f.limpeza not in TEXT_CLEANINGS:
-        problems.append(f"limpeza deve ser {' ou '.join(map(repr, TEXT_CLEANINGS))}")
-    elif f.limpeza is not None and tipo != "string":
-        problems.append("limpeza só vale para colunas string")
-    if f.tamanho is not None:
-        if f.limpeza not in CODE_CLEANINGS:
-            problems.append('tamanho só vale com limpeza = "digitos" ou "alfanumerico"')
-        elif (
-            isinstance(f.tamanho, bool)
-            or not isinstance(f.tamanho, int)
-            or not 1 <= f.tamanho <= MAX_DIGITS_SIZE
-        ):
-            problems.append(f"tamanho deve ser um inteiro de 1 a {MAX_DIGITS_SIZE}")
-    if f.minimo is not None:
-        if f.limpeza not in CODE_CLEANINGS or f.tamanho is None:
-            problems.append(
-                'minimo só vale com tamanho e limpeza = "digitos" ou "alfanumerico"'
-            )
-        elif (
-            isinstance(f.minimo, bool)
-            or not isinstance(f.minimo, int)
-            or not isinstance(f.tamanho, int)
-            or not 1 <= f.minimo <= f.tamanho
-        ):
-            problems.append("minimo deve ser um inteiro de 1 até o tamanho")
-    problems.extend(decoration_problems(f, numeric))
-    problems.extend(contrato_dominio.problemas(f, tipo))
-    if f.max_invalid_frac is not None and not 0 <= f.max_invalid_frac <= 1:
-        problems.append("max_invalid_frac deve ficar entre 0 e 1")
-    return problems
-
-
-def _pivot_problems(f: Field, tipo: str) -> list[str]:
-    """Rules of ``pivo_ano``: needed (or allowed) only by two-digit-year formats."""
-    fmts = formatos_de(f) if tipo in ("date", "timestamp", "timestamp_utc") else ()
-    uses = [x for x in fmts if x in PIVOT_FORMATS]
-    needs = [x for x in fmts if x in PIVOT_REQUIRED]
-    if f.pivo_ano is None:
-        if needs:
-            return [
-                f"o formato {needs[0]!r} tem ano de dois dígitos: declare pivo_ano "
-                "(1 a 99: o ano abaixo dele é 20aa, a partir dele 19aa)"
-            ]
-        return []
-    if (
-        isinstance(f.pivo_ano, bool)
-        or not isinstance(f.pivo_ano, int)
-        or not 1 <= f.pivo_ano <= 99
-    ):
-        return ["pivo_ano deve ser um inteiro de 1 a 99"]
-    if not uses:
-        return [
-            "pivo_ano só vale com formato de ano de dois dígitos "
-            f"({', '.join(PIVOT_FORMATS)})"
-        ]
-    return []
-
-
 def _contract_from_mapping(data: dict[str, Any]) -> DataContract:
     unknown = set(data) - {"dataset", "coluna"}
     if unknown:
@@ -1341,3 +805,14 @@ class EraSchemaResolver:
             res = res.select(list(self.schema.keys()))
 
         return res
+
+
+_instalar(
+    __name__,
+    (
+        "quantilica.analytics.schema_tipos",
+        "quantilica.analytics.schema_campo",
+        "quantilica.analytics.schema_validacao",
+    ),
+)
+del _instalar
