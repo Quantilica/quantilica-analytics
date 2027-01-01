@@ -85,8 +85,7 @@ def test_decimal_sem_casas_nao_arredonda_a_fracao(
 
 
 def test_decimal_direto_conta_o_que_nao_cabe_em_vez_de_levantar() -> None:
-    # coluna já numérica: o cast direto não pode ser estrito (quem acusa é a versão
-    # mínima do Polars; o 2.x não levanta no valor mascarado)
+    # coluna já numérica: o que não cabe é contado, não levanta
     frame = pl.DataFrame({"v": [1.5, 1e20]})
     feito = lake_tipos.conform_polars(frame, _contrato(["v"], "decimal(10,2)"))
     assert feito.cast_nulls == {"v": 1}

@@ -13,6 +13,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ### Corrigido
 
+- **Número que estoura o `decimal(p,s)` ao arredondar vira falha, e não derruba a conversão.** Numa coluna já numérica (`float`), um valor dentro da faixa mas que arredonda para fora dela (`99999999.999` em `decimal(10,2)`) dava `TiposError` para o arquivo inteiro, qualquer que fosse o `max_invalid_frac`. Agora ele vira nulo e conta em `cast_nulls`, sujeito ao limite como as demais falhas. Nenhum valor que já convertia muda.
 - **Função que cita `lake` volta a ir por `cloudpickle`.** `cloudpickle.dumps` de uma função do `__main__` que usasse o módulo `lake` falhava com `cannot pickle 'module' object`; o módulo agora vai por referência, como qualquer outro.
 - **Fonte reconvertida com Parquets do mesmo tamanho ganha `_build.json` novo.** O `lake_build` dava a fonte como inalterada quando os tamanhos eram os do manifesto atual, mesmo depois de converter arquivos de novo; quem publica só o que mudou ficava com Parquets novos sem manifesto. O manifesto só é mantido quando nada foi convertido.
 
