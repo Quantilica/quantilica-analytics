@@ -400,6 +400,7 @@ def convert_with_specs(
     def is_layout_file(p: Path) -> bool:
         return p.stem.lower().endswith("_layout") or p.name.lower() == "layout.txt"
 
+    found_any_dir = False
     for spec in specs_to_run:
         try:  # a function is called once per dataset, not once per file
             spec = replace(spec, contract=spec.resolved_contract())
@@ -419,6 +420,7 @@ def convert_with_specs(
 
         if target_dir is None:
             continue
+        found_any_dir = True
         raw_files = [
             p
             for p in target_dir.rglob("*")
@@ -480,6 +482,17 @@ def convert_with_specs(
         if ok_files and _is_typed(spec.contract):
             _stamp_schema_version(writer.dataset_dir)
 
+    if (
+        not found_any_dir
+        and not result.errors
+        and any(p.is_file() and not p.name.startswith(".") for p in input_dir.glob("*"))
+    ):
+        logger.warning(
+            "nada convertido: arquivos soltos em %s não são lidos; eles precisam estar "
+            "em %s/<dataset_id>",
+            input_dir,
+            input_dir,
+        )
     return result
 
 

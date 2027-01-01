@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pyarrow.parquet as pq
+import pytest
 
 from quantilica.analytics.lake import (
     DatasetSpec,
@@ -165,6 +166,25 @@ def test_dataset_sem_pasta_nao_le_arquivos_de_fora_dela(tmp_path: Path):
     assert not (lake / "demo" / "resto").exists()
     parquets = sorted(p.name for p in lake.rglob("*.parquet"))
     assert parquets == ["vendas_2024.parquet"]
+
+
+@pytest.mark.parametrize(("nome", "avisa"), [("vendas_2024.csv", True), ("", False)])
+def test_arquivos_soltos_na_raiz_avisam(tmp_path: Path, caplog, nome, avisa):
+    raw = tmp_path / "raw"
+    (raw / "estranha").mkdir(parents=True)
+    if nome:
+        (raw / nome).write_text("produto;valor\nA;1\n", encoding="utf-8")
+    spec = DatasetSpec(
+        dataset_id="vendas",
+        partition_keys=("ano",),
+        partitions_from=lambda p: {"ano": 2024},
+        reader="duckdb",
+        separator=";",
+    )
+    with caplog.at_level("WARNING", logger="quantilica.analytics.lake"):
+        result = convert_with_specs("demo", {"vendas": spec}, raw, tmp_path / "lake")
+    assert result.converted == 0
+    assert ("não são lidos" in caplog.text) is avisa
 
 
 def test_convert_with_specs_abre_uma_conexao_por_dataset(

@@ -9,7 +9,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ### Alterado
 
-- `SpecLakeConverter` e `convert_with_specs` só leem, para cada dataset, a pasta dele (`<entrada>/<dataset_id>`). Antes, sem a pasta, varriam a entrada inteira e atribuíam ao dataset arquivos de pastas alheias. **Quem passava os arquivos soltos na raiz da entrada precisa movê-los para a pasta do dataset.**
+- `SpecLakeConverter` e `convert_with_specs` só leem, para cada dataset, a pasta dele (`<entrada>/<dataset_id>`). Antes, sem a pasta, varriam a entrada inteira e atribuíam ao dataset arquivos de pastas alheias. **Quem passava os arquivos soltos na raiz da entrada precisa movê-los para a pasta do dataset.** Se nada for convertido por isso, um aviso diz onde eles devem ficar.
 
 ### Adicionado
 
