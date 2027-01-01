@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import tempfile
+import warnings
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -536,7 +537,13 @@ def _resolve_path(path_or_manifest: str | Path | DownloadManifest) -> Path:
 
 
 class SmartReader:
-    """A reader that understands Quantilica manifests and optimizes Polars loading."""
+    """A reader that understands Quantilica manifests and optimizes Polars loading.
+
+    .. deprecated::
+        Sem uso no ecossistema. Para CSV use :func:`read_csv_resilient` ou
+        :func:`read_brazilian_csv`; para os outros formatos, o Polars. Sai na
+        próxima versão MAJOR.
+    """
 
     def __init__(self, default_encoding: str = "utf-8"):
         """Initialize the SmartReader.
@@ -545,6 +552,13 @@ class SmartReader:
             default_encoding (str, optional): The default encoding to use if not
                 specified. Defaults to "utf-8".
         """
+        warnings.warn(
+            "SmartReader está obsoleto e sai na próxima versão MAJOR; "
+            "use read_csv_resilient ou read_brazilian_csv para CSV e o Polars "
+            "para os outros formatos",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         self.default_encoding = default_encoding
 
     def read(

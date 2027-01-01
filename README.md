@@ -24,7 +24,6 @@ O pacote utiliza as melhores ferramentas modernas para processamento de dados de
 
 ### 1. `quantilica.analytics.reader`
 Leitura de arquivos brutos, guiada ou não por um manifesto do core.
-- `SmartReader.read()` / `.scan()`: `CSV` (padrão `;` e `latin-1`, com recuo de codificação), `Parquet`, `JSON` e `Excel` (`.xlsx`/`.xls`); aceita o caminho ou um `DownloadManifest`.
 - `read_brazilian_csv()` e `read_csv_resilient()`: CSVs de dados abertos brasileiros (separador `;`, decimal `,`, codificação incerta, linhas quebradas); `normalize_brazilian_numbers()`.
 - `quantilica.analytics.dbf`: `read_dbf()` e `read_dbc()` (dBase e DBC do DATASUS, sem dependências extras).
 - `quantilica.analytics.fixed_width`: layouts de largura fixa (`layout_from_datasus`, `layout_from_sas_input`) e a consulta DuckDB que os lê (`fixed_width_sql`).
@@ -32,7 +31,7 @@ Leitura de arquivos brutos, guiada ou não por um manifesto do core.
 ### 2. `quantilica.analytics.schema`
 Contratos de dados para garantir consistência entre datasets.
 - `DataContract` e `Field`: nomes de colunas, tipos e campos obrigatórios; `validate()` levanta erro se a fonte oficial alterar o layout do arquivo.
-- `EraSchemaResolver`: renomeia colunas de eras históricas para o nome canônico, aplica os tipos esperados e preenche com nulos tipados o que falta nas eras antigas.
+- Contrato tipado (`DataContract.from_toml`): em `nome_na_fonte`, os nomes que cada coluna teve nas eras históricas.
 
 ### 3. `quantilica.analytics.writer`
 Escrita padronizada de Parquet.
@@ -45,7 +44,14 @@ Motor do lake Hive em Parquet.
 - `lake_audit`: auditoria de integridade, proveniência e completude do lake.
 - `lake_publish`: marcador de atualização, manifesto do build e arquivo de estado.
 
-### 5. `quantilica.analytics.geo`
+### 5. `quantilica.analytics.lake_comum`
+Peças para o `lake.py` e o leitor de um fetcher.
+- `load_packaged_contract(pacote, dataset_id)` e `one_line(exc)`.
+- `membros_csv(arquivo)` e `membro_em_utf8(arquivo, membro, ("utf-8-sig", "cp1252"))`: o CSV de um ZIP regravado em UTF-8, em blocos e sem trocar byte por U+FFFD; `transcodificar_para_utf8()` faz o mesmo de um arquivo já aberto.
+- `sanear_nomes_de_colunas(df)`: nomes sem controle, únicos e com até 128 caracteres.
+- `nome_simples("Razão Social")` -> `razao_social`.
+
+### 6. `quantilica.analytics.geo`
 Dimensões geográficas canônicas (`get_dim_geo`, `get_dim_uf`), conversão de código de município IBGE entre 6 e 7 dígitos e utilitários de geometria (WKB e bbox; o extra `geo` traz geopandas, pyogrio, pyproj e shapely).
 `extract_wkb_and_bbox(..., make_valid=True)` sanea polígonos inválidos (auto-interseção, anel aberto, partes sobrepostas) no estilo do `ST_MakeValid`, mantém o WKB original das feições alteradas (`geom_wkb_original`) e registra o resultado em `geom_status`.
 
@@ -72,15 +78,15 @@ uv add "quantilica-analytics[geo]" --index https://index.quantilica.com/simple/
 ## Uso Rápido
 
 ```python
-from quantilica.analytics.reader import SmartReader
+from quantilica.analytics.reader import read_brazilian_csv
 from quantilica.analytics.writer import to_parquet
 from quantilica.core.manifests import DownloadManifest
 
 # Manifesto de um download feito pelo core (o sidecar fica ao lado do bruto)
 manifest = DownloadManifest.read_json("data/raw/dataset.csv.manifest.json")
 
-# Lê o arquivo apontado pelo manifesto (CSV: ';' e latin-1 por padrão)
-df = SmartReader().read(manifest)
+# Lê o CSV apontado pelo manifesto
+df = read_brazilian_csv(manifest.path)
 
 # Grava o Parquet com rastreabilidade total (proveniência injetada nos metadados)
 to_parquet(df, "data/processed/dataset.parquet", manifest=manifest)

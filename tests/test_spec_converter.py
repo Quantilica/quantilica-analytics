@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pyarrow.parquet as pq
+import pytest
 
 from quantilica.analytics.lake import (
     DatasetSpec,
@@ -137,47 +138,53 @@ def test_convert_with_specs_polars_and_filter(tmp_path: Path):
     assert (ds_dir / "ano=2023" / "clientes_2023.parquet").is_file()
 
 
-def test_other_dataset_folders_are_excluded_when_the_input_is_a_view_of_links(
-    tmp_path: Path,
-):
-    # The input is a view: every file is a link into a mount outside it. A dataset
-    # without a folder of its own reads what is left of the input, and the folders
-    # of the other datasets must stay out even though their files resolve to the
-    # mount.
-    mount = tmp_path / "mount"
-    mount.mkdir()
-    view = tmp_path / "view"
-    (view / "vendas").mkdir(parents=True)
-    for name, body in [
-        ("vendas_2024@20261025.csv", "produto;valor\nA;1\n"),
-        ("resto_2024@20261025.csv", "produto;valor\nB;2\n"),
+def test_dataset_sem_pasta_nao_le_arquivos_de_fora_dela(tmp_path: Path):
+    """Nem os da raiz, nem os de outro dataset, nem os de pasta desconhecida."""
+    raw = tmp_path / "raw"
+    for pasta, nome in [
+        ("", "solto_2024@20261025.csv"),
+        ("vendas", "vendas_2024@20261025.csv"),
+        ("desconhecida", "outro_2024@20261025.csv"),
     ]:
-        (mount / name).write_text(body, encoding="utf-8")
-    (view / "vendas" / "vendas_2024@20261025.csv").symlink_to(
-        mount / "vendas_2024@20261025.csv"
-    )
-    (view / "resto_2024@20261025.csv").symlink_to(mount / "resto_2024@20261025.csv")
-
-    def specs():
-        return {
-            name: DatasetSpec(
-                dataset_id=name,
-                partition_keys=("ano",),
-                partitions_from=lambda p: {"ano": 2024},
-                reader="duckdb",
-                separator=";",
-            )
-            for name in ("vendas", "resto")
-        }
+        (raw / pasta).mkdir(parents=True, exist_ok=True)
+        (raw / pasta / nome).write_text("produto;valor\nA;1\n", encoding="utf-8")
+    specs = {
+        name: DatasetSpec(
+            dataset_id=name,
+            partition_keys=("ano",),
+            partitions_from=lambda p: {"ano": 2024},
+            reader="duckdb",
+            separator=";",
+        )
+        for name in ("vendas", "resto")
+    }
 
     lake = tmp_path / "lake"
-    result = convert_with_specs(
-        "demo", specs(), view, lake, datasets=["resto"], converter="t"
+    result = convert_with_specs("demo", specs, raw, lake)
+
+    assert (result.converted, result.errors) == (1, [])
+    assert not (lake / "demo" / "resto").exists()
+    parquets = sorted(p.name for p in lake.rglob("*.parquet"))
+    assert parquets == ["vendas_2024.parquet"]
+
+
+@pytest.mark.parametrize(("nome", "avisa"), [("vendas_2024.csv", True), ("", False)])
+def test_arquivos_soltos_na_raiz_avisam(tmp_path: Path, caplog, nome, avisa):
+    raw = tmp_path / "raw"
+    (raw / "estranha").mkdir(parents=True)
+    if nome:
+        (raw / nome).write_text("produto;valor\nA;1\n", encoding="utf-8")
+    spec = DatasetSpec(
+        dataset_id="vendas",
+        partition_keys=("ano",),
+        partitions_from=lambda p: {"ano": 2024},
+        reader="duckdb",
+        separator=";",
     )
-    assert not result.errors
-    assert result.converted == 1  # only resto's file, not vendas'
-    parquets = sorted(p.name for p in (lake / "demo" / "resto").rglob("*.parquet"))
-    assert parquets == ["resto_2024.parquet"]
+    with caplog.at_level("WARNING", logger="quantilica.analytics.lake"):
+        result = convert_with_specs("demo", {"vendas": spec}, raw, tmp_path / "lake")
+    assert result.converted == 0
+    assert ("não são lidos" in caplog.text) is avisa
 
 
 def test_convert_with_specs_abre_uma_conexao_por_dataset(
